@@ -13,6 +13,9 @@ export type Receipt = { say: string; icon?: string; tone?: 'ok' | 'espera' | 'er
 const FEMALE = ['pesquisa', 'analise', 'mensagem']
 const NAME: Record<string, string> = { analise: 'análise' }
 
+/** O título no meio da frase: a sigla do começo fica («CI do frete»). */
+const inside = (title: string) => (/^.\p{Lu}/u.test(title) ? title : title.charAt(0).toLowerCase() + title.slice(1))
+
 /** Em que pé está a tarefa que nasceu da mensagem. */
 function stands(t: Task): string {
   if (t.state === ASKS) return 'espera a sua resposta'
@@ -49,9 +52,9 @@ function of(f: Fate, c: Known, cards: Map<string, Card>): Receipt | null {
     case 'espera':
       return card ? carded(card) : null
     case 'seguido':
-      return mine[0] ? { say: `juntou no ${mine[0].title}`, t: mine[0] } : { say: 'juntou no trabalho', icon: 'seta' }
+      return mine[0] ? { say: `juntou no ${inside(mine[0].title)}`, t: mine[0] } : { say: 'juntou no trabalho', icon: 'seta' }
     case 'agendado':
-      return { say: `${c.agenda.find((o) => f.to.includes(o.id))?.kind ?? 'lembrete'} ${f.note}`, icon: 'sino' }
+      return { say: `${c.agenda.find((o) => f.to.includes(o.id))?.kind ?? 'lembrete'} ${f.note}`, icon: 'sino', tone: 'ok' }
     case 'falhou':
       return { say: 'não deu certo', icon: 'alerta', tone: 'erro' }
     case 'parado':

@@ -4,13 +4,17 @@ import { useEffect, useRef, type ReactNode, type RefObject } from 'react'
 import { Icon } from './icons'
 import './panel.css'
 
-/** O foco entra no que abriu e, ao fechar, volta para quem o abriu, ou para a caixa. `polite`: não o tira de quem escreve. */
+/** O foco entra no que abriu e, ao fechar, volta para o último lugar fora dele: quem o abriu, ou a caixa em que se escrevia.
+ * `polite`: não o tira de quem escreve. */
 export function useFocus(box: RefObject<HTMLElement | null>, polite = false) {
   useEffect(() => {
-    const back = document.activeElement as HTMLElement | null
+    let back = document.activeElement as HTMLElement | null
     const el = box.current
+    const went = (e: FocusEvent) => void (el?.contains(e.target as Node) || (back = e.target as HTMLElement))
+    document.addEventListener('focusin', went)
     if (!polite || !(back instanceof HTMLTextAreaElement)) el?.focus({ preventScroll: true })
     return () => {
+      document.removeEventListener('focusin', went)
       if (el && !el.contains(document.activeElement) && document.activeElement !== document.body) return
       if (back && back !== document.body && document.contains(back)) back.focus({ preventScroll: true })
       else document.querySelector<HTMLElement>('textarea[aria-label=mensagem]')?.focus({ preventScroll: true })

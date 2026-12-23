@@ -194,7 +194,7 @@ export function again(demo: string, env: Record<string, string> = {}): Promise<n
 }
 
 /** Roda uma expressão no processo principal, pelo `--inspect`: o que só ele faz, como minimizar. */
-async function inMain(port: number, expression: string): Promise<void> {
+async function inMain(port: number, expression: string): Promise<unknown> {
   const [{ webSocketDebuggerUrl }] = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()) as { webSocketDebuggerUrl: string }[]
   const ws = new WebSocket(webSocketDebuggerUrl)
   await new Promise((resolve, reject) => {
@@ -206,6 +206,7 @@ async function inMain(port: number, expression: string): Promise<void> {
   const { result } = JSON.parse(String((await reply).data))
   ws.close()
   if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description)
+  return result.result.value
 }
 
 /** `env` soma variáveis ao núcleo (`LEME_DEMO_DIA=cheio`); `LEME_SCHEME=dark` abre toda janela no tema
@@ -216,7 +217,7 @@ async function inMain(port: number, expression: string): Promise<void> {
  * só se movem com `motion`: nos outros testes, uma animação só atrasaria o clique. */
 export async function launch(
   opts: { scale?: number; demo?: string; motion?: boolean; env?: Record<string, string>; flags?: string[]; demoFlag?: false; until?: 'abrindo'; inspect?: boolean } = {},
-): Promise<{ page: Page; click(): void; main(expression: string): Promise<void>; close(): Promise<void> }> {
+): Promise<{ page: Page; click(): void; main(expression: string): Promise<unknown>; close(): Promise<void> }> {
   for (const [app, demo] of open) {
     killApp(app)
     kill(demo)

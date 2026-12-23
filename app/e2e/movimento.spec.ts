@@ -26,7 +26,7 @@ const watch = (page: Page) =>
   })
 const moves = (page: Page, m: RegExp, way: Move['way']) => page.evaluate(() => (window as unknown as { moves: Move[] }).moves).then((all) => all.filter((x) => m.test(x.m) && x.way === way))
 
-test('a mensagem sai da caixa, o trabalho pronto vai da barra à conversa, e nada fica para trás', async () => {
+test('a mensagem sai da caixa, o trabalho nasce dela e vai à barra, o resultado volta à conversa, e nada fica para trás', async () => {
   const { page, close } = await launch({ motion: true })
   try {
     await watch(page)
@@ -36,6 +36,13 @@ test('a mensagem sai da caixa, o trabalho pronto vai da barra à conversa, e nad
     const [sent] = await moves(page, /^(?!v:|l:)/, 'voa')
     expect(sent.dy).toBeGreaterThan(200)
     expect(sent.ms).toBeLessThanOrEqual(460)
+    // A linha do trabalho sai da mensagem que o pediu, à direita, e pousa na barra.
+    await expect.poll(async () => (await moves(page, /^l:trabalho:/, 'voa')).length).toBe(1)
+    const [born] = await moves(page, /^l:trabalho:/, 'voa')
+    expect(born.dx).toBeGreaterThan(200)
+    expect(born.ms).toBe(460)
+    // O rodapé da resposta entra quando ela acaba de aparecer.
+    await expect(page.getByTestId('rodape')).toHaveClass(/entra/)
     await is(row(page, 'trabalho'), 'pronto', 40_000)
     // O resultado sai da linha dele na barra, à esquerda.
     await expect.poll(async () => (await moves(page, /^t:trabalho:/, 'voa')).length).toBe(1)
@@ -67,6 +74,7 @@ test('com o movimento reduzido, e ao reabrir a conversa, nada voa', async () => 
     })
     await page.reload()
     await expect(page.getByTestId('rodape')).toHaveCount(1)
+    await expect(page.getByTestId('rodape')).not.toHaveClass(/entra/)
     expect(await page.evaluate(() => (window as unknown as { moves: unknown[] }).moves)).toEqual([])
   } finally {
     await close()

@@ -1,5 +1,5 @@
 // A rolagem da conversa: os três modos de leitura e o botão que conta o que chegou fora da vista.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type UIEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type UIEvent } from 'react'
 import type { Item } from './chat'
 import { calm } from './Mover'
 
@@ -72,11 +72,19 @@ export function useReading(mode: string, shown: Item[], keys: (string | null)[],
     while (i > 0 && i < keys.length && keys[i] === null) i++
     return Math.max(0, i)
   }
+  const were = useRef(keys)
   /** Quantas linhas havia quando as de antes entraram: só o que chega depois as tira. */
   const asked = useRef(0)
+  // A primeira pode sair da conversa (o começo de um trabalho que terminou): vale a seguinte que ficou.
+  if (first.current && !keys.includes(first.current)) first.current = were.current.slice(were.current.indexOf(first.current)).find((k) => k !== null && keys.includes(k)) ?? null
+  were.current = keys
   let from = first.current === '' ? 0 : first.current === null ? -1 : keys.indexOf(first.current)
   const long = keys.length - from > 2 * SPAN && keys.length !== asked.current && mode !== 'no-lugar'
-  if (from < 0 || (long && follow.current && talk.current && near(talk.current) && !talk.current.querySelector('[data-edicao]'))) from = at(keys.length - SPAN)
+  const cut = useRef(false)
+  if (from < 0 || (long && follow.current && talk.current && near(talk.current) && !talk.current.querySelector('[data-edicao], .livre button'))) {
+    from = at(keys.length - SPAN)
+    cut.current = true
+  }
   first.current = from ? keys[from] : ''
   // Quem não segue o fim tem a linha que lê parada, chegue o que chegar em cima dela: as mensagens de antes, ou a resposta
   // que entra embaixo de outra mensagem. A rolagem anda o tanto que a primeira peça à vista andou.
@@ -97,7 +105,12 @@ export function useReading(mode: string, shown: Item[], keys: (string | null)[],
     if (el && (!follow.current || modeRef.current === 'no-lugar')) mark(el)
     else seat.current = []
   }, [mark])
-  useLayoutEffect(hold)
+  useLayoutEffect(() => {
+    hold()
+    // Sem as linhas de cima, o navegador puxa a rolagem, e isso não é o operador subindo.
+    if (cut.current && talk.current && follow.current && modeRef.current !== 'no-lugar') down(talk.current)
+    cut.current = false
+  })
   const drawn = useRef(from)
   drawn.current = from
   const back = (i: number) => {
@@ -173,7 +186,9 @@ export function useReading(mode: string, shown: Item[], keys: (string | null)[],
   }, [])
   /** Desenha a conversa inteira: o que se procura pode estar acima do que se vê. */
   const all = useCallback(() => more.current(0), [])
-  return { talk, sent, scroll, settle, news, from, all, toEnd: end }
+  /** Home vai ao começo da conversa, e não ao do que está desenhado. */
+  const home = useCallback((e: KeyboardEvent) => void (e.key === 'Home' && e.target === talk.current && all()), [all])
+  return { talk, sent, scroll, home, settle, news, from, all, toEnd: end }
 }
 
 /** O cartão está inteiro à vista na conversa? Se está fora dela, a conversa rola até ele; se um painel ou a ficha o cobre,

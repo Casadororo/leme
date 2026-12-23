@@ -9,7 +9,7 @@
 // data-sec    a lista da lateral em que ela está: quem troca de lista aparece na nova, sem passar por cima das outras
 import { Component, createContext, createRef, type ReactNode } from 'react'
 
-type Was = { r: DOMRect; el: HTMLElement; home: string; sec: string; below: boolean; seen: boolean; voo?: HTMLElement }
+type Was = { r: DOMRect; el: HTMLElement; home: string; sec: string; below: boolean; /** Está à vista, ainda que mal tenha começado a aparecer. */ here: boolean; seen: boolean; voo?: HTMLElement }
 type Props = {
   /** Outro valor: a estrutura mudou. */
   step: string
@@ -69,13 +69,14 @@ export default class Mover extends Component<Props, { nudges: number }> {
       const voo = this.flying.get(m)
       if (voo?.isConnected) {
         const r = voo.getBoundingClientRect()
-        old.set(m, { r, el, home, sec: voo.classList.contains('sob') ? sec : '', below: true, seen: true, voo })
+        old.set(m, { r, el, home, sec: voo.classList.contains('sob') ? sec : '', below: true, here: true, seen: true, voo })
         return
       }
       const r = box(el)
       // A linha que ainda está aparecendo conta como nova: nada a move do meio do caminho.
-      const seen = inSight(el, r) && (!sec || +getComputedStyle(el).opacity >= 0.1)
-      old.set(m, { r, el, home, sec, below: !!el.closest('.meio'), seen })
+      const here = inSight(el, r)
+      const seen = here && (!sec || +getComputedStyle(el).opacity >= 0.1)
+      old.set(m, { r, el, home, sec, below: !!el.closest('.meio'), here, seen })
     })
     return old
   }
@@ -125,13 +126,14 @@ export default class Mover extends Component<Props, { nudges: number }> {
       if (going.has(el) || !inSight(el, r)) continue
       let was = old.get(m)
       const born = !was
-      if (!was && from) was = from.split(' ').flatMap((k) => old.get(k) ?? []).find((x) => x.seen)
-      if (sec && (!was?.seen || (!born && was.sec !== sec))) {
-        // Na lateral, a linha nova espera as outras abrirem o lugar dela.
-        this.go(el, r, [{ opacity: 0 }, { opacity: 1 }], { duration: 200, delay: 320, fill: 'backwards', easing: 'ease-out' })
+      if (!was && from) was = from.split(' ').flatMap((k) => old.get(k) ?? []).find((x) => x.here)
+      const known = born ? !!was : was!.seen
+      if (sec && (!known || (!born && was!.sec !== sec))) {
+        // Na lateral, a linha nova espera as outras abrirem o lugar dela. A que troca de lista não sobe: ela já estava ali.
+        this.go(el, r, [{ opacity: 0, transform: known ? 'none' : 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 200, delay: 320, fill: 'backwards', easing: 'ease-out' })
         continue
       }
-      if (!was?.seen) {
+      if (!was || !known) {
         this.go(el, r, [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 260, delay: 90, fill: 'backwards', easing: EASE })
         continue
       }

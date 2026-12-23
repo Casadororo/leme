@@ -19,13 +19,14 @@ const straight = (chat: Chat, said: string, text: string, task?: string) => {
 }
 const after = (text: string, said: string) => (text.trim() ? `${text.trimEnd()} ${said}` : said)
 
-/** Pede o cursor de volta à caixa: ela só o recebe quando a gravação sai e ela reaparece na tela. */
+/** Pede o cursor de volta à caixa: ela só o recebe quando a gravação sai e ela reaparece na tela, e nunca de quem foi
+ * escrever noutro lugar enquanto isso. */
 function useBack(box: RefObject<HTMLTextAreaElement | null>, hidden: boolean) {
   const want = useRef(false)
   useLayoutEffect(() => {
     if (!want.current || hidden) return
     want.current = false
-    box.current?.focus()
+    if (document.activeElement === document.body) box.current?.focus()
   })
   return () => void (want.current = true)
 }
@@ -113,7 +114,7 @@ export default function Composer({
     <footer className="caixa composer">
       {motor}
       {chat.offline && (
-        <p className="faixa entra" role="status" data-testid="sem-rede">
+        <p className="faixa semrede entra" role="status" data-testid="sem-rede">
           <Icon n="semrede" size={15} />
           <span>
             <b>Sem rede.</b> Pode escrever: as mensagens saem sozinhas na volta.

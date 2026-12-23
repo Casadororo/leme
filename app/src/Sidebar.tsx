@@ -160,7 +160,7 @@ function Row({ t, on, now, more, sum, open, send }: { t: Task; on: boolean; now:
   const over = ended(t)
   const said = t.told.some((m) => m.error)
   return (
-    <article className={`item r-${look(t)} ${on ? 'escolhido' : ''} ${more === 'tudo' ? 'tudo' : ''}`} data-testid={`tarefa-${t.id}`} data-m={`l:${t.id}`} data-home="lateral" data-sec={over ? 'hoje' : 'anda'}>
+    <article className={`item r-${look(t)} ${on ? 'escolhido' : ''} ${more === 'tudo' ? 'tudo' : ''}`} data-testid={`tarefa-${t.id}`} data-m={`l:${t.id}`} data-home="lateral" data-from={t.from ?? undefined} data-sec={over ? 'hoje' : 'anda'}>
       <button className="cobre" onClick={() => open(t)} aria-expanded={on} aria-label={`${t.title}, ${named(t.kind, t.state)}${said ? ', uma mensagem sua não chegou' : ''}`} title={t.title} />
       <Mark look={look(t)} share={share(t)} size={17} />
       <div className="cresce">
@@ -188,7 +188,7 @@ function Row({ t, on, now, more, sum, open, send }: { t: Task; on: boolean; now:
 function Order({ s, wide, send }: { s: Scheduled; wide: boolean; send: (line: string) => void }) {
   const rest = [s.next, s.last && `última ${s.last}`, s.ws].filter(Boolean).join(' · ')
   return (
-    <article className="item" title={[s.title, s.when, rest].filter(Boolean).join('\n')} data-testid={`agendada-${s.id}`} data-m={`l:${s.id}`} data-home="lateral" data-sec="anda">
+    <article className="item" title={[s.title, s.when, rest].filter(Boolean).join('\n')} data-testid={`agendada-${s.id}`} data-m={`l:${s.id}`} data-home="lateral" data-from={s.from ?? undefined} data-sec="anda">
       <Mark look={s.running ? 'rodando' : 'esperando'} size={17} />
       <div className="cresce">
         <b>{s.title}</b>
@@ -207,7 +207,7 @@ function Order({ s, wide, send }: { s: Scheduled; wide: boolean; send: (line: st
 function Analysis({ s, t, send }: { s: SessionRow; t?: Task; send: (line: string) => void }) {
   const [on, setOn] = useState(false)
   return (
-    <article className={`item ${s.busy ? '' : 'r-cancelado'} ${on ? 'escolhido' : ''}`} data-testid={`analise-${s.id}`} data-m={`l:${s.id}`} data-home="lateral" data-sec={s.busy ? 'anda' : 'hoje'}>
+    <article className={`item ${s.busy ? '' : 'r-cancelado'} ${on ? 'escolhido' : ''}`} data-testid={`analise-${s.id}`} data-m={`l:${s.id}`} data-home="lateral" data-from={t?.from ?? undefined} data-sec={s.busy ? 'anda' : 'hoje'}>
       <button className="cobre" onClick={() => setOn(!on)} aria-expanded={on} aria-label={`análise ${s.subject}, ${s.state}`} title={s.subject} />
       <Mark look={s.busy ? 'rodando' : 'cancelado'} size={17} />
       <div className="cresce">
