@@ -110,6 +110,37 @@ test('interromper no meio deixa na tela o que já tinha passado', async () => {
   }
 })
 
+test('parar é na hora: o texto congela no clique, e o que já tinha chegado aparece de uma vez com o «Interrompida.»', async () => {
+  const { page, main, close } = await launch({ inspect: true })
+  const emit = (outs: unknown[]) => main(`(() => { const w = require('electron').BrowserWindow.getAllWindows()[0].webContents; for (const o of ${JSON.stringify(outs)}) w.send('leme:out', o) })()`)
+  const long = (n: number) => `Resposta ${n}. ${'A importação grava o pedido antes de conferir a chave. '.repeat(60)}`.trim()
+  const id = (n: number) => `a0000000-0000-4000-8000-00000000000${n}`
+  const begin = (n: number) => emit([{ t: 'busy', busy: true }, { t: 'mine', text: `pergunta ${n}`, id: id(n), images: [], ws: '' }, { t: 'answers', ws: 'geral', id: id(n) }, { t: 'partial', ws: 'geral', text: long(n) }])
+  const end = (n: number, how: object) => emit([{ t: 'text', ws: 'geral', text: long(n), brief: false }, { t: 'done', ws: 'geral', tools: [], line: '', work: '', secs: 1, cost: 0, deep: [], memory: [], interrupted: false, contaminated: false, error: null, ...how }, { t: 'busy', busy: false }])
+  const size = async () => (await page.locator('.resposta .text').last().textContent())!.length
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await begin(1)
+    await expect.poll(size).toBeGreaterThan(100)
+    await page.getByRole('button', { name: 'Parar', exact: true }).click()
+    const [was] = [await size(), await page.waitForTimeout(500)]
+    expect(await size()).toBe(was)
+    expect(was).toBeLessThan(long(1).length)
+    await end(1, { interrupted: true })
+    await expect(page.getByText('Interrompida.')).toBeVisible({ timeout: 300 })
+    expect(await size()).toBeGreaterThanOrEqual(long(1).length)
+
+    // A resposta seguinte se escreve como sempre; a rede que cai no meio dela também mostra de uma vez o que chegou.
+    await begin(2)
+    await expect.poll(size).toBeGreaterThan(100)
+    expect(await size()).toBeLessThan(long(2).length)
+    await end(2, { error: 'sem rede' })
+    await expect.poll(size, { timeout: 300 }).toBeGreaterThanOrEqual(long(2).length)
+  } finally {
+    await close()
+  }
+})
+
 test('dez leituras com uma frase antes de cada: um parágrafo de andamento só, e nada some', async () => {
   const { page, close } = await launch()
   const all = Array.from({ length: 10 }, (_, i) => `Vou ver o ponto ${i + 1}.`).join(' ')

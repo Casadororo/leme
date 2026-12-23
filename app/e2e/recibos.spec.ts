@@ -117,6 +117,9 @@ test('a resposta que chegou tarde e o leme fechou antes de escrever: ao voltar, 
   const chat = outs.reduce((c, o) => step(c, o as never), empty)
   // A resposta não entra no meio do que já está junto, e a novidade que chega depois não a separa do cartão que ela propôs.
   expect(chat.items.map((it) => it.k)).toEqual(['mine', 'done', 'mine', 'event', 'done', 'card', 'cite', 'text', 'done', 'card'])
+  // A rede caiu quando ela ia responder, e outra mensagem foi respondida antes da volta: a resposta vai para o fim.
+  const later = [...at(1), ...at(2), turn[0], ...at(3), ...turn].reduce((c, o) => step(c, o as never), empty)
+  expect(later.items.map((it) => it.k)).toEqual(['mine', 'done', 'mine', 'done', 'mine', 'done', 'cite', 'text', 'done'])
 })
 
 test('«Guardei na memória» fica com a resposta que guardou, com outra mensagem já embaixo', () => {

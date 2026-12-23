@@ -197,7 +197,11 @@ export default function App() {
     if (choice !== 'edit' && choice !== 'board') dispatch({ t: 'tap', id, choice: choice === 'once' ? 'approve' : choice, now: Date.now() })
     core.current?.send({ t: 'decide', id, choice, text, enter })
   }, [])
-  const stop = useCallback(() => core.current?.send({ t: 'stop' }), [])
+  // Quem para quer que pare na hora: o texto congela no clique, e o núcleo confirma em seguida.
+  const stop = useCallback(() => {
+    dispatch({ t: 'halt' })
+    core.current?.send({ t: 'stop' })
+  }, [])
 
   // `false` diz a quem enviou que o texto fica na caixa, com o motivo embaixo: a tecla não valeu, ou o núcleo está
   // religando. `task`: a caixa da ficha, que fala com aquela tarefa.
@@ -239,6 +243,7 @@ export default function App() {
         return true
       }
       jump.current()
+      if (text.trim() === '/parar') dispatch({ t: 'halt' })
       // Quem já conversa não espera mais as pastas do «Começar» que o núcleo recusou.
       chosen.current = 0
       // Se o núcleo cair antes de atender a mensagem, o processo principal a manda ao seguinte.
