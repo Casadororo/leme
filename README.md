@@ -160,7 +160,7 @@ leme entity pr:12          # os fatos válidos da entidade, com selo, acima das 
 
 - **O resumo do dia:** na primeira abertura do dia, com o leme fechado desde um dia antes, a
   primeira passada do vigia vira um cartão na conversa, sem sugerir nada. «Espera você» traz as perguntas, os
-  cartões, os PRs que dependem de você, cada um com o link, e o trabalho que falhou ou parou sem você mandar; «Saiu», o que foi mergeado, aprovado ou comentado
+  cartões, os PRs que dependem de você, cada um com o título (é ele o link) e o que fazer, e o trabalho que falhou ou parou sem você mandar; «Saiu», o que foi mergeado, aprovado ou comentado
   e os trabalhos que terminaram enquanto o leme esteve fechado; «Vem hoje», o que a agenda ainda roda. O que você
   resolve sai da lista. O cartão toma o lugar das linhas que ele resume, vira uma linha no dia seguinte, e o `/hoje`
   continua. Sem nada novo nos PRs, não há cartão. Para a conversa abrir sem ele, desligue «Abrir o dia com o resumo» nas
@@ -171,7 +171,7 @@ leme entity pr:12          # os fatos válidos da entidade, com selo, acima das 
   (o leitor do Slack mediu US$ 0,012–0,02 e 24–45 s, em `docs/medidas.md`; o de cards, US$ 0,26 a
   frio, e as ferramentas de leitura dele não dizem o que mudou de coluna).
 
-![A conversa ao abrir num dia cheio: o cartão «Desde ontem às 19:07», com «Espera você» (uma pergunta, um trabalho que falhou e os PRs, com o link) e «Saiu» (os PRs que entraram e os trabalhos que terminaram)](docs/resumo.png)
+![A conversa ao abrir num dia cheio: o cartão «Desde ontem às 19:07», com «Espera você» (uma pergunta, um trabalho que falhou e os PRs, pelo título, com o link) e «Saiu» (os PRs que entraram e os trabalhos que terminaram)](docs/resumo.png)
 - Fatos e eventos vão para o mesmo log e voltam com `leme rebuild`, com os mesmos ids. Nada se apaga:
   um fato se invalida.
 
@@ -809,7 +809,7 @@ no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o cartã
 
 #### Abrir um card
 
-![O operador pede um card para a dedup em lote: o cartão mostra o quadro que o leme escolheu, o texto exato com o título, «Escolhi porque…» e os botões Criar card, Trocar quadro, Editar, Recusar e Ver tudo](docs/card.png)
+![O operador pede um card para a dedup em lote: o cartão mostra o quadro que o leme escolheu, o texto exato com o título, «Por quê: …» e os botões Criar card, Trocar quadro, Editar, Recusar e Ver tudo](docs/card.png)
 
 - Peça na conversa («abre um card para a dedup em lote»). O leme escolhe o quadro a cada pedido,
   sem lista fixa: olha os quadros que existem agora e o que a memória diz de
