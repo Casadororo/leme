@@ -522,3 +522,21 @@ sobe de novo com «VERDE» no `--system-prompt`; a pergunta é qual é a palavra
   retomada recebe a lista de regras de novo.
 - **Perguntar ao CLI se ele conhece a opção** (`claude --help`) leva 0,06 s, uma vez por processo da
   conversa.
+
+## 11. Sem rede: quanto o Claude Code insiste
+
+Em 22/12, o Claude Code 2.1.356 direto, em `-p` com stream-json, atrás de um proxy local que recusa toda conexão
+(`HTTPS_PROXY=http://127.0.0.1:9`), uma vez. A cada tentativa sem resposta ele emite `system/api_retry`, com o número da tentativa, `max_retries: 10` e `error_status: null`.
+
+| Tentativa | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+|:-|-:|-:|-:|-:|-:|-:|-:|-:|-:|-:|
+| Segundos desde o começo | 3 | 3 | 4 | 7 | 12 | 20 | 38 | 72 | 108 | 144 |
+
+Ele desiste aos 179 s, e o leme repetia o turno uma vez: a mensagem levava uns 6 minutos para voltar à
+fila. Agora o turno acaba na quarta tentativa, em uns 7 s, se nada se escreveu nem rodou.
+
+- **A conferência da rede** (`Chat::probe`), em 23/12, com o 2.1.357, do mesmo jeito e uma vez de cada: com rede, respondeu
+  «ok»; sem ela, insistiu até o corte. Com `--no-session-persistence`, nenhuma conversa ficou em `~/.claude/projects/`.
+- **Uma recusa do servidor** traz o código em `error_status`, e nela o leme deixa o Claude Code insistir.
+- **Um certificado recusado** falha na hora, sem nenhum `api_retry` (testado com um servidor local de certificado próprio).
+- **Não medido:** uma rede que engole a conexão em vez de recusar (cada tentativa pode demorar mais); e um trabalho em segundo plano que perde a rede. Cortar a rede da máquina derrubaria as outras sessões.
