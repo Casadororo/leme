@@ -161,24 +161,36 @@ reabrir. Se a busca falha, a lista fica como estava.
 operador, os que pedem a revisão dele e os que entraram hoje, cada um no seu grupo (`vermelho`,
 `revisao`, `aberto`, `entrou`, `review`), com o que fazer em palavras e o trabalho do leme de que
 nasceu. O `Out::Prs` leva a lista e a hora da última olhada que deu certo; se a busca falha, os dois
-ficam como estavam, e a tela diz de quando são. O que entrou sai do painel à meia-noite.
+ficam como estavam, e a tela diz de quando são. O que entrou sai do painel à meia-noite. A tela põe em
+cima os do `Out::Waiting`, que são os da conta da porta, e embaixo o resto do `Out::Prs`, sem repetir.
 
-**Sem rede.** Uma mensagem que falha por não alcançar o Claude (`brain::no_network`: nenhuma resposta
-chegou, nem a de um erro dele) liga o `Out::Offline`, e a tela pode dizer «sem rede». O Claude Code insiste por
-uns 3 minutos; o leme acaba o turno na quarta tentativa sem conexão, em uns 7 s (`docs/medidas.md`, seção 11), ou em até
-um minuto a mais quando ele ainda espera os conectores de cards ou do Slack.
-Enquanto isso, o vigia olha o GitHub a cada 20 s em vez de 5 min, e o leme confere o Claude (`probe`), só com a
-faixa ligada, com uma espera que cresce de 20 s a 5 min conforme o tempo sem rede: uma pergunta curta numa sessão à parte, sem ferramenta, uma por vez, com 20 s de prazo. Ela não sobrevive ao
+**Sem rede.** Quem diz que não há rede e liga o `Out::Offline` é a conferência (`probe`), uma pergunta curta ao Claude numa
+sessão à parte, ou o próprio Claude Code quando desiste de conectar. Quando a rede cai, o Claude Code fica até 3 minutos calado (`docs/medidas.md`, seção 11), então o leme
+não espera por ele. Quem pede a conferência é um sinal, e nenhum deles vale sozinho:
+
+- **o turno mudo** (`Chat::mind`): 3 s sem nada do Claude, fora uma ferramenta rodando. Escrevendo ou pensando, ele nunca
+  passa de 1,4 s;
+- **o aviso do Claude Code** de que não conectou (`api_retry` sem código), e o conector da conta que nem aparece na lista;
+- **a janela**, quando o sistema perde ou recupera a rede.
+
+Com pressa, ela acaba na segunda conexão recusada, no primeiro sinal do Claude ou em 5,5 s. Sem rede, os turnos mudos
+param na hora. Com rede, o que emudeceu no meio de uma resposta por 20 s só perdeu a conexão dele (o computador dormiu,
+trocou de Wi-Fi): para também, uma vez só. A mensagem que já parou uma vez espera a conferência inteira (20 s), para uma
+rede lenta não a fazer ir e voltar. O `agy` não dá esses sinais: nele, só a janela e o erro dele.
+
+Com a faixa ligada, o vigia olha o GitHub a cada 20 s em vez de 5 min, e o leme confere o Claude de novo, com uma espera que cresce de 20 s a 5 min conforme o tempo sem rede: sem ferramenta, uma por vez, com 20 s de prazo. Ela não sobrevive ao
 leme fechado. No `agy`, em que cada uma deixa uma conversa guardada, a de tempo em tempo é só a cada 5 min. Um erro
 que o Claude respondeu (o limite da conta) também prova que há rede. A faixa sai com a conferência que dá certo. A
 primeira olhada no GitHub que dá certo depois da falha pede uma na hora: com o GitHub no ar e só o Claude fora, a mensagem não sai. Quem escreve sem rede também pede uma na hora.
 
 - **A mensagem espera na fila** e vai sozinha, na ordem, também depois de fechar e abrir o leme. Ela não serve para
   conferir a rede: o Claude Code a grava na conversa antes de conseguir enviá-la, e cada tentativa deixaria uma cópia.
-  O destino que o turno já tinha dito volta ao que era (`requests::undo`), senão ela ficaria «respondida» sem resposta. Só volta à fila a do
-  turno que não escreveu nada nem usou ferramenta: o que já tinha usado uma acaba com o erro à vista, porque rodar de novo
-  poderia agir duas vezes. A mensagem que chega com um turno rodando só é entregue enquanto uma ferramenta roda, então
-  um turno que a leu nunca volta à fila.
+  O destino que o turno já tinha dito volta ao que era (`requests::undo`), senão ela ficaria «respondida» sem resposta. As que ele leu no meio
+  voltam com ela.
+- **Só volta sozinha a do turno que escreveu ou leu** (`brain::only_reads`, uma lista fechada). O pedaço escrito dá lugar à
+  resposta nova (`Out::Answers`, `again`). O que já tinha pedido uma ação (trabalho, cartão, memória, análise, pesquisa)
+  acaba com o erro à vista, porque rodar de novo agiria duas vezes: o texto fica, o recibo diz «a rede caiu no meio», e o
+  «Tentar de novo» (`In::Again`) reabre o mesmo pedido, dizendo ao modelo que confira antes o que já foi feito.
 - **A resposta com o resultado de uma análise** também espera: o resultado continua gravado na tarefa, e a resposta sai
   quando a rede volta.
 - **Nenhuma aprovação fica guardada.** Sem rede, o Enter num cartão não faz nada, o cartão continua esperando, e quem
@@ -627,7 +639,10 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   espera o que passa sozinho, confere a entrega com um revisor que só lê (o modelo da pesquisa, até US$
   0,40), devolve o que falta (até 2 vezes, e antes se nada mudou) e só então leva ao operador o resultado
   ou a decisão que é dele. Enquanto isso a tarefa segue `rodando`, com a linha do que o leme faz. O que
-  ficou de fora termina em «pronto em parte» (o estado `sem conclusão`), com o item e o motivo. Tudo sai
+  ficou de fora termina em «pronto em parte» (o estado `sem conclusão`), com o item e o motivo. Dali, o
+  operador pede o que falta (`Task::rest`, só os itens, que são do pedido: o motivo é texto do trabalho e não
+  volta a ele como palavra do operador), pelo caminho de toda mensagem, ou o deixa como está (`In::Dismiss`
+  grava `Task::left`, o fim de que ele fala: rodou de novo, não vale mais). Tudo sai
   do disco: com o app fechado no meio, a passada seguinte refaz. Um trabalho começado antes desta versão
   não tem o pedido em itens e termina como antes. No AppImage, que se monta numa pasta que some com o
   app, o servidor e o hook usam uma cópia do núcleo em `<dados>/bin/`.

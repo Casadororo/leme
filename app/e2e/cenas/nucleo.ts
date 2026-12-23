@@ -276,6 +276,8 @@ export class Nucleo {
       told: [],
       from: this.from(id),
       proposal: null,
+      rest: t.state === 'parte' && t.parts ? `Complete o que faltou: ${t.parts.filter((p) => !p.ok).map((p) => p.label).join('; ')}.` : null,
+      left: null,
     }
   }
 

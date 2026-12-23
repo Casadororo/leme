@@ -150,16 +150,17 @@ leme entity pr:12          # os fatos válidos da entidade, com selo, acima das 
   calcular, ou o CI que recomeça, não tiram o PR da lista até a leitura dizer que passou.
   No app eles ficam numa porta só, «Pull requests», embaixo na barra, com a conta: o clique abre o painel com três
   grupos, «Travados» (os seus, com o motivo), «Prontos para o merge» e «Reviews pedidos», o pedido mais novo primeiro.
-  Sem nenhum, a porta não aparece. O que o vigia viu (e o merge) deixa de ser
+  Embaixo deles, sem repetir nem contar no número, vêm os outros: «Em revisão», «Abertos» e «Entraram hoje», e no fim a
+  hora da última olhada no GitHub que deu certo. Sem PR nenhum, a porta não aparece. O que o vigia viu (e o merge) deixa de ser
   linha na conversa, mas continua indo para a memória e para o resumo do dia, e a próxima mensagem de
   cada frente leva ao cérebro o que mudou, com os nomes dos PRs e sem os títulos (o de um PR alheio é
   texto de terceiros). A primeira passada só grava o estado.
 
-![O painel «Pull requests» sobre a conversa: em «Travados», dois PRs com CI vermelho; em «Reviews pedidos», um esperando o seu review; na barra, a porta «Pull requests 3»](docs/prs.png)
+![O painel «Pull requests» sobre a conversa: em cima, os que pedem ação («Travados», «Prontos para o merge» e «Reviews pedidos»); embaixo, «Em revisão», «Abertos» e «Entraram hoje», com a hora da última olhada; na barra, a porta «Pull requests 4»](docs/prs.png)
 
 - **O resumo do dia:** na primeira abertura do dia, com o leme fechado desde um dia antes, a
   primeira passada do vigia vira um cartão na conversa, sem sugerir nada. «Espera você» traz as perguntas, os
-  cartões, os PRs que dependem de você, cada um com o link, e o trabalho que falhou ou parou sem você mandar; «Saiu», o que foi mergeado, aprovado ou comentado
+  cartões, os PRs que dependem de você, cada um com o título (é ele o link) e o que fazer, e o trabalho que falhou ou parou sem você mandar; «Saiu», o que foi mergeado, aprovado ou comentado
   e os trabalhos que terminaram enquanto o leme esteve fechado; «Vem hoje», o que a agenda ainda roda. O que você
   resolve sai da lista. O cartão toma o lugar das linhas que ele resume, vira uma linha no dia seguinte, e o `/hoje`
   continua. Sem nada novo nos PRs, não há cartão. Para a conversa abrir sem ele, desligue «Abrir o dia com o resumo» nas
@@ -170,7 +171,7 @@ leme entity pr:12          # os fatos válidos da entidade, com selo, acima das 
   (o leitor do Slack mediu US$ 0,012–0,02 e 24–45 s, em `docs/medidas.md`; o de cards, US$ 0,26 a
   frio, e as ferramentas de leitura dele não dizem o que mudou de coluna).
 
-![A conversa ao abrir num dia cheio: o cartão «Desde ontem às 19:07», com «Espera você» (uma pergunta, um trabalho que falhou e os PRs, com o link) e «Saiu» (os PRs que entraram e os trabalhos que terminaram)](docs/resumo.png)
+![A conversa ao abrir num dia cheio: o cartão «Desde ontem às 19:07», com «Espera você» (uma pergunta, um trabalho que falhou e os PRs, pelo título, com o link) e «Saiu» (os PRs que entraram e os trabalhos que terminaram)](docs/resumo.png)
 - Fatos e eventos vão para o mesmo log e voltam com `leme rebuild`, com os mesmos ids. Nada se apaga:
   um fato se invalida.
 
@@ -443,9 +444,11 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 - **O trabalho é conferido antes de chegar a você.** O pedido vira uma lista de itens, à vista na ficha
   dele. Quando ele para, o leme abre as provas de cada item: o que falta volta ao trabalho, até duas
   vezes; o que passa sozinho (um ambiente ocupado, um CI rodando) espera e tenta de novo; e o que não
-  deu chega como «pronto em parte», com o que ficou de fora e por quê (`docs/protocolo.md`).
+  deu chega como «pronto em parte», com o que ficou de fora e por quê (`docs/protocolo.md`). «Pedir o que falta» manda
+  os itens que faltaram ao próprio trabalho, e ele continua; «Deixar como está» recolhe o resultado, que fica assim
+  também quando você reabre o leme.
 
-  ![O resultado de um trabalho «pronto em parte»: o resumo e a lista do pedido, com dois itens feitos e, em âmbar, o que faltou e por quê](docs/trabalho-em-parte.png)
+  ![O resultado de um trabalho «pronto em parte»: o resumo, a lista do pedido, com dois itens feitos e, em âmbar, o que faltou e por quê, e os botões «Pedir o que falta» e «Deixar como está»](docs/trabalho-em-parte.png)
 - **Precisa de você, na conversa:** a pergunta do trabalho fica junto da caixa, em âmbar, com as opções que ele deu e
   uma linha para responder do seu jeito. Um clique responde ali mesmo, e o trabalho continua.
 - **Várias mensagens seguidas.** Mande a segunda sem esperar a primeira: ela entra na resposta em
@@ -806,7 +809,7 @@ no `config.toml` (`comando_stt` e `comando_tts`, sem shell) e nunca vê o cartã
 
 #### Abrir um card
 
-![O operador pede um card para a dedup em lote: o cartão mostra o quadro que o leme escolheu, o texto exato com o título, «Escolhi porque…» e os botões Criar card, Trocar quadro, Editar, Recusar e Ver tudo](docs/card.png)
+![O operador pede um card para a dedup em lote: o cartão mostra o quadro que o leme escolheu, o texto exato com o título, «Por quê: …» e os botões Criar card, Trocar quadro, Editar, Recusar e Ver tudo](docs/card.png)
 
 - Peça na conversa («abre um card para a dedup em lote»). O leme escolhe o quadro a cada pedido,
   sem lista fixa: olha os quadros que existem agora e o que a memória diz de

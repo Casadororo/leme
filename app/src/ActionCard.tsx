@@ -100,7 +100,7 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
       )}
       {waiting && ((chose && !pick) || expanded) && (
         <div className="porques">
-          {p.rationale && <p className="porque why">{chose ? `Escolhi porque ${p.rationale.replace(/\.$/, '')}.` : `Por quê: ${p.rationale}`}</p>}
+          {p.rationale && <p className="porque why">Por quê: {p.rationale}</p>}
           {expanded && p.tier !== 'T3' && <p className="porque tier">{p.tier_label}</p>}
           {expanded && p.alt && <p className="porque alt">Outra opção: {p.alt}</p>}
           {expanded && p.opens && <p className="porque opens">Depois: botão «Abrir no {p.opens}»</p>}

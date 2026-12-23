@@ -4,6 +4,7 @@
 // devolve. Abre por «Todas as configurações», no painel delas, e fecha com Esc.
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import type { AppInfo } from './core'
+import { useModal } from './focus'
 import { Icon } from './icons'
 import type { Notifications } from './protocol/Notifications'
 import type { Reading } from './protocol/Reading'
@@ -106,9 +107,7 @@ type Props = {
 export default function SettingsView({ s, app, voiceStatus, motor, speaking, testVoice, stopVoice, withVoice, refreshVoice, patchVoice, change, rules, changeRule, close }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [at, setAt] = useState<Section>('Aparência')
-  useEffect(() => {
-    dialog.current?.showModal()
-  }, [])
+  useModal(dialog)
   // O campo que se salva ao sair é salvo antes do Esc fechar.
   const backdrop = useBackdrop(() => dialog.current?.close())
   return (

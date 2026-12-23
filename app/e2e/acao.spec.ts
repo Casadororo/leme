@@ -24,7 +24,7 @@ test('o texto exato, o destino e o porquê à vista; «ver tudo» abre a outra o
     await expect(card.getByTestId('texto-do-cartao')).toContainText('Conferir a chave antes de gravar na tabela_pedidos')
     await expect(card.locator('.to b')).toHaveText('acme-loja')
     await expect(card.locator('.to .dim')).toHaveText('coluna de entrada')
-    await expect(card.locator('.why')).toHaveText(/^Escolhi porque .*a alternativa era acme-dados/)
+    await expect(card.locator('.why')).toHaveText(/^Por quê: .*a alternativa era acme-dados/)
     await expect(card.locator('.alt')).toHaveCount(0)
     await card.getByTestId('ver-tudo').click()
     await expect(card.locator('.alt')).toHaveText('Outra opção: acme-dados')
@@ -371,6 +371,36 @@ test('o cartão coberto não foi lido: com um painel ou a ficha por cima, o Ente
   }
 })
 
+test('o cartão que chegou embaixo do que estava aberto ainda não foi lido: ao fechar, o Enter espera, como na chegada dele', async () => {
+  const { page, close } = await launch()
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const [box, config] = [page.getByLabel('mensagem'), page.getByTestId('painel-config')]
+    const ask = () => say(page, 'abre um card no quadro da loja para a dedup em lote')
+    const open = () => page.getByRole('button', { name: 'Configurações', exact: true }).click()
+    for (const [n, whole] of [false, true].entries()) {
+      await ask()
+      await open()
+      if (whole) await config.getByRole('button', { name: 'Todas as configurações' }).click()
+      const waits = page.getByTestId(`proposta-${n + 1}`).getByRole('button', { name: /^Criar/ })
+      await expect(waits).toBeAttached({ timeout: 30_000 })
+      await reads(page)
+      await page.keyboard.press('Escape')
+      await expect(page.locator('.painel-lado, dialog[open]')).toHaveCount(0)
+      await expect(box).toBeFocused()
+      await page.keyboard.press('Enter')
+      await expect(page.getByTestId('tecla')).toHaveText(/leia e tecle de novo$/)
+      await expect(waits).toBeVisible()
+      // Lido, a tecla vale.
+      await reads(page)
+      await page.keyboard.press('Enter')
+      await expect(waits).toHaveCount(0)
+    }
+  } finally {
+    await close()
+  }
+})
+
 test('a ficha que abre estreita a conversa: o texto que deixa de caber diz que continua', async () => {
   const { page, close } = await launch()
   try {
@@ -445,6 +475,8 @@ test('abrir o que terminou há mais de um dia: a barra já não o tem, e a ficha
     await page.locator('.column').getByRole('button', { name: /^abrir/i }).first().click()
     const sheet = page.getByTestId('ficha')
     await expect(sheet.locator('header h2')).toHaveText(/importação em lote duplica/)
+    // O esforço com o nome das Configurações, também numa tarefa antiga.
+    await expect(sheet).toContainText(/esforço (baixo|médio|alto|muito alto|máximo)/)
     await expect(sheet.locator('.detalhe')).toContainText('A importação em lote duplica porque grava o pedido antes')
     await expect(sheet.locator('header p')).toContainText('levou')
   } finally {

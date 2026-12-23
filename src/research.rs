@@ -732,7 +732,7 @@ mod tests {
         let (cfg, _) = setup("narra");
         let (text, step) = ask(
             &cfg,
-            "NARRA: o merge chegou na rcb?",
+            "NARRA: o merge chegou na release?",
             &["loja"],
             false,
             None,
@@ -920,7 +920,7 @@ mod tests {
 
         // A que diz o plano, anda e não conclui: termina «sem conclusão», com o plano honesto e o
         // que leu, na ordem.
-        let s = run("pesquisa:n", "NARRA: o merge chegou na rcb?", me);
+        let s = run("pesquisa:n", "NARRA: o merge chegou na release?", me);
         assert_eq!(s.task.state, tasks::OPEN);
         let plan: Vec<(&str, &str)> = s
             .task
@@ -933,7 +933,7 @@ mod tests {
             [
                 ("Ler o PR", "feito"),
                 ("Ler o commit do merge", "falhou"),
-                ("Conferir a rcb", "falhou")
+                ("Conferir a release", "falhou")
             ],
             "o sem saída passou ao seguinte, e a pesquisa parou nele"
         );

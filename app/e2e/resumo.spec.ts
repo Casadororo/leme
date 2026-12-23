@@ -31,7 +31,7 @@ test('na abertura do dia, o cartão diz o que espera você, o que saiu e o que v
     await expect(day.getByRole('heading', { level: 2 })).toHaveText('Desde ontem às 19:07')
     const lines = (name: string) => day.locator('div', { has: page.getByRole('heading', { name, exact: true }) }).getByRole('listitem')
     // Os PRs parados por causa do operador, com o que fazer e o link; os que entraram, pelo título.
-    await expect(lines('Espera você')).toHaveText([/^acme\/loja#31CI vermelho/, /^acme\/loja#33CI vermelho/, /^acme\/loja#40/])
+    await expect(lines('Espera você')).toHaveText([/^Dedup da importação em loteacme\/loja#31 CI vermelho/, /^Prazo de entrega por CEPacme\/loja#33 CI vermelho/, /^Frete grátis por regiãoacme\/loja#40 /])
     await expect(lines('Espera você').getByRole('link').first()).toHaveAttribute('href', 'https://github.com/acme/loja/pull/31')
     await expect(lines('Saiu')).toHaveText([/^Tira a rota antiga de cuponsacme\/loja#28 entrou às \d\d:\d\d$/, /^Log do lote por pedidoacme\/loja#29 entrou às \d\d:\d\d$/])
     await expect(day.getByRole('heading', { name: 'Vem hoje' })).toHaveCount(0)
@@ -67,7 +67,12 @@ test('o que muda com o cartão do dia aberto: o PR mergeado, o trabalho que falh
     const wait = { ...pr, what: 'pronto para o merge', kind: 'pronta' }
     const day = page.getByTestId('dia')
     await emit([{ t: 'clear' }, { t: 'waiting', items: [wait] }, { t: 'event', id: 9001, at, ws: null, kind: 'resumo', reference: '', line: '08:00 · desde ontem às 19:07: 1 PR aprovado', open: null, link: null, task: null, detail: [], since: at - 13 * 3_600_000, items: [{ ...pr, what: ['aprovado'], at: null }] }])
-    await expect(day.getByRole('listitem')).toHaveText(['acme/loja#50pronto para o merge'])
+    await expect(day.getByRole('listitem')).toHaveText(['Cupomacme/loja#50 pronto para o merge'])
+    // O título que não cabe se corta com reticências numa linha só, e o que fazer fica à vista embaixo.
+    await emit([{ t: 'waiting', items: [{ ...wait, title: 'Cupom que vale para o frete e para o pedido inteiro, '.repeat(6) }] }])
+    const elo = day.getByRole('listitem').getByRole('link')
+    await expect.poll(() => elo.evaluate((e) => e.scrollWidth > e.clientWidth && e.clientHeight < 30 && getComputedStyle(e).textOverflow)).toBe('ellipsis')
+    await expect(day.getByRole('listitem')).toContainText('acme/loja#50 pronto para o merge')
     await emit([{ t: 'waiting', items: [] }, { t: 'prs', items: [{ ...pr, state: 'entrou', what: '', task: null, at }], at }])
     await expect(day.getByRole('listitem')).toHaveText([/^Cupomacme\/loja#50 entrou às \d\d:\d\d$/])
 

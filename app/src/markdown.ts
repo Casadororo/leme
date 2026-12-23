@@ -3,19 +3,21 @@
 // (fica o texto alternativo e o endereço, como texto) e link só sai para http, https e mailto, que o
 // processo principal abre no navegador do sistema. O cartão de proposta não passa por aqui: ele
 // mostra o texto exato que vai sair.
-import { Marked } from 'marked'
+import { Marked, type Token } from 'marked'
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
+
+// Depois de certas tags no meio da linha, o marked dá o texto seguinte por já escapado e o devolve
+// cru. Aqui nada vem escapado: todo texto passa pelo escape dele.
+const raw = (t: Token) => {
+  if ('escaped' in t) t.escaped = false
+}
 
 const md = new Marked({
   gfm: true,
   // Uma quebra de linha é uma quebra de linha, como na tela de antes e no Obsidian.
   breaks: true,
-  // Depois de certas tags no meio da linha, o marked dá o texto seguinte por já escapado e o devolve
-  // cru. Aqui nada vem escapado: todo texto passa pelo escape dele.
-  walkTokens: (t) => {
-    if ('escaped' in t) t.escaped = false
-  },
+  walkTokens: raw,
   renderer: {
     html: ({ text }) => esc(text),
     link({ href, title, tokens }) {
@@ -27,9 +29,15 @@ const md = new Marked({
   },
 })
 
-/** O HTML de `text`. Uma cerca de código aberta é código até o fim; o resto do que ainda chega passa antes por `tidy`. */
-export function render(text: string): string {
-  return md.parse(text, { async: false })
+/** O HTML de `text`. Uma cerca de código aberta é código até o fim; o resto do que ainda chega passa antes por `tidy`.
+ * `words` muda só as palavras: nem o código nem o endereço de um link. */
+export function render(text: string, words?: (s: string) => string): string {
+  if (!words) return md.parse(text, { async: false })
+  const walkTokens = (t: Token) => {
+    raw(t)
+    if (t.type === 'text' && !('tokens' in t && t.tokens)) t.text = words(t.text)
+  }
+  return md.parse(text, { async: false, walkTokens })
 }
 
 const FENCE = /^\s*(?:>\s*)*(`{3,}|~{3,})(.*)$/

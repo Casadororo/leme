@@ -21,7 +21,7 @@ test('os PRs parados por causa do operador: a porta com a conta, a lista, e some
     const box = await page.getByLabel('mensagem', { exact: true }).boundingBox()
     await door.click()
     const list = page.getByTestId('painel-prs')
-    await expect(list.locator('.pr')).toHaveCount(3)
+    await expect(list.locator('h3')).toHaveText(['Travados 2', 'Reviews pedidos 1', 'Em revisão 1', 'Abertos 1'])
     const stuck = list.getByTestId('prs-travada')
     await expect(stuck.locator('h3')).toHaveText('Travados 2')
     await expect(stuck.locator('.pr > a')).toHaveText(['loja#31', 'loja#33'])
@@ -81,7 +81,7 @@ test('2 PRs suas e 30 reviews: a porta conta todos, e a lista separa os dois', a
     await page.getByTestId('porta-prs').click()
     // Os PRs dele primeiro, com o motivo, e depois os reviews, o pedido mais novo primeiro.
     const list = page.getByTestId('painel-prs')
-    await expect(list.locator('h3')).toHaveText(['Travados 2', 'Reviews pedidos 30'])
+    await expect(list.locator('h3')).toHaveText(['Travados 2', 'Reviews pedidos 30', 'Em revisão 1', 'Abertos 1'])
     await expect(list.getByTestId('prs-travada').locator('.pr > em')).toHaveText(['CI vermelho', 'CI vermelho'])
     const first = list.getByTestId('prs-review').locator('.pr').first()
     await expect(first).toHaveText('loja#100Ajuste 1 das entregasesperando o seu review')
@@ -90,6 +90,36 @@ test('2 PRs suas e 30 reviews: a porta conta todos, e a lista separa os dois', a
     expect(box.y + box.height).toBeLessThanOrEqual(await page.evaluate(() => innerHeight))
     await list.locator('.pr').last().scrollIntoViewIfNeeded()
     await expect(list.locator('.pr').last()).toBeInViewport()
+  } finally {
+    await app.close()
+  }
+})
+
+test('o painel dos PRs: os que pedem ação em cima, o resto embaixo sem repetir, e a hora da última olhada que deu certo', async () => {
+  const app = await launch({ inspect: true, env: { LEME_DEMO_PRS: 'entrou' } })
+  try {
+    const { page, main } = app
+    const door = page.getByTestId('porta-prs')
+    await expect(door).toHaveText('Pull requests4')
+    await door.click()
+    const list = page.getByTestId('painel-prs')
+    const names = (group: string) => list.getByTestId(`prs-${group}`).locator('.pr > a')
+    await expect(list.locator('h3')).toHaveText(['Travados 2', 'Prontos para o merge 1', 'Reviews pedidos 1', 'Em revisão 1', 'Abertos 1', 'Entraram hoje 3'])
+    await expect(names('revisao')).toHaveText(['loja#34'])
+    await expect(list.getByTestId('prs-aberto').locator('.pr')).toHaveText(['loja#35Cache do catálogorascunho'])
+    await expect(list.getByTestId('prs-entrou').locator('.pr > em')).toHaveText(['entrou', 'entrou', 'entrou'])
+    // O que pede ação já está em cima.
+    await expect(list.locator('.pr > a').filter({ hasText: /loja#(31|61)/ })).toHaveCount(2)
+    await expect(list.locator('.vazio')).toHaveText(/^visto às \d\d:\d\d$/)
+
+    // Nada pede ação: a porta fica, sem número. A hora é a da olhada que o núcleo diz que deu certo.
+    const at = new Date().setHours(0, 5, 0, 0)
+    const pull = { name: 'acme/loja#34', title: 'Aviso de estoque baixo', url: 'https://github.com/acme/loja/pull/34', state: 'revisao', what: 'aprovado', task: null, at }
+    await main(`(() => { const w = require('electron').BrowserWindow.getAllWindows()[0].webContents; for (const o of ${JSON.stringify([{ t: 'waiting', items: [] }, { t: 'prs', items: [pull], at }])}) w.send('leme:out', o) })()`)
+    await expect(door).toHaveText('Pull requests')
+    await expect(list.locator('h3')).toHaveText(['Em revisão 1'])
+    await expect(list.locator('.pr > em')).toHaveText(['aprovado'])
+    await expect(list.locator('.vazio')).toHaveText('visto às 00:05')
   } finally {
     await app.close()
   }

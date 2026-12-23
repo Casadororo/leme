@@ -28,6 +28,12 @@ type Props = {
 
 type Mark = (id: string, dirty: boolean) => void
 
+/** A data solta num texto, como no resto do app: dia/mês/ano. A de dentro de um nome ou de um endereço fica como é. */
+const dated = (s: string) => s.replace(/(?<=^|[\s("“«–—])((?:19|20)\d\d)-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?![\w/-]|[.:?&=]\w)/g, '$3/$2/$1')
+
+/** O texto de uma lembrança: o código com cara de código, sem as crases, e as datas do jeito de sempre. */
+const said = (s: string) => s.split(/`([^`]+)`/).map((x, i) => (i % 2 ? <code key={i}>{x}</code> : dated(x.replaceAll('`', ''))))
+
 export default function MemoryView({ known, refs, ask, invalid, card, close, held }: Props) {
   const [query, setQuery] = useState('')
   const unsaved = useRef(new Set<string>())
@@ -194,7 +200,7 @@ function Facts({ facts, excerpts, drop }: { facts: FactRow[]; excerpts: Excerpt[
     <ul className="fatos">
       {facts.map((f) => (
         <li key={f.id} className={f.gone ? 'fora' : ''} data-testid={`fato-${f.id}`}>
-          <span className="fato">{f.text}</span>
+          <span className="fato">{said(f.text)}</span>
           <span className="dim">
             {f.gone ? (
               `não vale mais desde ${f.gone}`
@@ -202,8 +208,8 @@ function Facts({ facts, excerpts, drop }: { facts: FactRow[]; excerpts: Excerpt[
               <>
                 {f.origin}, {f.date}
                 {f.seal && (
-                  <span className={f.seal.includes('⚠') ? 'velho' : 'ok'} title={f.checked ? `conferido em ${f.checked}` : undefined}>
-                    {f.seal}
+                  <span className={f.seal.includes('⚠') ? 'velho' : 'ok'} title={f.checked ? `conferido em ${dated(f.checked)}` : undefined}>
+                    {dated(f.seal)}
                   </span>
                 )}
               </>
@@ -224,7 +230,7 @@ function Facts({ facts, excerpts, drop }: { facts: FactRow[]; excerpts: Excerpt[
       ))}
       {excerpts.map((e) => (
         <li key={e.id} className={e.gone ? 'fora' : ''} data-testid={`trecho-${e.id}`}>
-          <span className="fato">{e.text}</span>
+          <span className="fato">{said(e.text)}</span>
           <span className="dim">{e.gone ? `não vale mais desde ${e.gone}` : [`${e.origin}, ${e.date}`, e.repo].filter(Boolean).join(' · ')}</span>
           {act({ kind: 'trecho', id: e.id }, !!e.gone)}
         </li>
@@ -287,7 +293,7 @@ function Front({ f, note, card, mark }: { f: FrontCard; note: string | null; car
         </summary>
         {draft === null ? (
           <>
-            {f.card.trim() ? <div className="cartao-frente md" dangerouslySetInnerHTML={{ __html: render(f.card) }} /> : <p className="vazio">Sem cartão ainda.</p>}
+            {f.card.trim() ? <div className="cartao-frente md" dangerouslySetInnerHTML={{ __html: render(f.card, dated) }} /> : <p className="vazio">Sem cartão ainda.</p>}
             <button
               className="ghost"
               onClick={() => {

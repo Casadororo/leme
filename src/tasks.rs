@@ -164,6 +164,13 @@ pub struct Task {
     #[serde(default)]
     #[cfg_attr(test, ts(type = "number | null"))]
     pub proposal: Option<i64>,
+    /// O trabalho que terminou em parte: o que «Pedir o que falta» manda a ele. Sem ele, não há o botão.
+    #[serde(default)]
+    pub rest: Option<String>,
+    /// O fim (`ended_at`) que o operador deixou como está, em parte: se ele roda de novo, deixa de valer.
+    #[serde(default)]
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub left: Option<i64>,
 }
 
 /// Uma mensagem na conversa de uma tarefa. A do operador fica na fila até a próxima pausa de quem
@@ -568,6 +575,32 @@ pub fn tell(cfg: &Config, id: &str, text: &str) -> Res<String> {
         }
         _ => Err(format!("«{}» não recebe mensagem", t.title).into()),
     }
+}
+
+/// O operador deixa como está o trabalho que terminou em parte.
+pub fn leave(cfg: &Config, id: &str) -> Res<()> {
+    let (path, _) = by_id(cfg, id)?;
+    edit(&path, |s| {
+        if s.task.kind == "trabalho" && s.task.state == OPEN {
+            s.task.left = s.task.ended_at;
+        }
+        Ok(())
+    })
+}
+
+/// O pedido do que faltou num trabalho que terminou em parte. Leva só os itens, que são do pedido: o motivo
+/// de cada um quem escreveu foi o trabalho, e não volta a ele como palavra do operador.
+pub fn rest(cfg: &Config, s: &Saved) -> Option<String> {
+    let t = &s.task;
+    let missing: Vec<&str> = (t.wanted.iter())
+        .filter(|i| i.state == "falhou")
+        .map(|i| i.label.trim_end_matches('.'))
+        .collect();
+    let asks = t.kind == "trabalho" && t.state == OPEN && !missing.is_empty();
+    (asks && hears(cfg, s).is_ok()).then(|| {
+        let text = format!("Complete o que faltou: {}.", missing.join("; "));
+        crate::context::cut(&text, TOLD_CHARS - 1)
+    })
 }
 
 /// Um trabalho ainda recebe mensagem; o erro diz por que não.
@@ -1257,6 +1290,11 @@ pub fn jobs_line(cfg: &Config) -> String {
     }
 }
 
+/// Os detalhes de uma tarefa como a tela os diz: o esforço com o nome das Configurações.
+pub fn told_detail(t: &Task) -> Vec<String> {
+    t.detail.iter().map(|d| crate::rules::told(d)).collect()
+}
+
 /// As tarefas do `/tarefas` e do `leme tarefas`, como o painel as mostra: as que não acabaram e as
 /// que acabaram nas últimas 24 h, na ordem dele, com o cabeçalho. Com `pick` (o id, ou parte do
 /// título), o detalhe e o texto de uma.
@@ -1298,7 +1336,7 @@ pub fn lines(cfg: &Config, pick: &str, now: i64) -> Vec<String> {
         "{} · {} · {} · {}",
         t.state, t.title, t.place, t.id
     )];
-    out.extend(t.detail.iter().cloned());
+    out.extend(told_detail(t));
     out.extend(t.summary.iter().cloned());
     out.push(t.text.clone().unwrap_or_else(|| "sem texto ainda".into()));
     out
@@ -1489,7 +1527,7 @@ pub mod tests {
         );
         // A que não concluiu diz isso no resumo, com o que faltou e o próximo passo, ainda que a
         // frase venha depois de outra.
-        let open = "**Resposta direta**\nO bot lê a rcb. Não deu para concluir: o merge não está na \
+        let open = "**Resposta direta**\nO bot lê a release. Não deu para concluir: o merge não está na \
                     cópia local. Próximo passo: ler o PR no GitHub. Certeza média.";
         assert_eq!(
             summary(open),

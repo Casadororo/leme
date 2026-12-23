@@ -21,8 +21,10 @@ type Props = {
   needs: Need[]
   agenda: Scheduled[]
   analyses: SessionRow[]
-  /** Quantos PRs pedem algo do operador: sem nenhum PR, a porta não aparece. */
+  /** Os que pedem ação: é a conta da porta. */
   prs: number
+  /** Há algum PR para ver. */
+  pulls: boolean
   front: string
   links: Linked[]
   /** O que dizer com nada em andamento. */
@@ -53,7 +55,7 @@ function useHeight() {
   return h
 }
 
-export default function Sidebar({ tasks, needs, agenda, analyses, prs, front, links, idle, update, opened, wide, panel, widen, show, open, go, send, dismiss }: Props) {
+export default function Sidebar({ tasks, needs, agenda, analyses, prs, pulls, front, links, idle, update, opened, wide, panel, widen, show, open, go, send, dismiss }: Props) {
   const height = useHeight()
   const [all, setAll] = useState<Record<string, boolean>>({})
   const now = Date.now()
@@ -151,11 +153,11 @@ export default function Sidebar({ tasks, needs, agenda, analyses, prs, front, li
       </div>
       <footer>
         {update}
-        {prs > 0 && (
+        {(prs > 0 || pulls) && (
           <button onClick={() => show('prs')} aria-pressed={panel === 'prs'} title="Pull requests" data-testid="porta-prs">
             <Icon n="merge" size={16} />
             <span>Pull requests</span>
-            <em>{prs}</em>
+            {prs > 0 && <em>{prs}</em>}
           </button>
         )}
         <button onClick={() => show('memoria')} aria-pressed={panel === 'memoria'} aria-label="Memória" title="Memória (Ctrl+M)">

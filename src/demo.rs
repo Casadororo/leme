@@ -978,10 +978,10 @@ fn demo_worker(demo_dir: &Path, loja: &Path, args: &[String]) -> Res<()> {
             }
             return Ok(());
         }
-        if line.contains("rcb") {
+        if line.contains("está na release") {
             note(
                 1,
-                "Plano:\n- Achar o merge\n- Ler o que ele levou\n- Conferir a rcb\n\nVou achar o merge da remoção.",
+                "Plano:\n- Achar o merge\n- Ler o que ele levou\n- Conferir a release\n\nVou achar o merge da remoção.",
             );
             tool(
                 1,
@@ -1010,7 +1010,7 @@ fn demo_worker(demo_dir: &Path, loja: &Path, args: &[String]) -> Res<()> {
                 4,
                 "Sem saída: o commit veio de acme/pagamentos, que o leme não lê.",
             );
-            tool(4, "Grep", json!({"pattern": "rcb"}), 1);
+            tool(4, "Grep", json!({"pattern": "release"}), 1);
             emit(
                 &json!({"type":"assistant","message":{"id":"wr","content":[{"type":"text","text":"## Resposta direta\n\nNão deu para concluir: o merge do acme/loja#58 trouxe um commit de acme/pagamentos, e o leme não lê esse repositório. Próximo passo: dar ao leme a pasta de acme/pagamentos ou perguntar a quem cuida dele.\n\n## O que encontrei\n\nO acme/loja#58 entrou em 09/12; o commit 5e1f0c2 que ele levou é de acme/pagamentos."}]}}).to_string(),
             );
@@ -1425,12 +1425,12 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 "Agendei: de 30 em 30 minutos eu confiro o acme/loja#91 e te chamo quando ele for mergeado.",
             );
             end(9);
-        } else if line.contains("/fundo") && line.contains("rcb") {
+        } else if line.contains("/fundo") && line.contains("está na release") {
             step(n, "aprofundar");
             demo_mcp(
                 &exe,
                 "aprofundar",
-                json!({"pergunta":"Contexto: a remoção de 09/12 entrou pelo acme/loja#58. Pergunta: ela está na rcb?","titulo":"A remoção de 09/12 está na rcb?","repos":["acme/loja"]}),
+                json!({"pergunta":"Contexto: a remoção de 09/12 entrou pelo acme/loja#58. Pergunta: ela está na release?","titulo":"A remoção de 09/12 está na release?","repos":["acme/loja"]}),
             );
             say(
                 n,

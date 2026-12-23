@@ -89,6 +89,16 @@ scene('a resposta sendo escrita', async ({ page, take }) => {
   await take('app-escrevendo', 'agora')
 })
 
+// A rede cai no meio da resposta: a que só leu espera a volta, e a que já agiu oferece tentar de novo.
+for (const [name, text] of [['rede-no-meio', 'cai no meio: a tabela_pedidos duplicou?'], ['rede-tentar-de-novo', 'cai no meio e guarda o motivo da duplicação']]) {
+  scene(name, async ({ page, take }) => {
+    await say(page, text)
+    await expect(page.getByTestId('sem-rede')).toBeVisible({ timeout: 20_000 })
+    await expect(page.locator('.recibo')).toHaveCount(1)
+    await take(name)
+  })
+}
+
 scene('duas frentes ao mesmo tempo, e uma mensagem na fila', async ({ page, take }) => {
   await say(page, `@pedidos ${ASK}`)
   await expect(page.getByRole('button', { name: /^Parar/ })).toBeVisible()
@@ -321,7 +331,7 @@ scene('a pesquisa: rodando na barra, pronta, e a conversa dela', async ({ page, 
 })
 
 scene('a pesquisa sem conclusão: onde parou', async ({ page, take }) => {
-  await say(page, '/fundo a remoção de 09/12 está na rcb?')
+  await say(page, '/fundo a remoção de 09/12 está na release?')
   await is(row(page, 'pesquisa'), 'sem conclusão', 30_000)
   await take('pesquisa-sem-conclusao')
 })
@@ -356,7 +366,7 @@ scene('o dia cheio: a barra, larga e na janela estreita', async ({ page, take })
   await take('barra-estreita')
 }, { env: { LEME_DEMO_DIA: 'cheio' } })
 
-for (const [prs, name] of [['1', 'prs'], ['muitos', 'prs-muitos']] as const)
+for (const [prs, name] of [['entrou', 'prs'], ['muitos', 'prs-muitos']] as const)
   scene(`os PRs que esperam você (${prs})`, async ({ page, take }) => {
     await page.getByTestId('porta-prs').click()
     await expect(page.getByTestId('painel-prs')).toBeVisible()

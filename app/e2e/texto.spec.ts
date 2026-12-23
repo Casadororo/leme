@@ -166,6 +166,31 @@ test('a resposta de uma análise se escreve embaixo da linha dela, onde vai fica
   }
 })
 
+// Os relógios do texto andam juntos, como numa máquina ocupada: as duas respostas se redesenham no mesmo instante.
+const together = `(() => {
+  const real = window.setInterval.bind(window), stop = window.clearInterval.bind(window)
+  const fns = new Map(); let id = 1e6
+  real(() => { for (const f of [...fns.values()]) f() }, 30)
+  window.setInterval = (f, ms, ...a) => (ms === 30 ? (fns.set(++id, f), id) : real(f, ms, ...a))
+  window.clearInterval = (i) => { fns.delete(i) || stop(i) }
+})()`
+
+test('duas respostas que começam igual, escritas ao mesmo tempo: cada uma termina com o rodapé dela', async () => {
+  const { page, close } = await launch()
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await page.evaluate(together)
+    await say(page, '@pedidos a tabela_pedidos voltou a duplicar?')
+    await expect(page.getByRole('button', { name: /^Parar/ })).toBeVisible()
+    await say(page, '@fretes e a cotação dos correios?')
+    await page.waitForTimeout(100)
+    await say(page, '@pedidos e a importação em lote?')
+    await expect(page.getByTestId('rodape')).toHaveCount(2, { timeout: 20_000 })
+  } finally {
+    await close()
+  }
+})
+
 test('dez leituras com uma frase antes de cada: um parágrafo de andamento só, e nada some', async () => {
   const { page, close } = await launch()
   const all = Array.from({ length: 10 }, (_, i) => `Vou ver o ponto ${i + 1}.`).join(' ')
