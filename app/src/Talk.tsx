@@ -37,7 +37,6 @@ export type Does = {
   answer: (id: string, text: string) => boolean
   dismiss: (id: string) => boolean
   again: (id: string) => void
-  speak: (id: string, text: string) => void
 }
 
 /** As linhas de uma conversa, com o que se conta delas: a última pergunta de cada tarefa (a que ainda espera), quantas são
@@ -68,7 +67,7 @@ function rowKey(r: Row): string | null {
   return it.k === 'card' ? `c:${it.p.id}` : it.k === 'text' || it.k === 'cite' ? it.id : it.k === 'kept' ? `k:${it.id}` : it.k === 'mine' && it.id ? it.id : null
 }
 
-export function Rows({ rows: { list, lastAsk, now }, from = 0, going, tasks, opened = null, keyCard, asked, speaking, does }: { rows: ReturnType<typeof useRows>; /** A primeira linha que se desenha. */ from?: number; /** O que se escreve agora: na principal, o das frentes; na ficha, só o dela (`only`). */ going: { chat: Chat; only?: string }; tasks: Record<string, Task>; /** A ficha aberta: o resultado dela não oferece abri-la. */ opened?: string | null; /** O cartão que as teclas da caixa vazia decidem. */ keyCard: Proposal | null; /** As mensagens que esperam uma resposta do operador. */ asked: Map<string, Asking>; speaking: string | null; does: Does }) {
+export function Rows({ rows: { list, lastAsk, now }, from = 0, going, tasks, opened = null, keyCard, asked, does }: { rows: ReturnType<typeof useRows>; /** A primeira linha que se desenha. */ from?: number; /** O que se escreve agora: na principal, o das frentes; na ficha, só o dela (`only`). */ going: { chat: Chat; only?: string }; tasks: Record<string, Task>; /** A ficha aberta: o resultado dela não oferece abri-la. */ opened?: string | null; /** O cartão que as teclas da caixa vazia decidem. */ keyCard: Proposal | null; /** As mensagens que esperam uma resposta do operador. */ asked: Map<string, Asking>; does: Does }) {
   // Um resultado entra acima do que espera: a linha segue a mesma (com o que se digitou nela), seja qual for a posição.
   const keys = new Set<string>()
   // O que vem depois e não conta: outra que terminou, uma nota, o fim do turno e o começo de uma que ainda anda.
@@ -97,7 +96,7 @@ export function Rows({ rows: { list, lastAsk, now }, from = 0, going, tasks, ope
         if (it.k === 'done' && before?.k === 'item' && before.it.k === 'text') return null
         const turn = it.k === 'text' && after?.k === 'item' && after.it.k === 'done' ? after.it.turn : undefined
         return (
-          <Entry key={key} it={it} turn={turn} still={it.k === 'text' && !turn && !!chat.halted[it.ws ?? '']} keys={it.k === 'card' && it.p === keyCard} age={it.k === 'card' ? age(it.p.at, now) : null} asked={it.k === 'mine' && it.id ? asked.get(it.id) : undefined} receipt={it.k === 'mine' && it.id ? said.get(it.id) : undefined} speaking={it.k === 'text' && it.id === speaking} does={does} />
+          <Entry key={key} it={it} turn={turn} still={it.k === 'text' && !turn && !!chat.halted[it.ws ?? '']} keys={it.k === 'card' && it.p === keyCard} age={it.k === 'card' ? age(it.p.at, now) : null} asked={it.k === 'mine' && it.id ? asked.get(it.id) : undefined} receipt={it.k === 'mine' && it.id ? said.get(it.id) : undefined} does={does} />
         )
       }
       case 'start': {
@@ -194,9 +193,9 @@ function Paced({ text, from = 0, ws, testId, still, full }: { text: string; from
 }
 
 /** Uma resposta inteira: continua de onde o texto que crescia parou, ou aparece de uma vez (a que veio do histórico, ou
- * curta). No rodapé, que só entra com o texto todo à vista, o que o turno fez (os passos abrem embaixo), o que a memória
- * trouxe e o «Ouvir». */
-function Reply({ id, ws, text, brief, cut, still, turn, speaking, does }: { id: string; /** A frente que a escreveu. */ ws?: string; text: string; brief?: boolean; cut?: boolean; still?: boolean; turn?: Turn; speaking: boolean; does: Does }) {
+ * curta). No rodapé, que só entra com o texto todo à vista, o que o turno fez (os passos abrem embaixo) e o que a memória
+ * trouxe. */
+function Reply({ id, ws, text, brief, cut, still, turn, does }: { id: string; /** A frente que a escreveu. */ ws?: string; text: string; brief?: boolean; cut?: boolean; still?: boolean; turn?: Turn; does: Does }) {
   // Lido uma vez, quando ela nasce: o que outra escreve depois não a muda.
   const [from] = useState(() => resume(ws ?? '', text))
   const [whole, full] = useReducer(() => true, from === null)
@@ -205,33 +204,16 @@ function Reply({ id, ws, text, brief, cut, still, turn, speaking, does }: { id: 
   useEffect(() => void wrote.delete(ws ?? ''), [ws])
   return (
     <div className={`resposta ${growing ? 'escreve' : ''}`} data-m={id} data-era={`v:${ws}`} data-home="conversa">
-      {/* A frase de andamento antes de uma ferramenta fica mais apagada e sem o «Ouvir». */}
+      {/* A frase de andamento antes de uma ferramenta fica mais apagada. */}
       {growing ? <Paced text={text} from={from ?? 0} full={full} still={still} /> : <Markdown text={text} className={brief ? 'text remark' : 'text'} />}
-      {growing ? null : turn ? (
-        <Foot turn={turn} recall={does.recall} fresh={fresh}>
-          {!brief && <Listen speaking={speaking} go={() => does.speak(id, text)} />}
-        </Foot>
-      ) : (
-        (!brief || speaking) && (
-          <div className={`rodape so ${fresh ? 'entra' : ''}`}>
-            <Listen speaking={speaking} go={() => does.speak(id, text)} />
-          </div>
-        )
-      )}
+      {!growing && turn && <Foot turn={turn} recall={does.recall} fresh={fresh} />}
     </div>
   )
 }
 
-const Listen = ({ speaking, go }: { speaking: boolean; go: () => void }) => (
-  <button className="ouvir" data-testid="ouvir" aria-label={speaking ? 'Parar leitura' : 'Ouvir resposta'} aria-pressed={speaking} title={speaking ? 'Parar' : 'Ouvir'} onClick={go}>
-    <Icon n={speaking ? 'parar' : 'som'} size={15} />
-    {speaking && 'lendo em voz alta'}
-  </button>
-)
-
 /** O fim de um turno: «lembrou 2 · leu 1 arquivo». O «lembrou N» abre a memória no que ela trouxe; o resto abre os
  * passos, com o tempo e o custo no fim deles. */
-function Foot({ turn, recall, fresh, children }: { turn: Turn; recall: (refs: Memo[]) => void; /** Acabou agora. */ fresh?: boolean; children?: ReactNode }) {
+function Foot({ turn, recall, fresh }: { turn: Turn; recall: (refs: Memo[]) => void; /** Acabou agora. */ fresh?: boolean }) {
   const [on, setOn] = useState(false)
   // Uma conversa gravada por uma versão antiga só tem a linha com o tempo e o custo.
   // Que dela nasceu um trabalho ou uma pesquisa, quem diz é o recibo da mensagem.
@@ -253,7 +235,6 @@ function Foot({ turn, recall, fresh, children }: { turn: Turn; recall: (refs: Me
             <span key={x}>{x}</span>
           ),
         )}
-        {children}
       </div>
       {steps && (
         <Fold on={on}>
@@ -391,7 +372,7 @@ export function Mine({ id, images = [], text, held, children }: { id?: string | 
 }
 
 /** Um item da conversa como veio do núcleo, desenhado de novo só quando ele muda. */
-export const Entry = memo(function Entry({ it, turn, still, keys, age, asked, receipt, speaking, does }: { it: Item; /** O turno que escreveu a resposta. */ turn?: Turn; /** O operador mandou parar a frente dela. */ still?: boolean; keys: boolean; /** De quando é um cartão que não é de agora. */ age: string | null; asked?: Asking; receipt?: Receipt; speaking: boolean; does: Does }) {
+export const Entry = memo(function Entry({ it, turn, still, keys, age, asked, receipt, does }: { it: Item; /** O turno que escreveu a resposta. */ turn?: Turn; /** O operador mandou parar a frente dela. */ still?: boolean; keys: boolean; /** De quando é um cartão que não é de agora. */ age: string | null; asked?: Asking; receipt?: Receipt; does: Does }) {
   switch (it.k) {
     case 'mine':
       return (
@@ -411,7 +392,7 @@ export const Entry = memo(function Entry({ it, turn, still, keys, age, asked, re
         </p>
       )
     case 'text':
-      return <Reply id={it.id} ws={it.ws} text={it.text} brief={it.brief} cut={it.cut} still={still} turn={turn} speaking={speaking} does={does} />
+      return <Reply id={it.id} ws={it.ws} text={it.text} brief={it.brief} cut={it.cut} still={still} turn={turn} does={does} />
     case 'done':
       // O turno que acabou sem uma resposta escrita: só o rodapé.
       return (

@@ -713,7 +713,7 @@ fn a_message_with_an_image_reaches_the_brain_and_the_screen_keeps_only_the_id() 
 }
 
 #[test]
-fn serve_demo_transcribes_and_speaks_without_persisting_audio() {
+fn serve_demo_transcribes_without_persisting_audio() {
     let dir = std::env::temp_dir().join(format!("leme-serve-audio-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let mut c = serve(&dir);
@@ -723,7 +723,6 @@ fn serve_demo_transcribes_and_speaks_without_persisting_audio() {
         .find(|v| v["t"] == "voicestatus")
         .expect("voicestatus no arranque");
     assert_eq!(vs["status"]["stt_ready"], true);
-    assert_eq!(vs["status"]["tts_local_ready"], true);
 
     // Um WAV só de silêncio não vira texto: a tela diz que não ouviu fala e não envia nada.
     const SILENT_WAV_B64: &str =
@@ -745,29 +744,6 @@ fn serve_demo_transcribes_and_speaks_without_persisting_audio() {
     c.send(json!({"t": "transcribe", "wav_b64": "bm90LWEtd2F2"}));
     let bad = until(&mut c, "transcript").pop().unwrap();
     assert!(bad["error"].as_str().is_some(), "{bad}");
-
-    // Síntese local devolve WAV válido em base64.
-    c.send(json!({"t": "speak", "text": "O frete passou nos testes.", "rate": 1.1}));
-    let sp = until(&mut c, "speech").pop().unwrap();
-    assert_eq!(sp["error"], Value::Null, "{sp}");
-    assert!(
-        sp["wav_b64"]
-            .as_str()
-            .unwrap_or_default()
-            .starts_with("UklGR"),
-        "{sp}"
-    );
-
-    // O texto longo sai em vários áudios, um por trecho, e o primeiro não espera o último.
-    let long = "Uma frase da resposta do leme. ".repeat(40);
-    c.send(json!({"t": "speak", "id": 7, "text": long}));
-    let first = until(&mut c, "speech").pop().unwrap();
-    assert_eq!(
-        (&first["id"], &first["more"]),
-        (&json!(7), &json!(true)),
-        "{first}"
-    );
-    while until(&mut c, "speech").pop().unwrap()["more"] == true {}
 
     // Áudio nunca vai para `tela.jsonl`.
     let saved = std::fs::read_to_string(dir.join("data/tela.jsonl")).unwrap_or_default();

@@ -41,8 +41,7 @@ ws: string, } | { "t": "route", ws: string, why: string, line: string, back: str
  */
 again: boolean, } | { "t": "steps", ws: string, tools: Array<string>, line: string, } | { "t": "text", ws: string, text: string, 
 /**
- * Só uma frase de andamento antes de uma ferramenta: a tela a mostra mais apagada, sem
- * «Ouvir».
+ * Só uma frase de andamento antes de uma ferramenta: a tela a mostra mais apagada.
  */
 brief: boolean, } | { "t": "partial", ws: string, text: string, } | { "t": "done", ws: string, 
 /**
@@ -206,15 +205,7 @@ note: string,
  * O que nasceu dela, na ordem: o id da tarefa, `proposta:<n>` ou o id na agenda. Vazio: nada, ou
  * não se sabe o quê.
  */
-to: Array<string>, } | { "t": "talk", id: string, items: Array<Told>, } | { "t": "busy", busy: boolean, } | { "t": "task", task: Task, } | { "t": "taskgone", id: string, } | { "t": "settings", settings: Settings, } | { "t": "rules", rules: Array<Rule>, } | { "t": "agenda", items: Array<Scheduled>, } | { "t": "sessions", items: Array<SessionRow>, } | { "t": "waiting", items: Array<Waiting>, } | { "t": "prs", items: Array<Pull>, at: number | null, } | { "t": "offline", on: boolean, } | { "t": "welcome", first: First | null, } | { "t": "image", id: string, data: string, } | { "t": "clear" } | { "t": "quit" } | { "t": "memory", memory: Memory, } | { "t": "transcript", text: string, error: string | null, } | { "t": "speech", 
-/**
- * O id do pedido (`In::Speak`) a que o áudio responde: a tela ignora o de um pedido velho.
- */
-id: number, wav_b64: string, error: string | null, 
-/**
- * Ainda vêm trechos deste pedido depois deste.
- */
-more: boolean, } | { "t": "voicestatus", status: VoiceStatus, 
+to: Array<string>, } | { "t": "talk", id: string, items: Array<Told>, } | { "t": "busy", busy: boolean, } | { "t": "task", task: Task, } | { "t": "taskgone", id: string, } | { "t": "settings", settings: Settings, } | { "t": "rules", rules: Array<Rule>, } | { "t": "agenda", items: Array<Scheduled>, } | { "t": "sessions", items: Array<SessionRow>, } | { "t": "waiting", items: Array<Waiting>, } | { "t": "prs", items: Array<Pull>, at: number | null, } | { "t": "offline", on: boolean, } | { "t": "welcome", first: First | null, } | { "t": "image", id: string, data: string, } | { "t": "clear" } | { "t": "quit" } | { "t": "memory", memory: Memory, } | { "t": "transcript", text: string, error: string | null, } | { "t": "voicestatus", status: VoiceStatus, 
 /**
  * Responde a um `In::VoiceCheck`, com o id dele.
  */

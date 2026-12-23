@@ -34,8 +34,7 @@ export type Item =
   | { k: 'mine'; text: string; images: string[]; told?: Told; id?: string | null }
   /** `back`: a frente de onde a conversa saiu sem o operador pedir; a linha oferece voltar. */
   | { k: 'route'; ws: string; why: string; line: string; back?: string | null }
-  /** `id`: o da leitura em voz alta deste bloco. `brief`: só uma frase de andamento antes de uma
-   * ferramenta. */
+  /** `brief`: só uma frase de andamento antes de uma ferramenta. */
   | { k: 'text'; id: string; text: string; brief?: boolean; ws?: string; /** O turno parou no meio: o que chegou aparece de uma vez. */ cut?: boolean }
   | { k: 'done'; turn: Turn }
   /** `edited`: o operador editou o texto e ele voltou do núcleo; pede o Enter de novo. `tap`: o clique
@@ -123,8 +122,8 @@ export const empty: Chat = { items: [], live: {}, partial: {}, spoke: {}, turnWs
 const replyIds = new WeakMap<object, string>()
 let replies = 0
 
-/** O id de uma peça da conversa que o núcleo não numera: um por objeto. O da resposta (um por `text` que o núcleo manda) é o
- * mesmo no botão «Ouvir» e na leitura automática, também quando duas respostas dizem o mesmo. */
+/** O id de uma peça da conversa que o núcleo não numera: um por objeto. O da resposta é um por `text` que o
+ * núcleo manda, também quando duas respostas dizem o mesmo. */
 export function replyId(line: object): string {
   let id = replyIds.get(line)
   if (!id) replyIds.set(line, (id = `reply-${++replies}`))
@@ -373,7 +372,6 @@ function apply(c: Chat, o: Action): Chat {
     case 'memory':
       return c // a lista da tela de memória fica com ela (`MemoryView.tsx`), fora da conversa
     case 'transcript':
-    case 'speech':
     case 'voicestatus':
       return c // tratados pela camada de voz (`voice.ts`), fora da conversa
     case 'route':

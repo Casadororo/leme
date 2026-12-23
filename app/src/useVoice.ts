@@ -1,33 +1,17 @@
-// A voz na janela: ler uma resposta em voz alta, o motor que se baixa (e o cartão dele) e a transcrição do que se fala.
+// O ditado na janela: o motor que se baixa (e o cartão dele) e a transcrição do que se fala.
 // O estado do motor é sempre o do disco na hora do clique, e quem responde é o núcleo.
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import type { Core } from './core'
 import type { Out } from './protocol/Out'
 import type { Settings } from './protocol/Settings'
-import type { Voice } from './protocol/Voice'
 import type { VoiceStatus } from './protocol/VoiceStatus'
-import { autoVoiceListener, createSpeaker, SAMPLE_TEXT } from './voice'
-import { voiceReady, type Need } from './VoiceCard'
 
-export type VoiceAsk = { id: number; need: Need; then: { label: string; go: () => void } | null }
+export type VoiceAsk = { id: number; then: { label: string; go: () => void } | null }
 
 export function useVoice(core: RefObject<Core | null>, settings: RefObject<Settings | null>) {
   const [status, setStatus] = useState<VoiceStatus | null>(null)
-  const [speakingId, setSpeakingId] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
   const onTranscript = useRef<((text: string, error: string | null) => void) | null>(null)
-  const speaker = useRef<ReturnType<typeof createSpeaker> | null>(null)
-  if (!speaker.current) {
-    speaker.current = createSpeaker(
-      (id, text, voice, rate) => core.current?.send({ t: 'speak', id, text, voice: voice || undefined, rate }),
-      (id, err) => {
-        setSpeakingId(id)
-        if (err !== null) setError(err)
-      },
-      () => core.current?.send({ t: 'hush' }),
-    )
-  }
-  // O cartão do motor de voz, aberto: do que o clique precisava e o que fazer depois de instalado.
+  // O cartão do motor de voz, aberto: o que fazer depois de instalado.
   const [asked, setAsked] = useState<VoiceAsk | null>(null)
   // O pedido cujo cartão foi fechado com o download rodando: quando ele acabar, o cartão volta.
   const waiting = useRef<VoiceAsk | null>(null)
@@ -41,9 +25,9 @@ export function useVoice(core: RefObject<Core | null>, settings: RefObject<Setti
   // O único ponto que decide se algo que usa o motor de voz pode seguir. Sem o motor, abre o cartão e `go` não roda (o
   // microfone nem é aberto).
   const withVoice = useCallback(
-    (need: Need, label: string | null, go: () => void) =>
+    (label: string | null, go: () => void) =>
       check((s) => {
-        if (!voiceReady(s, need)) return setAsked({ id: checkId.current, need, then: label ? { label, go } : null })
+        if (!s.stt_ready) return setAsked({ id: checkId.current, then: label ? { label, go } : null })
         setAsked(null)
         go()
       }),
@@ -53,7 +37,7 @@ export function useVoice(core: RefObject<Core | null>, settings: RefObject<Setti
   useEffect(() => {
     const ask = waiting.current
     // Sem pronto nem falha, o download ainda nem começou no núcleo: continua esperando.
-    if (!ask || !status || status.downloading || !(voiceReady(status, ask.need) || status.error)) return
+    if (!ask || !status || status.downloading || !(status.stt_ready || status.error)) return
     waiting.current = null
     if (!asked) setAsked(ask)
   }, [status, asked])
@@ -67,46 +51,9 @@ export function useVoice(core: RefObject<Core | null>, settings: RefObject<Setti
     waiting.current = status?.downloading ? (asked?.then ? asked : (waiting.current ?? asked)) : null
     setAsked((now) => (now === asked ? null : now))
   }, [status, asked])
-  const speak = useCallback(
-    (id: string, text: string) => {
-      const v = settings.current?.voice
-      if (!v) return
-      const say = () => speaker.current?.speak(id, text, settings.current?.voice ?? v)
-      if (speaker.current?.current() === id) speaker.current.stop()
-      else if (v.tts_engine === 'local') withVoice('tts', 'Ouvir', say)
-      else say()
-    },
-    [withVoice],
-  )
-  const test = useCallback(
-    (v: Voice) => {
-      const say = () => speaker.current?.speak('teste-voz', SAMPLE_TEXT, v)
-      if (v.tts_engine === 'local') withVoice('tts', 'Ouvir', say)
-      else say()
-    },
-    [withVoice],
-  )
-  const stop = useCallback(() => speaker.current?.stop(), [])
   /** A gravação começou ou acabou: o motor carrega enquanto se fala. */
   const listen = useCallback((on: boolean) => core.current?.send({ t: 'listen', on }), [])
   const transcribe = useCallback((wav_b64: string) => core.current?.send({ t: 'transcribe', wav_b64, lang: settings.current?.voice.stt_lang || 'pt' }), [])
-  // A leitura automática sem o motor não abre o cartão a cada resposta: avisa uma vez só.
-  const told = useRef(false)
-  const auto = useMemo(
-    () =>
-      autoVoiceListener(
-        () => settings.current,
-        (id, text, v) => {
-          if (v.tts_engine !== 'local') return speaker.current?.speak(id, text, v)
-          check((s) => {
-            if (s.tts_local_ready) return speaker.current?.speak(id, text, v)
-            if (!told.current) setError('a leitura automática precisa baixar o motor de voz: clique em «Ouvir» numa resposta')
-            told.current = true
-          })
-        },
-      ),
-    [check],
-  )
   /** O que é só da voz não segue para a conversa. */
   const hear = useCallback((o: Out): boolean => {
     if (o.t === 'voicestatus') {
@@ -116,9 +63,8 @@ export function useVoice(core: RefObject<Core | null>, settings: RefObject<Setti
       checks.current.delete(o.asked)
       answer?.(o.status)
     } else if (o.t === 'transcript') onTranscript.current?.(o.text, o.error ?? null)
-    else if (o.t === 'speech') speaker.current?.onSpeech(o.id, o.wav_b64, o.error ?? null, o.more)
     else return false
     return true
   }, [])
-  return { status, speakingId, error, clearError: useCallback(() => setError(null), []), asked, close, install, withVoice, refresh, speak, test, stop, listen, transcribe, onTranscript, auto, hear }
+  return { status, asked, close, install, withVoice, refresh, listen, transcribe, onTranscript, hear }
 }
