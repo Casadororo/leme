@@ -113,7 +113,7 @@ export default function Composer({
     <footer className="caixa composer">
       {motor}
       {chat.offline && (
-        <p className="faixa entra" role="status" data-testid="sem-rede">
+        <p className="faixa semrede entra" role="status" data-testid="sem-rede">
           <Icon n="semrede" size={15} />
           <span>
             <b>Sem rede.</b> Pode escrever: as mensagens saem sozinhas na volta.

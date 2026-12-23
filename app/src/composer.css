@@ -35,6 +35,9 @@ button.tira { position: absolute; top: -7px; right: -7px; width: 20px; min-heigh
 /* O que se precisa saber antes de escrever, em cima da caixa. */
 .faixa { display: flex; align-items: center; gap: 8px; font-size: var(--t-s); color: var(--dim); min-width: 0; }
 .faixa > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.faixa.semrede { gap: 7px; padding: 8px 14px; background: var(--surface2); border-radius: 10px; }
+.semrede > span { white-space: normal; }
+.semrede b { color: var(--fg); font-weight: var(--strong); }
 .told { display: grid; gap: 3px; font-size: var(--t-s); }
 .told-row { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--dim); }
 .told-row .t-text { color: var(--fg); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
