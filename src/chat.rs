@@ -896,10 +896,12 @@ pub struct Chat<'a> {
     offline: Option<i64>,
     /// Quem diz que não há rede é a máquina, e não uma falha.
     unplugged: bool,
-    /// Quando uma mensagem saiu pela última vez sem rede, para ver se ela voltou.
+    /// Quando se viu pela última vez que não havia rede.
     tried: Instant,
-    /// A conferência que o Enter sem rede pediu (`probe`), rodando.
+    /// A conferência da rede (`probe`), rodando.
     probe: Option<Receiver<bool>>,
+    /// Nesta queda, uma olhada no GitHub que deu certo já pediu a conferência.
+    looked: bool,
     /// As regras de trabalho que a tela já recebeu: a conversa as muda noutro processo (`leme mcp`).
     rules: Vec<Rule>,
     /// O que impede de ler o arquivo das regras, já dito na conversa.
@@ -1294,6 +1296,7 @@ impl<'a> Chat<'a> {
             unplugged: false,
             tried: Instant::now(),
             probe: None,
+            looked: false,
             first: None,
             rules: Vec::new(),
             rules_trouble: crate::rules::trouble(cfg),
@@ -2060,9 +2063,10 @@ impl<'a> Chat<'a> {
         e.brain.kill();
         self.network(false);
         self.tried = Instant::now();
-        requests::undo(&self.c, &e.turn["destinos"])?;
+        // Uma falha do banco aqui não tira a mensagem da fila.
+        let mut kept = requests::undo(&self.c, &e.turn["destinos"]);
         for w in heard.into_iter().rev() {
-            requests::unread(&self.c, w.n)?;
+            kept = kept.and(requests::unread(&self.c, w.n));
             self.queue.push_front(w);
         }
         match e.back {
@@ -2072,7 +2076,11 @@ impl<'a> Chat<'a> {
             }
             None => self.queue.push_front(Waiting {
                 n: e.n,
-                id: requests::unread(&self.c, e.n)?,
+                id: {
+                    kept = kept.and(requests::unread(&self.c, e.n));
+                    let own = requests::these(&self.c, &[e.n])?.pop();
+                    own.map(|r| r.id).unwrap_or_default()
+                },
                 route: Route {
                     ws: e.ws.clone(),
                     why: Why::Sticky,
@@ -2084,6 +2092,9 @@ impl<'a> Chat<'a> {
                 from: None,
                 back: None,
             }),
+        }
+        if let Err(e) = kept {
+            self.note(Level::Warn, format!("erro nos pedidos: {e}"));
         }
         self.queued();
         // A resposta atrasada de antes, que chegou nele, não depende da rede.
@@ -2262,13 +2273,16 @@ impl<'a> Chat<'a> {
         let note = requests::between(w.n, r.n, &now[11..]);
         let text = format!("{}\n\n{deep}\n{note}", w.body);
         let from = requests::origin(&self.c, w.n)?;
-        r.inbox.lock().unwrap().waiting.push_back(brain::Extra {
+        let extra = brain::Extra {
             id: w.id.clone(),
             from,
             said: w.body.clone(),
             images: w.images.clone(),
             content: images::content(&text, &images::blocks(cfg, &w.images)?),
-        });
+        };
+        let mut inbox = r.inbox.lock().unwrap();
+        inbox.offered.push(w.id.clone());
+        inbox.waiting.push_back(extra);
         Ok(true)
     }
 
@@ -2419,13 +2433,11 @@ impl<'a> Chat<'a> {
         };
         let (id, ws) = (&self.queue[at].id, self.queue[at].route.ws.clone());
         // Oferecida ao turno que roda lá, ela tem de sair da caixa dele antes de ele a ler.
-        if let Some(r) = self.running.get(&ws)
-            && self.cfg.backend == crate::config::Backend::Claude
-        {
+        if let Some(r) = self.running.get(&ws) {
             let mut inbox = r.inbox.lock().unwrap();
             let before = inbox.waiting.len();
             inbox.waiting.retain(|m| m.id != *id);
-            if inbox.waiting.len() == before {
+            if inbox.waiting.len() == before && inbox.offered.contains(id) {
                 drop(inbox);
                 self.note(
                     Level::Warn,
@@ -3531,9 +3543,14 @@ impl<'a> Chat<'a> {
         if pulls != self.pulls {
             self.pulls = pulls.clone();
             let (items, at) = pulls;
-            // Uma olhada no GitHub que começou depois da falha e deu certo: a rede voltou.
-            if self.offline.is_some_and(|since| at > Some(since)) {
-                self.network(true);
+            // Uma olhada no GitHub que começou depois da falha e deu certo: a rede voltou, ou só o caminho até
+            // o Claude está fechado. Quem diz é a conferência; nas seguintes, no tempo dela.
+            if self.offline.is_some_and(|since| at > Some(since))
+                && !self.looked
+                && self.probe.is_none()
+            {
+                self.looked = true;
+                self.probe();
             }
             self.out(Out::Prs { items, at });
         }
@@ -3550,6 +3567,7 @@ impl<'a> Chat<'a> {
         self.tried = Instant::now();
         // A conferência de antes não diz mais nada.
         self.probe = None;
+        self.looked = false;
         OFFLINE.store(!up, Ordering::SeqCst);
         self.out(Out::Offline { on: !up });
     }
@@ -8643,6 +8661,18 @@ pub mod tests {
         r.settle().unwrap();
         assert_eq!((rows(&r).len(), sent("e lista a raiz")), (4, 1));
         assert_eq!(rows(&r)[3].1, "pedidos");
+
+        // Ela já estava na fila quando o turno da frente começou: ninguém a ofereceu a ele.
+        r.input(In::Online { on: false }).unwrap();
+        for text in ["@geral devagar: e o estoque?", "e os correios?"] {
+            r.input(line(text)).unwrap();
+        }
+        r.input(In::Online { on: true }).unwrap();
+        assert_eq!((r.queue.len(), r.running.len()), (1, 1));
+        r.handle("/mover loja").unwrap();
+        assert_eq!((r.queue.len(), r.running.len()), (0, 2));
+        r.settle().unwrap();
+        assert_eq!((&*rows(&r)[5].1, sent("e os correios?")), ("loja", 1));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -10266,9 +10296,31 @@ pub mod tests {
             [true],
             "a olhada de antes da falha não conta"
         );
+        // A que deu certo só pede a conferência, uma vez por queda: o caminho até o Claude pode continuar
+        // fechado, e uma mensagem mandada a cada olhada deixaria uma cópia por vez na conversa dele.
+        let down = brain::work_dir(&cfg).unwrap().join("fora-do-ar");
+        std::fs::write(&down, "rede").unwrap();
+        let probed = |r: &mut Chat| {
+            let asked = r.probe.is_some();
+            while r.probe.is_some() {
+                std::thread::sleep(Duration::from_millis(10));
+                r.drain();
+            }
+            (asked, on(&unbusy(&rx)))
+        };
         looked(&r, since + 1);
         r.waiting_panel().unwrap();
-        assert_eq!(on(&unbusy(&rx)), [false]);
+        assert_eq!(probed(&mut r), (true, vec![]));
+        looked(&r, since + 2);
+        r.waiting_panel().unwrap();
+        assert_eq!(probed(&mut r), (false, vec![]));
+        std::fs::remove_file(&down).unwrap();
+        r.network(true);
+        r.network(false);
+        unbusy(&rx);
+        looked(&r, r.offline.unwrap() + 1);
+        r.waiting_panel().unwrap();
+        assert_eq!(probed(&mut r), (true, vec![false]));
         assert!(!OFFLINE.load(Ordering::SeqCst));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
 

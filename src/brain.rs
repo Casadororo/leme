@@ -337,6 +337,8 @@ pub struct TurnOut {
 #[derive(Default)]
 pub struct Inbox {
     pub waiting: VecDeque<Extra>,
+    /// Os uuids das que o motor já pôs aqui: a que não está mais em `waiting` já foi entregue.
+    pub offered: Vec<String>,
     /// Os uuids das que o modelo já leu, pelo eco do CLI.
     pub read: Vec<String>,
     /// A última que ele leu, pelo uuid dela na tela, até a tela saber: a resposta seguinte é a ela.

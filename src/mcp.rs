@@ -637,14 +637,16 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
         "destino" => {
             let t = actions::require_turn(cfg)?;
             let c = db::open(&cfg.db_path())?;
+            let was = crate::requests::before(&c, args["pedido"].as_i64().unwrap_or(0));
+            let said = crate::requests::tool(&c, &t, args)?;
             // O turno que cai sem rede antes de responder o desfaz (`Chat::wait_for_network`).
-            if let Ok(was) = crate::requests::before(&c, args["pedido"].as_i64().unwrap_or(0)) {
+            if let Ok(was) = was {
                 actions::edit_turn(&actions::turn_path(cfg), |t| match &mut t["destinos"] {
                     Value::Array(l) => l.push(was),
                     none => *none = json!([was]),
                 })?;
             }
-            return crate::requests::tool(&c, &t, args);
+            return Ok(said);
         }
         "retirar_cartao" => {
             let id = args["id"].as_i64().ok_or("falta id")?;
