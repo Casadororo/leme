@@ -20,6 +20,7 @@ use crate::Res;
 use crate::config::Config;
 use crate::db::{self, Event, Fact, Log};
 use crate::redact::redact;
+use crate::settings;
 use crate::tasks::{self, Saved};
 use crate::time::{self, DAY_MS, now_ms};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -448,7 +449,7 @@ pub fn pass(cfg: &Config, gh: impl Fn(&[&str]) -> Option<String> + Sync) -> Res<
             .cloned()
             .unwrap_or_default();
     }
-    if morning && !covered.is_empty() {
+    if morning && !covered.is_empty() && settings::load(&cfg.conf_dir).day_summary {
         items.extend(merges);
         let linha = format!(
             "desde {}: {}",
@@ -1865,6 +1866,31 @@ mod tests {
         assert!(
             when(old, now, 0).ends_with(" às 09:05") && !when(old, now, 0).starts_with("ontem")
         );
+        // Noutra manhã, com o resumo desligado nas configurações: a mudança se grava, e a conversa abre sem ela.
+        for (on, kinds) in [(false, vec![]), (true, vec!["resumo"])] {
+            let set = settings::Settings {
+                day_summary: on,
+                ..settings::load(&cfg.conf_dir)
+            };
+            settings::save(&cfg.conf_dir, set).unwrap();
+            let last: i64 = c
+                .query_row("SELECT max(id) FROM event", [], |r| r.get(0))
+                .unwrap();
+            let state = if on { "SUCCESS" } else { "FAILURE" };
+            db::set_cursor(&c, PRS, yesterday as u64, 0).unwrap();
+            *world.lock().unwrap() = (json!([open(20, state, "MERGEABLE", json!([]))]), json!([]));
+            let st = pass(&cfg, gh).unwrap();
+            assert!(st.prs.is_some() && st.day.is_some() == on);
+            let shown: Vec<_> = crate::chat::events_after(&cfg, &c, last)
+                .unwrap()
+                .into_iter()
+                .filter_map(|o| match o {
+                    crate::chat::Out::Event { kind, .. } => Some(kind),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(shown, kinds);
+        }
         let _ = std::fs::remove_dir_all(cfg.data_dir.parent().unwrap());
     }
 
