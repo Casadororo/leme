@@ -2,6 +2,7 @@
 import type { Asking } from "./Asking";
 import type { DayItem } from "./DayItem";
 import type { Deep } from "./Deep";
+import type { First } from "./First";
 import type { Level } from "./Level";
 import type { Link } from "./Link";
 import type { Linked } from "./Linked";
@@ -195,7 +196,7 @@ note: string,
  * O que nasceu dela, na ordem: o id da tarefa, `proposta:<n>` ou o id na agenda. Vazio: nada, ou
  * não se sabe o quê.
  */
-to: Array<string>, } | { "t": "talk", id: string, items: Array<Told>, } | { "t": "busy", busy: boolean, } | { "t": "task", task: Task, } | { "t": "taskgone", id: string, } | { "t": "settings", settings: Settings, } | { "t": "rules", rules: Array<Rule>, } | { "t": "agenda", items: Array<Scheduled>, } | { "t": "sessions", items: Array<SessionRow>, } | { "t": "waiting", items: Array<Waiting>, } | { "t": "prs", items: Array<Pull>, at: number | null, } | { "t": "offline", on: boolean, } | { "t": "image", id: string, data: string, } | { "t": "clear" } | { "t": "quit" } | { "t": "memory", memory: Memory, } | { "t": "transcript", text: string, error: string | null, } | { "t": "speech", 
+to: Array<string>, } | { "t": "talk", id: string, items: Array<Told>, } | { "t": "busy", busy: boolean, } | { "t": "task", task: Task, } | { "t": "taskgone", id: string, } | { "t": "settings", settings: Settings, } | { "t": "rules", rules: Array<Rule>, } | { "t": "agenda", items: Array<Scheduled>, } | { "t": "sessions", items: Array<SessionRow>, } | { "t": "waiting", items: Array<Waiting>, } | { "t": "prs", items: Array<Pull>, at: number | null, } | { "t": "offline", on: boolean, } | { "t": "welcome", first: First | null, } | { "t": "image", id: string, data: string, } | { "t": "clear" } | { "t": "quit" } | { "t": "memory", memory: Memory, } | { "t": "transcript", text: string, error: string | null, } | { "t": "speech", 
 /**
  * O id do pedido (`In::Speak`) a que o áudio responde: a tela ignora o de um pedido velho.
  */

@@ -369,6 +369,13 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
 - O `--restricted` prende o Read, o Grep e o Glob às pastas de trabalho: a `run/` e as do
   `--add-dir`. A negação de segredos (`.claude/rules/seguranca.md`) é uma regra de permissão do
   `--settings`, igual em todos os cérebros e trabalhadores.
+- **O primeiro uso** (`first.rs`): sem nenhuma pasta configurada e nenhuma conversa ainda, o leme lista os
+  lugares óbvios da pasta pessoal (`~/Documents/GitHub`, `~/dev`…), um nível só, e oferece as que têm um `.git`,
+  a mexida mais recente primeiro (`Out::Welcome`). Até a pessoa escolher, ele não abre arquivo nenhum: a data é a
+  do arquivo, e a tela diz onde ele olhou. «Escolher outra» é a janela de pasta do sistema (`In::Pick`).
+  «Começar» (`In::Start`) grava as marcadas no `repos.toml`, com o `dono/nome` lido do `origin` de cada uma; a que
+  não é um repositório vira pasta extra. Depois o núcleo sai, e o app o sobe de novo com elas. Quem manda uma
+  mensagem antes disso segue sem pastas, e a oferta some.
 - **As pastas extras:** além das do `repos.toml` e da do leme, o cérebro lê as pastas que o operador
   pôs em Configurações › Leitura (`folders` no `app.toml`, com `~`). Entram as que existem e não estão
   dentro de outra; a casa do operador, ou uma pasta acima dela, não entra, porque abriria tudo o que

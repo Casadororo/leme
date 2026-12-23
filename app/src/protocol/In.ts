@@ -23,7 +23,7 @@ task?: string, } | { "t": "open", id: string | null, } | { "t": "dismiss", id: s
  * O Enter na caixa vazia, com o cartão que a tela escolheu: vale o mesmo intervalo do Enter
  * logo depois de uma decisão.
  */
-enter?: boolean, } | { "t": "answer", id: string, text: string, } | { "t": "told", id: string, n: number, text?: string, } | { "t": "settings", settings: Settings, } | { "t": "rule", change: RuleChange, } | { "t": "stop" } | { "t": "quit" } | { "t": "memory", query: string, refs?: Array<Memo>, } | { "t": "invalid", memo: Memo, back: boolean, } | { "t": "card", ws: string, text: string, base: string, } | { "t": "transcribe", wav_b64: string, lang?: string, } | { "t": "hush" } | { "t": "speak", 
+enter?: boolean, } | { "t": "answer", id: string, text: string, } | { "t": "told", id: string, n: number, text?: string, } | { "t": "pick", folder?: string, } | { "t": "start", folders: Array<string>, } | { "t": "settings", settings: Settings, } | { "t": "rule", change: RuleChange, } | { "t": "stop" } | { "t": "quit" } | { "t": "memory", query: string, refs?: Array<Memo>, } | { "t": "invalid", memo: Memo, back: boolean, } | { "t": "card", ws: string, text: string, base: string, } | { "t": "transcribe", wav_b64: string, lang?: string, } | { "t": "hush" } | { "t": "speak", 
 /**
  * Id do pedido, devolvido em `Out::Speech`.
  */
