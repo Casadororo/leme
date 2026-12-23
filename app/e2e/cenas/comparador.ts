@@ -199,7 +199,7 @@ export function comparaTudo(pagina: Pecas, app: Pecas): Dif[] {
     if (!up) {
       if (j === 0 && Math.abs(pagina[k].y - app[k].y) > 2) out.push({ peca: k, onde, que: 'altura na tela', pagina: px(pagina[k].y), app: px(app[k].y) })
     } else if (u > j) out.push({ peca: k, onde, que: 'ordem', pagina: `depois de ${up}`, app: 'antes dela' })
-    else if (u === j - 1) {
+    else if (u >= 0 && u === j - 1) {
       const gap = (x: Pecas) => (near(x[k].x, x[up].x) || x[k].y >= x[up].y + x[up].h ? x[k].y - x[up].y - x[up].h : x[k].y - x[up].y)
       if (Math.abs(gap(pagina) - gap(app)) > 2) out.push({ peca: k, onde, que: 'distância da peça de cima', pagina: px(gap(pagina)), app: px(gap(app)) })
     }
