@@ -444,8 +444,7 @@ impl TurnOut {
             "weekly limit",
             "quota",
             "resource_exhausted",
-            // Servidor e rede.
-            "unable to connect to api",
+            // Servidor (a rede está em `NETWORK`).
             "internal server error",
             "bad gateway",
             "service unavailable",
@@ -454,14 +453,6 @@ impl TurnOut {
             "timed out",
             "timeout",
             "deadline_exceeded",
-            "connection error",
-            "econn",
-            "enotfound",
-            "eai_again",
-            "etimedout",
-            "fetch failed",
-            "socket hang up",
-            "network",
             // Página de login de Wi-Fi ou resposta cortada no meio.
             "empty or malformed response",
             // Login e crédito.
@@ -477,8 +468,36 @@ impl TurnOut {
             "disabled organization",
         ]
         .iter()
+        .chain(&NETWORK)
         .any(|m| lower.contains(m))
     }
+}
+
+/// O que o CLI diz quando não chega à API.
+const NETWORK: [&str; 10] = [
+    "unable to connect to api",
+    "check your internet connection",
+    "connection error",
+    "econn",
+    "enotfound",
+    "eai_again",
+    "etimedout",
+    "fetch failed",
+    "socket hang up",
+    "network",
+];
+
+/// A falha é de não ter conexão daqui até o Claude, e não de ele recusar: um código depois de «api
+/// error:» é resposta dele, e com resposta há rede. Um certificado recusado também: alguém respondeu, e é
+/// a causa que a pessoa precisa ler.
+pub fn no_network(e: &str) -> bool {
+    let e = e.to_lowercase();
+    let answered = (e.split_once("api error:"))
+        .is_some_and(|(_, rest)| rest.trim_start().starts_with(|c: char| c.is_ascii_digit()));
+    let refused = ["certificate", "cert_", "ssl"]
+        .iter()
+        .any(|m| e.contains(m));
+    !answered && !refused && NETWORK.iter().any(|m| e.contains(m))
 }
 
 pub struct Brain {
@@ -1651,6 +1670,31 @@ pub mod tests {
             "API Error: Request rejected as unprocessable by the model (too many or oversized images)",
         ] {
             assert!(!out(e).passing(), "{e}");
+        }
+    }
+
+    #[test]
+    fn only_a_failure_without_an_answer_means_no_network() {
+        for e in [
+            "API Error: Connection error.",
+            "Unable to connect to API. Check your internet connection",
+            "API Error: Unable to connect to API (ENOTFOUND)",
+            "API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)",
+            "TypeError: fetch failed",
+        ] {
+            assert!(no_network(e), "{e}");
+        }
+        for e in [
+            "API Error: 529 Overloaded",
+            "API Error: 503 upstream connect error. This is a server-side issue, usually temporary",
+            "API Error: 400 {\"error\":{\"message\":\"tool_use ids must be unique: network_1\"}}",
+            "You've hit your limit · resets 3pm",
+            "Invalid API key · Please run /login",
+            "API Error: Unable to connect to API: SSL certificate has expired",
+            "API Error: Unable to connect to API: Self-signed certificate detected. Check your proxy",
+            "API Error: Unable to connect to API (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)",
+        ] {
+            assert!(!no_network(e), "{e}");
         }
     }
 

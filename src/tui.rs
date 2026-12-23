@@ -265,6 +265,7 @@ impl App {
             | Out::Sessions { .. }
             | Out::Waiting { .. }
             | Out::Prs { .. }
+            | Out::Offline { .. }
             | Out::Rules { .. }
             | Out::Image { .. }
             | Out::Transcript { .. }
