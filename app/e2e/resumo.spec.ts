@@ -113,7 +113,21 @@ test('o que muda com o cartão do dia aberto: o PR mergeado, o trabalho que falh
     await page.waitForTimeout(300)
     expect(await top()).toBe(open)
 
+    // Perto do fim, o cartão encolhe mais do que falta para ele, e a linha que se lê também fica.
+    const last = () => page.getByText('linha 27 da conversa').evaluate((e) => Math.round(e.getBoundingClientRect().top))
+    await page.locator('.meio .talk').evaluate((e) => e.scrollTo(0, e.scrollHeight))
+    await page.waitForTimeout(500)
+    await page.mouse.wheel(0, -60)
+    await page.waitForTimeout(500)
+    const close60 = await last()
+    await emit([{ t: 'waiting', items: many.slice(0, 1) }])
+    await expect(espera).toHaveCount(1)
+    // Um pixel é o arredondamento da posição da peça.
+    expect(Math.abs((await last()) - close60)).toBeLessThanOrEqual(1)
+
     // No fim da conversa, o cartão que encolhe não a faz parar de seguir o que chega.
+    await emit([{ t: 'waiting', items: many }])
+    await expect(espera).toHaveCount(20)
     await page.locator('.meio .talk').evaluate((e) => e.scrollTo(0, e.scrollHeight))
     await page.waitForTimeout(500)
     await emit([{ t: 'waiting', items: [wait] }])

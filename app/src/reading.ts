@@ -104,7 +104,8 @@ export function useReading(mode: string, shown: Item[], keys: (string | null)[],
     // A que se lia pode ter dado lugar a outra (o texto que terminou de chegar): vale a seguinte.
     const kept = el && seat.current.find(([k]) => k.isConnected)
     if (kept && kept[0].offsetTop !== kept[1]) {
-      el.scrollTop += kept[0].offsetTop - kept[1]
+      // O que encolheu acima mais do que faltava para o fim: o navegador já puxou a rolagem, e a conta parte de antes dele.
+      el.scrollTop = (el.scrollTop >= bottom(el) - 1 ? Math.max(el.scrollTop, lastTop.current) : el.scrollTop) + kept[0].offsetTop - kept[1]
       lastTop.current = el.scrollTop
     }
     if (el && (!follow.current || modeRef.current === 'no-lugar')) mark(el)
