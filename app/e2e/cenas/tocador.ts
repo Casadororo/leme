@@ -33,6 +33,7 @@ export class Tocador {
   readonly ids = new Map<string, string>()
   /** A mão de quem usa também joga. */
   private hands = true
+  private nasce = () => new Nucleo(ZERO, 'claro')
 
   private constructor(
     readonly page: Page,
@@ -94,7 +95,8 @@ export class Tocador {
       const t = Object.values(w.tasks).find((x) => taskId(x) === id)
       const task = t && { id, kind: t.kind, title: t.title, state: t.state, question: t.brief ?? t.title, text: t.result ?? '', back: '' }
       this.send([{ t: 'side', id: id ?? '', task: task ?? null, note: null } as unknown as Out, ...(id ? [{ t: 'talk', id, items: [] } as Out] : [])])
-    } else if (i.t === 'voicecheck') this.send([{ t: 'voicestatus', status: voice(w), asked: i.id } as Out])
+    } else if (i.t === 'start') this.sock!.destroy()
+    else if (i.t === 'voicecheck') this.send([{ t: 'voicestatus', status: voice(w), asked: i.id } as Out])
     else if (i.t === 'image') this.send([{ t: 'image', id: i.id, data: IMAGENS[i.id]?.url ?? '' }])
     else if (i.t === 'memory') this.send([{ t: 'memory', memory: memory(w.facts, i.query, i.refs) }])
     else if (i.t === 'invalid') {
@@ -109,20 +111,26 @@ export class Tocador {
     const zero = o.zero ?? ZERO
     this.scene = scene
     this.hands = o.hands ?? true
-    this.nucleo = new Nucleo(zero, o.tema ?? 'claro')
+    this.nasce = () => new Nucleo(zero, o.tema ?? 'claro')
+    this.nucleo = this.nasce()
     this.world = replay(scene, 0)
     this.lines = []
     this.ids.clear()
     // O app só esquece a conversa de antes com um núcleo novo; o que a tela guardou por conta dela sai com a página.
-    const again = new Promise<void>((r) => (this.came = r))
-    this.sock?.destroy()
-    await Promise.race([again, new Promise((_, no) => setTimeout(() => no(new Error('o app não subiu o núcleo de novo em 10 s')), 10_000))])
-    this.came = null
+    await this.renasce(() => this.sock?.destroy())
     this.send(this.nucleo.open(this.world))
     if (o.zero === undefined) await this.page.clock.setFixedTime(ZERO)
     await this.page.reload()
     await this.page.getByTestId('link').getByText('ligado', { exact: true }).waitFor()
     await this.page.emulateMedia({ colorScheme: o.tema === 'escuro' ? 'dark' : 'light' })
+  }
+
+  /** O núcleo sai, e o app o sobe de novo. */
+  private async renasce(sai: () => unknown) {
+    const again = new Promise<void>((r) => (this.came = r))
+    await sai()
+    await Promise.race([again, new Promise((_, no) => setTimeout(() => no(new Error('o app não subiu o núcleo de novo em 10 s')), 10_000))])
+    this.came = null
   }
 
   /** Leva a cena até o segundo `t` de uma vez, na ordem do roteiro, com a hora parada nele. */
@@ -148,6 +156,7 @@ export class Tocador {
         if (o.t === 'answers') return { ...o, id: id(o.id) }
         if (o.t === 'proposal') return { ...o, from: id(o.from) }
         if (o.t === 'task') return { ...o, task: { ...o.task, from: id(o.task.from) } }
+        if (o.t === 'agenda') return { ...o, items: o.items.map((x) => ({ ...x, from: id(x.from) })) }
         if (o.t === 'queue') return { ...o, items: o.items.map((q) => ({ ...q, id: id(q.id) })) }
         return o
       }),
@@ -206,8 +215,14 @@ export class Tocador {
     // O primeiro uso: só na tela que já o tem.
     const oi = page.getByTestId('primeiro-uso')
     if (a.items.some((i) => i.k === 'welcome') && (await oi.count())) {
-      for (const [i, f] of b.folders.entries()) if (f.on !== a.folders[i]?.on) await oi.locator('li').filter({ hasText: f.path }).locator('input').evaluate((el) => (el as HTMLElement).click())
-      if (!b.items.some((i) => i.k === 'welcome')) await this.click('[data-testid=primeiro-uso] button', 'Começar')
+      // A que está parada há meses o núcleo já traz desmarcada.
+      for (const f of b.folders) await oi.locator('li').filter({ hasText: f.path }).locator('input').evaluate((el, on) => void ((el as HTMLInputElement).checked !== on && (el as HTMLElement).click()), f.on)
+      if (!b.items.some((i) => i.k === 'welcome')) {
+        // Com as pastas gravadas, o núcleo sai e nasce de novo já com elas, sem a oferta.
+        await this.renasce(() => this.click('[data-testid=primeiro-uso] button', 'Começar'))
+        this.nucleo = this.nasce()
+        this.send(this.nucleo.open(b))
+      }
     }
     if (a.memory && !b.memory) await page.keyboard.press('Escape')
     if (b.voice?.state === 'baixando' && a.voice?.state !== 'baixando') await this.click('[data-testid=modal-voz] button', 'Baixar e instalar')

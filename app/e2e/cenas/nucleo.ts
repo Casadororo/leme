@@ -17,6 +17,7 @@ type It<K extends Item['k']> = Extract<Item, { k: K }>
 export const FORA = {
   esperando: 'o núcleo não tem uma tarefa que espera outra acontecer',
   prs: 'o núcleo só conta os PRs que esperam a pessoa, e não todos os do dia',
+  primeiro: 'o núcleo não fala sozinho depois do «Começar»: a primeira resposta é a da primeira mensagem',
   pasta: 'o núcleo libera a pasta de um trabalho, e não uma só de leitura: o texto do cartão da página não existe nele',
   pr: 'o núcleo não faz cartão de um PR que pede mudanças',
 }
@@ -47,6 +48,9 @@ const DONE = { feito: 'feita', recusado: 'recusada', expirado: 'expirada' } as c
 export const taskId = (t: Task) => `${KIND[t.kind]}:${t.id}`
 const cardId = (id: string) => Number(id.replace(/\D/g, ''))
 
+const url = (pr: string) => `https://github.com/${pr.replace('#', '/pull/')}`
+const RED = 'CI vermelho: ver o que quebrou'
+
 /** «Desde ontem às 19:07», em ms. */
 const ontem = (zero: number, says: string) => {
   const [h, m] = (/(\d\d):(\d\d)/.exec(says)?.slice(1) ?? [0, 0]).map(Number)
@@ -69,9 +73,10 @@ function nasceu(w: World): Map<string, Fim> {
       const t = d?.task ? w.tasks[d.task] : undefined
       if (t) add(it.id, /^virou/.test(d!.say) ? 'trabalho' : 'seguido', [taskId(t)])
       else if (d?.card) add(it.id, 'cartao', [`proposta:${cardId(d.card)}`])
-      else if (d?.say.startsWith('lembrete ')) add(it.id, 'agendado', [], d.say.slice(9))
+      else if (d?.say.startsWith('lembrete ')) add(it.id, 'agendado', [`lembrete-${it.id}`], d.say.slice(9))
     } else if (it.k === 'text' && mine) {
-      if (w.t >= it.start + it.dur) answered.push(mine.id)
+      // O cartão nasce antes do fim do turno; na cena, um instante depois do texto.
+      if (w.t >= it.start + it.dur + 0.5) answered.push(mine.id)
       mine.answered = true
     } else if (it.k === 'live' && mine) {
       const t = w.tasks[it.task]
@@ -170,7 +175,7 @@ export class Nucleo {
 
   /** A abertura: o que o núcleo manda antes de qualquer conversa, a conversa de antes e a linha que a fecha. */
   open(w: World): Out[] {
-    const outs: Out[] = [{ t: 'settings', settings: settings(this.theme) }, { t: 'rules', rules: [] }, { t: 'front', ws: w.frente, links: [], task: null }, ...this.state(w), ...this.talk(w)]
+    const outs: Out[] = [{ t: 'settings', settings: settings(this.theme) }, { t: 'rules', rules: [] }, { t: 'front', ws: w.frente, links: [], task: null }, ...this.state(w), ...this.talk(w), ...this.fates()]
     // A linha de abertura fecha a conversa de antes; sem uma, ela fica no começo, onde a tela a pode deixar de fora.
     const rule: Out = { t: 'note', level: 'rule', text: 'leme', ...of('') }
     if (w.items.some((i) => i.k === 'divider')) outs.push(rule)
@@ -180,7 +185,7 @@ export class Nucleo {
 
   /** O que mudou desde o último mundo. */
   step(w: World): Out[] {
-    return [...this.state(w), ...this.talk(w)]
+    return [...this.state(w), ...this.talk(w), ...this.fates()]
   }
 
   /** «entrou às 20:15», em ms: a última vez que foram 20:15 antes da cena. */
@@ -206,28 +211,33 @@ export class Nucleo {
     for (const t of Object.values(w.tasks)) if (t.state !== 'esperando' && (t.state !== 'atenção' || t.question)) outs.push(...this.changed(`task ${t.id}`, { t: 'task', task: this.task(t, w.t) }))
     // O primeiro uso: a oferta como nasceu (quem marca e desmarca é a tela), até a pessoa começar.
     const oi = w.items.some((i) => i.k === 'welcome')
-    const at = (note: string) => new Date(this.zero).setMonth(new Date(this.zero).getMonth() - Number(/(\d+) meses/.exec(note)?.[1] ?? 0)) - (note.includes('ontem') ? 86_400_000 : 0)
-    if (oi || this.last.has('welcome')) outs.push(...this.changed('welcome', { t: 'welcome', first: oi ? { folders: w.folders.map((f) => ({ path: f.path, name: f.path.split('/').at(-1)!, at: at(f.note), on: true })), looked: ['~/acme'] } : null }))
-    outs.push(...this.changed('offline', { t: 'offline', on: w.offline }))
-    const later = w.items.flatMap((i) => (i.k === 'day' ? i.day.next : []))
-    outs.push(...this.changed('agenda', { t: 'agenda', items: later.map((n, i): Scheduled => ({ id: `a${i + 1}`, kind: 'lembrete', title: n.title, ws: null, when: n.what, next: '', last: null, running: false, cancel: `/agenda cancelar ${i + 1}`, from: null })) }))
+    const mexida = (note: string) => new Date(this.zero).setMonth(new Date(this.zero).getMonth() - Number(/(\d+) meses/.exec(note)?.[1] ?? 0)) - (note.includes('ontem') ? 86_400_000 : 0)
+    if (oi) outs.push(...this.changed('welcome', { t: 'welcome', first: { folders: w.folders.map((f) => ({ path: f.path, name: f.path.split('/').at(-1)!, at: mexida(f.note), on: this.zero - mexida(f.note) < 30 * 86_400_000 })), looked: ['~/Documents'] } }))
+    const later = w.items.flatMap((i): { id: string; title: string; what: string; from: string | null }[] => {
+      if (i.k === 'day') return i.day.next.map((n, x) => ({ id: `lembrete-${x + 1}`, ...n, from: null }))
+      return i.k === 'mine' && i.dest?.say.startsWith('lembrete ') ? [{ id: `lembrete-${i.id}`, title: i.text.replace(/^me lembra de (.*) às .*$/, '$1'), what: i.dest.say.slice(9), from: i.id }] : []
+    })
+    outs.push(...this.changed('agenda', { t: 'agenda', items: later.map((n): Scheduled => ({ id: n.id, kind: 'lembrete', title: n.title, ws: null, when: n.what, next: '', last: null, running: false, cancel: `/cancelar ${n.id}`, from: n.from })) }))
     const STATES: Record<string, string> = { 'CI vermelho': 'vermelho', 'em revisão': 'revisao', aberto: 'aberto', mergeado: 'entrou' }
     const own = (name: string) => Object.values(w.tasks).find((t) => t.prs?.some((p) => p.name === name))
-    outs.push(...this.changed('prs', { t: 'prs', items: w.prs.map((p) => ({ name: p.name, title: p.title, url: `https://github.com/${p.name.replace('#', '/pull/')}`, state: STATES[p.state], what: '', task: own(p.name) ? taskId(own(p.name)!) : null, at: this.ms(0) })), at: this.ms(0) }))
+    outs.push(...this.changed('prs', { t: 'prs', items: w.prs.map((p) => ({ name: p.name, title: p.title, url: url(p.name), state: STATES[p.state], what: p.state === 'CI vermelho' ? RED : '', task: own(p.name) ? taskId(own(p.name)!) : null, at: this.ms(0) })), at: this.ms(0) }))
+    outs.push(...this.changed('offline', { t: 'offline', on: w.offline }))
     // O que «Saiu» sem ser um PR: uma pesquisa que terminou ontem à noite, e que por isso já não está em «Hoje».
     for (const d of w.items.flatMap((i) => (i.k === 'day' ? i.day.done : [])).filter((d) => !/#\d/.test(d.what))) {
       const end = (new Date(this.zero).setHours(20, 30, 0, 0) - 86_400_000 - this.zero) / 1000
       outs.push(...this.changed(`task ${d.title}`, { t: 'task', task: this.task({ id: 'ontem', kind: 'pesquisa', title: d.title, words: d.title, frente: 'geral', place: '', state: 'pronto', start: end - 60, end, progress: 1, steps: [], sources: [], summary: d.what }, w.t) }))
     }
     outs.push(...this.changed('voice', { t: 'voicestatus', status: voice(w) }))
-    outs.push(...this.changed('queue', { t: 'queue', items: w.queue.map((q) => ({ id: w.items.find((i): i is It<'mine'> => i.k === 'mine' && i.text === q.text)?.id ?? null, ws: q.frente, text: q.text })) }))
-    const red = w.prs.filter((p) => p.state === 'CI vermelho').map((p) => ({ name: p.name, title: p.title, what: 'o CI está vermelho', url: '', kind: 'travada' }))
+    outs.push(...this.changed('queue', { t: 'queue', items: [...w.queue.map((q) => ({ id: w.items.find((i): i is It<'mine'> => i.k === 'mine' && i.text === q.text)?.id ?? null, ws: q.frente, text: q.text })), ...w.items.flatMap((i) => (i.k === 'mine' && i.queued === 'rede' ? [{ id: i.id, ws: w.frente, text: i.text }] : []))] }))
+    const red = w.prs.filter((p) => p.state === 'CI vermelho').map((p) => ({ name: p.name, title: p.title, what: RED, url: url(p.name), kind: 'travada' }))
     const review = w.items.flatMap((i) => (i.k === 'proposal' && i.p.kind === 'pr' && i.p.status === 'pendente' ? [i.p.to.split(' · ')] : []))
-    const day = w.items.flatMap((i) => (i.k === 'day' ? i.day.wait.filter((x) => !x.task).map((x) => ({ name: x.title, title: 'Cupom com data de validade', what: x.what, url: `https://github.com/${x.title.replace('#', '/pull/')}`, kind: 'travada' })) : []))
-    outs.push(...this.changed('waiting', { t: 'waiting', items: [...day, ...red, ...review.map(([name, title]) => ({ name, title, what: 'pediram mudanças', url: '', kind: 'travada' }))] }))
-    for (const [id, f] of this.born) outs.push(...this.changed(`fate ${id}`, { t: 'fate', id, ...f }))
+    const day = w.items.flatMap((i) => (i.k === 'day' ? i.day.wait.filter((x) => !x.task).map((x) => [x.title, 'Cupom com data de validade']) : []))
+    outs.push(...this.changed('waiting', { t: 'waiting', items: [...red, ...[...review, ...day].map(([name, title]) => ({ name, title, what: 'mudanças pedidas: responder ao review', url: url(name), kind: 'travada' }))] }))
     return outs
   }
+
+  /** Para onde foi cada mensagem: sai depois do que nasceu dela. */
+  private fates = () => [...this.born].flatMap(([id, f]) => this.changed(`fate ${id}`, { t: 'fate', id, ...f }))
 
   private born = new Map<string, Fim>()
   /** A mensagem de que isto nasceu. */
@@ -297,9 +307,6 @@ export class Nucleo {
     return { t: 'event', id: ++this.events, at: 0, ws: t.frente, kind, reference: t.title, line, open: `/abrir ${taskId(t)}`, link: null, task: taskId(t), detail: [], items: [], since: null }
   }
 
-  /** Depois do «Começar» e antes da primeira mensagem. */
-  private alone = (w: World) => this.last.has('welcome') && !w.items.some((i) => i.k === 'mine')
-
   /** A mensagem que o turno responde: a última antes dele que ainda não tem resposta. */
   private answers(it: Item & { id: string }, w: World, side: string, ws: string): Out[] {
     return this.once(`answers ${it.id}`, () => {
@@ -313,6 +320,8 @@ export class Nucleo {
   private answered = new Set<string>()
 
   private item(it: Item, w: World, side: string): Out[] {
+    // Ninguém falou ainda, e o núcleo não fala sozinho (`FORA.primeiro`).
+    if (!side && (it.k === 'think' || it.k === 'text') && !w.items.some((i) => i.k === 'mine')) return []
     const front = 'frente' in it ? side || it.frente : ''
     switch (it.k) {
       case 'mine':
@@ -325,15 +334,14 @@ export class Nucleo {
               { t: 'front', ws: it.frente, links: [], task: null },
             ])
       case 'think': {
-        // O núcleo não faz um turno sozinho depois do primeiro uso: a resposta dele é só da página.
-        if (this.seen.has(`end ${it.id}`) || this.alone(w)) return []
+        if (this.seen.has(`end ${it.id}`)) return []
         this.turns.set(front, it)
         const to = this.answers(it, w, side, front)
         if (to.length) return [...to, ...this.item(it, w, side)]
         return it.lines.length ? this.changed(`think ${it.id}`, { t: 'steps', ws: front, tools: it.lines.map((l) => l.text), line: '' }) : []
       }
       case 'text': {
-        if (this.seen.has(it.id) || this.alone(w)) return []
+        if (this.seen.has(it.id)) return []
         const to = this.turns.has(front) ? [] : this.answers(it, w, side, front)
         if (to.length) return [...to, ...this.item(it, w, side)]
         const key = `text ${it.id}`
@@ -388,27 +396,19 @@ export class Nucleo {
         return this.once(it.id, () => [kept ? { t: 'remembered', ws: side, id: cardId(it.id), text: kept } : { t: 'note', level: 'dim', text: it.text, ...of(side) }])
       }
       case 'day':
-        return this.once(it.id, () => [
-          {
-            t: 'event',
-            id: ++this.events,
-            at: this.ms(it.em ?? 0),
-            ws: null,
-            kind: 'resumo',
-            reference: '',
-            line: `${it.day.title.toLowerCase()}: ${it.day.done.map((d) => `${d.title} (${d.what})`).join('; ')}`,
-            open: null,
-            link: null,
-            task: null,
-            detail: [],
-            // Do resumo o núcleo só sabe os PRs, e desde quando; as perguntas e a agenda a tela já tem.
-            items: [...it.day.wait, ...it.day.done].flatMap((d) => {
-              const pr = /acme\/\w+#\d+/.exec(`${d.title} ${d.what}`)?.[0]
-              return pr ? [{ name: pr, title: d.title === pr ? 'Cupom com data de validade' : d.title, url: `https://github.com/${pr.replace('#', '/pull/')}`, what: [d.title === pr ? 'mudanças pedidas' : 'mergeado'], at: this.hora(d.what) }] : []
-            }),
-            since: ontem(this.zero, it.day.title),
-          },
-        ])
+        return this.once(it.id, () => {
+          // Do resumo o núcleo só sabe os PRs, e desde quando; as perguntas e a agenda a tela já tem.
+          const items = [...it.day.wait, ...it.day.done].flatMap((d) => {
+            const pr = /acme\/\w+#\d+/.exec(`${d.title} ${d.what}`)?.[0]
+            return pr ? [{ name: pr, title: d.title === pr ? 'Cupom com data de validade' : d.title, url: url(pr), what: [d.title === pr ? 'mudanças pedidas' : 'mergeado'], at: this.hora(d.what) }] : []
+          })
+          const n = (what: string, one: string, many: string) => {
+            const x = items.filter((i) => i.what.includes(what)).length
+            return x ? [`${x} ${x === 1 ? one : many}`] : []
+          }
+          const line = `${it.day.title.toLowerCase()}: ${[...n('mudanças pedidas', 'PR com mudanças pedidas', 'PRs com mudanças pedidas'), ...n('mergeado', 'PR mergeado', 'PRs mergeados')].join(' · ')}`
+          return [{ t: 'event', id: ++this.events, at: this.ms(it.em ?? 0), ws: null, kind: 'resumo', reference: '', line, open: null, link: null, task: null, detail: items.map((i) => `${i.name} «${i.title}» · ${i.what.join(' · ')}`), items, since: ontem(this.zero, it.day.title) }]
+        })
       // O aviso de texto de outras pessoas não aparece na tela, e a divisa é a linha de abertura (`open`).
       case 'taint':
       case 'divider':
@@ -446,15 +446,15 @@ export class Nucleo {
       done,
       summary,
       whole,
-      warn: null,
+      warn: p.kind === 'pasta' ? `Liberar deixa o leme trabalhar em ${p.to}: ele lê, muda e roda o que está nessa pasta, e as configurações do projeto passam a valer. Libere só uma pasta sua ou em que você confia.` : null,
       // O de agora primeiro, como o núcleo.
       boards: p.boards ? [p.to, ...p.boards.filter((b) => b !== p.to)] : [],
       // Só o cartão de liberar a pasta oferece «Só desta vez».
       once: p.kind === 'pasta',
       swap: titled ? { label: 'Trocar quadro', key: 'q', hint: 'slug do quadro' } : null,
-      editable: p.kind !== 'merge' && p.kind !== 'pasta',
+      editable: p.kind !== 'merge',
       cancelable: p.kind === 'envio' || titled,
-      tier_label: TIER[p.tier],
+      tier_label: p.kind === 'pasta' ? 'muda a sua configuração' : TIER[p.tier],
       bad: [],
       hides,
       opens: null,
