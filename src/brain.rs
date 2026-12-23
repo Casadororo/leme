@@ -835,15 +835,10 @@ impl Brain {
             .args(match from {
                 None => vec!["--session-id", session],
                 Some(own) if own == session => vec!["--resume", session],
-                Some(main) => vec![
-                    "--resume",
-                    main,
-                    "--fork-session",
-                    "--no-session-persistence",
-                    "--session-id",
-                    session,
-                ],
+                Some(main) => vec!["--resume", main, "--fork-session", "--session-id", session],
             })
+            // O turno ao lado só vive neste processo, também quando a principal ainda não existe e ele nasce sem copiá-la.
+            .args(ws.contains('#').then_some("--no-session-persistence"))
             // Conectores da conta (cards, Slack) só se o cérebro usa algum; os que ele não usa vão
             // negados no `--settings`. Sem nenhum, nenhum servidor além do leme.
             .env("MCP_TOOL_TIMEOUT", "900000");

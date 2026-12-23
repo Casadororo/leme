@@ -7856,6 +7856,12 @@ pub mod tests {
         assert_eq!(ends, [(&*id(1), "parado"), (&*id(2), "respondido")]);
         let cut = |o: &Out| matches!(o, Out::Done { interrupted: true, ws, .. } if ws == "geral");
         assert_eq!(rx.try_iter().filter(cut).count(), 1);
+        // A principal ainda não existia: a de ao lado não a copia, e também não vai ao disco.
+        let work = brain::work_dir(&cfg).unwrap();
+        let ran = std::fs::read_to_string(work.join("args-todos.txt")).unwrap();
+        let times = |flag: &str| ran.matches(flag).count();
+        let flags = ["--session-id", "--fork-session", "--no-session-persistence"];
+        assert_eq!(flags.map(times), [2, 0, 1], "{ran}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

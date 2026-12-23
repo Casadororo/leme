@@ -175,7 +175,7 @@ const together = `(() => {
   window.clearInterval = (i) => { fns.delete(i) || stop(i) }
 })()`
 
-test('duas respostas que começam igual, escritas ao mesmo tempo: cada uma termina com o rodapé dela', async () => {
+test('três respostas que começam igual, escritas ao mesmo tempo: cada uma termina com o rodapé dela', async () => {
   const { page, close } = await launch()
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
@@ -185,7 +185,7 @@ test('duas respostas que começam igual, escritas ao mesmo tempo: cada uma termi
     await say(page, '@fretes e a cotação dos correios?')
     await page.waitForTimeout(100)
     await say(page, '@pedidos e a importação em lote?')
-    await expect(page.getByTestId('rodape')).toHaveCount(2, { timeout: 20_000 })
+    await expect(page.getByTestId('rodape')).toHaveCount(3, { timeout: 20_000 })
   } finally {
     await close()
   }
