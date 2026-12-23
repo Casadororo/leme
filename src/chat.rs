@@ -1000,7 +1000,7 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
         settings: settings::load(&cfg.conf_dir),
     });
     chat.rules_panel();
-    if !keys && let Some(first) = first::welcome(cfg, &chat.c) {
+    if !keys && let Some(first) = first::welcome(cfg, &chat.c)? {
         chat.first = Some(first.clone());
         chat.tx.show(Out::Welcome { first: Some(first) });
     }
@@ -1351,10 +1351,10 @@ impl<'a> Chat<'a> {
                 Ok(false)
             }
             In::Start { folders } => {
-                if self.first.is_none() {
+                let Some(first) = &self.first else {
                     return Ok(false);
-                }
-                match first::start(self.cfg, &folders) {
+                };
+                match first::start(self.cfg, first, &folders) {
                     Ok(()) => Ok(true),
                     Err(e) => {
                         self.note(Level::Warn, e.to_string());

@@ -236,9 +236,11 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
 ## As pastas do primeiro uso (`src/first.rs`)
 
 - Até a pessoa escolher, o leme só lista os lugares óbvios, um nível, e lê a data do `.git` de cada pasta. Não abre
-  arquivo nenhum, não segue ligação, e a tela diz onde ele olhou.
-- Só o clique em «Começar» grava as pastas, e só enquanto é o primeiro uso. O modelo não tem ferramenta para isso.
-- A pasta pessoal, uma acima dela e uma escondida dentro dela (`~/.config`, `~/.ssh`) são recusadas, também quando
+  arquivo nenhum delas, não segue as ligações que acha ali, e a tela diz onde ele olhou. As conversas antigas
+  do Claude Code também esperam a escolha.
+- Só o clique em «Começar» grava as pastas, só as da lista e só enquanto é o primeiro uso. O modelo não tem
+  ferramenta para isso.
+- A pasta pessoal, uma acima dela e uma escondida dentro dela (`~/.config`, `~/.ssh`, `AppData`) são recusadas, também quando
   escolhidas à mão. Do `.git/config` da pasta escolhida sai só o `dono/nome`, porque o endereço pode ter a
   credencial.
 

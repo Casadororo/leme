@@ -4,7 +4,7 @@
 //! `repos.toml` (um repositório) ou uma pasta das configurações (o resto).
 
 use crate::config::{Config, expand};
-use crate::{Res, platform, settings, time};
+use crate::{Res, db, platform, settings, time};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -68,13 +68,25 @@ fn home() -> Option<PathBuf> {
         .or_else(platform::home_dir)
 }
 
-/// O que oferecer, se é o primeiro uso: nenhuma pasta configurada e nenhuma conversa ainda.
-pub fn welcome(cfg: &Config, c: &Connection) -> Option<First> {
-    let fresh = cfg.repos.is_empty()
+/// O primeiro uso: nenhuma pasta configurada, e nenhuma conversa nem mensagem ainda.
+fn fresh(cfg: &Config, c: &Connection) -> Res<bool> {
+    let said = "SELECT EXISTS(SELECT 1 FROM brain) OR EXISTS(SELECT 1 FROM request)";
+    Ok(cfg.repos.is_empty()
         && settings::load(&cfg.conf_dir).folders.is_empty()
-        && c.query_row("SELECT count(*) FROM brain", [], |r| r.get(0))
-            .is_ok_and(|n: i64| n == 0);
-    fresh.then(home)?.map(|h| find(&h, time::now_ms()))
+        && !c.query_row(said, [], |r| r.get::<_, bool>(0))?)
+}
+
+/// O que oferecer, se é o primeiro uso.
+pub fn welcome(cfg: &Config, c: &Connection) -> Res<Option<First>> {
+    let home = fresh(cfg, c)?.then(home).flatten();
+    Ok(home.map(|h| find(&h, time::now_ms())))
+}
+
+/// Ainda se espera a pessoa escolher as pastas. Até lá, as conversas antigas não se leem: sem saber quais são
+/// os repositórios, cada arquivo citado nelas ficaria na memória com o caminho inteiro, e ninguém o acharia
+/// depois pelo do repositório.
+pub fn pending(cfg: &Config) -> bool {
+    cfg.repos.is_empty() && (db::open(&cfg.db_path()).and_then(|c| fresh(cfg, &c))).unwrap_or(true)
 }
 
 fn find(home: &Path, now: i64) -> First {
@@ -95,7 +107,7 @@ fn find(home: &Path, now: i64) -> First {
         seen.push(real);
         first.looked.push(shown(&dir, home));
         for e in inside.flatten() {
-            // Uma ligação levaria para fora do nível que a tela diz.
+            // Uma ligação aqui dentro levaria para fora do nível que a tela diz.
             if !e.file_type().is_ok_and(|t| t.is_dir()) || !e.path().join(".git").is_dir() {
                 continue;
             }
@@ -149,7 +161,10 @@ fn chosen(folder: &str, home: &Path) -> Res<PathBuf> {
         }
         let hidden = |d: &Path| {
             let first = d.components().next();
-            first.is_some_and(|c| c.as_os_str().to_string_lossy().starts_with('.'))
+            first.is_some_and(|c| {
+                let c = c.as_os_str().to_string_lossy();
+                c.starts_with('.') || cfg!(windows) && c.eq_ignore_ascii_case("AppData")
+            })
         };
         if real.strip_prefix(&h).is_ok_and(hidden) {
             return Err(
@@ -184,29 +199,46 @@ pub fn pick(first: &mut First, folder: &str) -> Res<()> {
     Ok(())
 }
 
-/// «Começar»: grava as pastas marcadas. O leme as lê ao subir de novo.
-pub fn start(cfg: &Config, folders: &[String]) -> Res<()> {
+/// O nome curto, por que um repositório também se acha (`agents::launch_args`).
+fn short(key: &str) -> &str {
+    key.rsplit('/').next().unwrap_or(key)
+}
+
+/// «Começar»: grava as pastas marcadas, que são da lista. O leme as lê ao subir de novo.
+pub fn start(cfg: &Config, first: &First, folders: &[String]) -> Res<()> {
     let home = home().ok_or("não achei a pasta pessoal")?;
-    let (mut repos, mut other): (BTreeMap<String, String>, Vec<String>) = Default::default();
-    for f in folders {
-        let dir = chosen(f, &home)?;
-        let text = dir.display().to_string();
-        if !dir.join(".git").is_dir() {
-            other.push(text);
+    let (mut found, mut other) = (Vec::new(), Vec::new());
+    for f in &first.folders {
+        if !folders.contains(&f.path) {
             continue;
         }
-        if repos.values().any(|r| *r == text) {
-            continue;
+        let dir = chosen(&f.path, &home)?;
+        match dir.join(".git").is_dir() {
+            true => found.push((remote(&dir), dir)),
+            false => other.push(dir.display().to_string()),
         }
+    }
+    let mut repos = BTreeMap::new();
+    let mut unnamed = Vec::new();
+    for (name, dir) in found {
+        match name.filter(|n| !repos.contains_key(n)) {
+            Some(name) => drop(repos.insert(name, dir.display().to_string())),
+            None => unnamed.push(dir),
+        }
+    }
+    // Sem o nome do GitHub, ou o segundo clone do mesmo repositório: o nome da pasta, que não pode ser também
+    // o nome curto de outro, senão um dos dois não se acharia.
+    for dir in unnamed {
         let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy();
-        // Dois clones do mesmo repositório: o segundo fica com o nome da pasta.
-        let mut key = remote(&dir)
-            .filter(|k| !repos.contains_key(k))
-            .unwrap_or_else(|| name.clone().into_owned());
-        while repos.contains_key(&key) {
-            key += "-2";
-        }
-        repos.insert(key, text);
+        let taken = |key: &str| repos.keys().any(|k| short(k) == key);
+        let key = (1..)
+            .map(|n| match n {
+                1 => name.to_string(),
+                n => format!("{name}-{n}"),
+            })
+            .find(|key| !taken(key))
+            .unwrap_or_default();
+        repos.insert(key, dir.display().to_string());
     }
     if repos.is_empty() && other.is_empty() {
         return Err("marque ao menos uma pasta".into());
@@ -241,7 +273,16 @@ fn remote(dir: &Path) -> Option<String> {
         .find_map(|l| l.trim().strip_prefix("url")?.trim_start().strip_prefix('='))?
         .trim();
     // `https://github.com/dono/nome.git`, `git@github.com:dono/nome`, `git@github.com-trabalho:dono/nome`.
-    let path = url.split_once("github.com")?.1.split_once([':', '/'])?.1;
+    let (host, path) = match url.split_once("://") {
+        Some((_, rest)) => rest.split_once('/')?,
+        None => url.split_once(':')?,
+    };
+    // Sem o usuário e a senha, que vêm antes, nem a porta. Um GitHub da empresa é outro servidor.
+    let host = host.rsplit('@').next()?.split(':').next()?;
+    let alias = host.starts_with("github.com-");
+    if !alias && !["github.com", "www.github.com", "ssh.github.com"].contains(&host) {
+        return None;
+    }
     let path = path.trim_end_matches('/');
     let (owner, name) = path.strip_suffix(".git").unwrap_or(path).split_once('/')?;
     let plain = |s: &str| {
@@ -332,7 +373,11 @@ mod tests {
             ("https://x:senha@github.com/acme/a.git", Some("acme/a")),
             ("git@github.com:acme/b", Some("acme/b")),
             ("git@github.com-trabalho:acme/c.git", Some("acme/c")),
+            ("ssh://git@ssh.github.com:443/acme/e.git", Some("acme/e")),
             ("https://git.acme.dev/acme/d.git", None),
+            ("git@github.acme.dev:acme/d.git", None),
+            ("https://github.com.acme.dev/acme/d.git", None),
+            ("https://acme.dev/github.com/acme/d.git", None),
             ("https://github.com/acme/../d", None),
         ]
         .into_iter()
@@ -342,6 +387,64 @@ mod tests {
             git(&dir, &format!("[remote \"origin\"]\n\turl = {url}\n[x]\n"));
             assert_eq!(remote(&home.join(dir)).as_deref(), name, "{url}");
         }
+
+        // Só o que a lista oferece. O segundo clone de um repositório, e a pasta com o nome curto de outro,
+        // ficam com um nome que se acha.
+        std::fs::create_dir_all(&cfg.conf_dir).unwrap();
+        for dir in ["dev/loja", "dev/a", "Documents/loja"] {
+            git(
+                dir,
+                "[remote \"origin\"]\n\turl = git@github.com:acme/loja\n",
+            );
+        }
+        git("dev/b", "");
+        let at = |dir: &str| home.join(dir).display().to_string();
+        let offered = |dirs: &[&str]| First {
+            folders: (dirs.iter())
+                .map(|d| Found {
+                    path: at(d),
+                    name: String::new(),
+                    at: None,
+                    on: true,
+                })
+                .collect(),
+            looked: vec![],
+        };
+        let list = offered(&["dev/b", "Documents/loja", "dev/loja", "dev/a", "dev/r1"]);
+        assert!(start(&cfg, &list, &["/etc".into()]).is_err());
+        let all: Vec<String> = list.folders.iter().map(|f| f.path.clone()).collect();
+        start(&cfg, &list, &all).unwrap();
+        let text = std::fs::read_to_string(cfg.conf_dir.join("repos.toml")).unwrap();
+        let repos: BTreeMap<String, String> = toml::from_str(&text).unwrap();
+        let want = [
+            ("a", "dev/a"),
+            ("acme/b", "dev/r1"),
+            ("acme/loja", "Documents/loja"),
+            ("b-2", "dev/b"),
+            ("loja-2", "dev/loja"),
+        ];
+        assert_eq!(repos, want.map(|(k, d)| (k.to_string(), at(d))).into());
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Quem já mandou uma mensagem não está mais no primeiro uso, mesmo sem a resposta; e as conversas
+    /// antigas esperam a escolha.
+    #[test]
+    fn a_message_ends_the_first_use() {
+        let mut cfg = config("primeiro-uso-mensagem");
+        cfg.repos.clear();
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        assert!(pending(&cfg) && welcome(&cfg, &c).unwrap().is_some());
+        c.execute(
+            "INSERT INTO request(id, ws, text, images, deep, at, core) VALUES('a','geral','oi','[]',0,1,1)",
+            [],
+        )
+        .unwrap();
+        assert!(!pending(&cfg) && welcome(&cfg, &c).unwrap().is_none());
+        c.execute("DELETE FROM request", []).unwrap();
+        cfg.repos = vec![("acme/loja".into(), "/nada".into())];
+        assert!(!pending(&cfg) && welcome(&cfg, &c).unwrap().is_none());
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }
