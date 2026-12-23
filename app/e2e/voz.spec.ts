@@ -5,7 +5,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch, reads, removeDir } from './app'
+import { demoDir, killCore, launch, reads, removeDir } from './app'
 import { installVoiceMocks } from './voice-mocks'
 
 /** O botão da lateral, o painel curto, «Todas as configurações» e a seção Voz. */
@@ -65,6 +65,32 @@ test('microfone: gravar, cancelar com Esc soltando as tracks, e transcrever pree
     await expect(page.locator('.mine')).toHaveCount(0)
   } finally {
     await close()
+  }
+})
+
+test('o núcleo caiu com a gravação na mão: a caixa volta, com o que havia nela, e diz para gravar de novo', async () => {
+  const demo = demoDir()
+  const { page, close } = await launch({ demo })
+  try {
+    await page.addInitScript(installVoiceMocks)
+    await page.reload()
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('o que já estava aqui')
+    await page.getByTestId('mic').click()
+    await expect(page.getByTestId('gravando')).toBeVisible()
+    await page.waitForTimeout(700)
+    killCore(demo)
+    await expect(page.getByTestId('link')).toHaveText('religando')
+    await page.getByTestId('transcrever').click()
+    await expect(page.getByTestId('link')).toHaveText('ligado', { timeout: 30_000 })
+    await expect(page.getByTestId('transcrevendo')).toHaveCount(0)
+    await expect(box).toBeVisible()
+    await expect(box).toHaveValue('o que já estava aqui')
+    await expect(page.getByTestId('erro-voz')).toHaveText('o leme religou e perdeu esta gravação: grave de novo')
+  } finally {
+    await close()
+    await removeDir(demo)
   }
 })
 

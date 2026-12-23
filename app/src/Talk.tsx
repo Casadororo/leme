@@ -2,7 +2,7 @@
 // fazer com cada mensagem.
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ActionCard } from './ActionCard'
-import { age, layout, nextAge, replyId, tail, type Chat, type Item, type Proposal, type Row, type Turn } from './chat'
+import { age, layout, nextAge, ofTask, replyId, tail, type Chat, type Item, type Proposal, type Row, type Turn } from './chat'
 import { Icon } from './icons'
 import { Fold, Helm } from './Mark'
 import { render } from './markdown'
@@ -60,7 +60,7 @@ function rowKey(r: Row): string | null {
   return it.k === 'card' ? `c:${it.p.id}` : it.k === 'text' ? it.id : it.k === 'kept' ? `k:${it.id}` : it.k === 'mine' && it.id ? it.id : null
 }
 
-export function Rows({ rows: { list, lastAsk, now }, going, tasks, opened = null, keyCard, asked, speaking, does }: { rows: ReturnType<typeof useRows>; /** O que se escreve agora: na principal, tudo menos o da ficha (`not`); na dela, só o dela (`only`). */ going: Omit<Parameters<typeof Going>[0], 'at'>; tasks: Record<string, Task>; /** A ficha aberta: o resultado dela não oferece abri-la. */ opened?: string | null; /** O cartão que as teclas da caixa vazia decidem. */ keyCard: Proposal | null; /** As mensagens que esperam uma resposta do operador. */ asked: Map<string, Asking>; speaking: string | null; does: Does }) {
+export function Rows({ rows: { list, lastAsk, now }, going, tasks, opened = null, keyCard, asked, speaking, does }: { rows: ReturnType<typeof useRows>; /** O que se escreve agora: na principal, o das frentes; na ficha, só o dela (`only`). */ going: Omit<Parameters<typeof Going>[0], 'at'>; tasks: Record<string, Task>; /** A ficha aberta: o resultado dela não oferece abri-la. */ opened?: string | null; /** O cartão que as teclas da caixa vazia decidem. */ keyCard: Proposal | null; /** As mensagens que esperam uma resposta do operador. */ asked: Map<string, Asking>; speaking: string | null; does: Does }) {
   // Um resultado entra acima do que espera: a linha segue a mesma (com o que se digitou nela), seja qual for a posição.
   const keys = new Set<string>()
   // O que vem depois e não conta: outra que terminou, uma nota, o fim do turno e o começo de uma que ainda anda.
@@ -107,9 +107,9 @@ export function Rows({ rows: { list, lastAsk, now }, going, tasks, opened = null
  * palavras de trabalho, embaixo do que o turno já escreveu; quando o texto seguinte começa, ele toma o
  * lugar dos passos. Com mais de uma frente (ou uma que
  * não é a do último turno mostrado), o nome dela vem antes. */
-function Going({ chat, only, not, at }: { chat: Chat; only?: string; not?: string | null; /** As frentes deste lugar da conversa. */ at: (ws: string) => boolean }) {
+function Going({ chat, only, at }: { chat: Chat; only?: string; /** As frentes deste lugar da conversa. */ at: (ws: string) => boolean }) {
   const all = [...new Set([...Object.keys(chat.partial), ...Object.keys(chat.live)])]
-  const going = all.filter((ws) => (only ? ws === only : ws !== not) && at(ws)).sort()
+  const going = all.filter((ws) => (only ? ws === only : !ofTask(ws)) && at(ws)).sort()
   // Enquanto a análise de uma frente roda, a caixa dela mostra o que se faz: o «Pensando» não repete.
   const analyzing = new Set(Object.values(chat.tasks).flatMap((t) => (t.kind === 'analise' && t.state === 'rodando' ? [t.ws ?? ''] : [])))
   if (going.length === 0) return chat.busy && !only && all.length === 0 && analyzing.size === 0 && at('') ? <div className="resposta" data-m="v:" data-home="conversa"><Thinking /></div> : null

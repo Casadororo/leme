@@ -4,7 +4,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { demoDir, launch, reads, removeDir } from './app'
+import { demoDir, is, launch, openRow, reads, removeDir, row, say, tell } from './app'
 
 async function propose(page: Page) {
   await expect(page.getByTestId('link')).toHaveText('ligado')
@@ -327,6 +327,123 @@ test('um erro da ferramenta depois do portão: não sei se saiu, com o texto del
     await expect(card.getByTestId('tentar-de-novo')).toHaveCount(0)
   } finally {
     await close()
+    await removeDir(demo)
+  }
+})
+
+test('o cartão coberto não foi lido: com um painel ou a ficha por cima, o Enter não decide e a tela diz por quê', async () => {
+  const { page, close } = await launch()
+  try {
+    const { card, box } = await propose(page)
+    await reads(page)
+    const waits = card.getByRole('button', { name: /^Criar/ })
+    await page.keyboard.press('Control+m')
+    await expect(page.getByRole('heading', { name: 'Frentes' })).toBeVisible()
+    await box.press('Enter')
+    await expect(page.getByTestId('tecla')).toHaveText('algo cobre o cartão que espera: feche-o para ler e decidir')
+    await expect(waits).toBeVisible()
+    await page.keyboard.press('Control+m')
+    await expect(page.getByRole('dialog', { name: 'Memória' })).toHaveCount(0)
+    // Na janela estreita, a ficha fica por cima da conversa.
+    await say(page, '/fundo por que a importação em lote duplica?')
+    await is(row(page, 'pesquisa'), 'pronto')
+    await openRow(row(page, 'pesquisa'))
+    await page.setViewportSize({ width: 700, height: 800 })
+    await reads(page)
+    await box.focus()
+    await box.press('Enter')
+    await expect(page.getByTestId('tecla').first()).toHaveText('algo cobre o cartão que espera: feche-o para ler e decidir')
+    await expect(waits).toBeVisible()
+    // Descoberto, a tecla volta a valer.
+    await page.getByTestId('ficha').getByRole('button', { name: 'Fechar' }).click()
+    await expect(page.getByTestId('ficha')).toHaveCount(0)
+    await box.press('Enter')
+    await reads(page)
+    await box.press('Enter')
+    await expect(waits).toHaveCount(0)
+  } finally {
+    await close()
+  }
+})
+
+test('a ficha que abre estreita a conversa: o texto que deixa de caber diz que continua', async () => {
+  const { page, close } = await launch()
+  try {
+    await say(page, '/fundo por que a importação em lote duplica?')
+    await is(row(page, 'pesquisa'), 'pronto')
+    const { card } = await propose(page)
+    await card.getByRole('button', { name: 'Editar' }).click()
+    await card.getByLabel('texto da proposta').fill(`Dedup na importação em lote\n\n${'Conferir a chave antes de gravar na tabela de pedidos, com teste. '.repeat(13)}\n\nAvisar @ana.`)
+    await card.getByRole('button', { name: 'Guardar o texto' }).click()
+    const cut = card.getByTestId('o-que-esconde')
+    const more = card.getByTestId('ver-tudo')
+    if ((await more.textContent()) === 'Recolher') await more.click()
+    const height = () => card.getByTestId('texto-do-cartao').evaluate((e) => e.scrollHeight)
+    expect(await height()).toBeLessThan(320)
+    await expect(cut).toHaveCount(0)
+    await openRow(row(page, 'pesquisa'))
+    await expect.poll(height).toBeGreaterThan(322)
+    await expect(cut).toContainText('o texto continua')
+  } finally {
+    await close()
+  }
+})
+
+test('o cartão que nasceu na ficha volta à conversa quando ela fecha, e a edição aberta a segura', async () => {
+  const { page, close } = await launch()
+  try {
+    await say(page, '/fundo por que a importação em lote duplica?')
+    const job = row(page, 'pesquisa')
+    await is(job, 'pronto')
+    await openRow(job)
+    const sheet = page.getByTestId('ficha')
+    await tell(page, 'responde no fio do time que a duplicação voltou por outro motivo')
+    await expect(sheet.getByTestId('proposta-1')).toBeVisible({ timeout: 20_000 })
+    await expect(page.locator('main').getByTestId('proposta-1')).toHaveCount(0)
+    await sheet.getByTestId('proposta-1').getByRole('button', { name: 'Editar' }).click()
+    await sheet.getByLabel('texto da proposta').fill('Outro texto')
+    await sheet.getByRole('button', { name: 'Fechar' }).click()
+    await expect(sheet.getByLabel('texto da proposta')).toHaveValue('Outro texto')
+    await expect(sheet.getByLabel('texto da proposta')).toBeFocused()
+    await sheet.getByRole('button', { name: 'Descartar' }).click()
+    await sheet.getByRole('button', { name: 'Fechar' }).click()
+    await expect(sheet).toHaveCount(0)
+    const card = page.locator('main').getByTestId('proposta-1')
+    await expect(card.getByRole('button', { name: /^Enviar/ })).toBeVisible()
+    await card.getByRole('button', { name: 'Recusar' }).click()
+    await expect(card).toContainText('recusado')
+  } finally {
+    await close()
+  }
+})
+
+test('abrir o que terminou há mais de um dia: a barra já não o tem, e a ficha abre com o resultado', async () => {
+  const demo = demoDir()
+  const first = await launch({ demo })
+  try {
+    await say(first.page, '/fundo por que a importação em lote duplica?')
+    await is(row(first.page, 'pesquisa'), 'pronto')
+  } finally {
+    await first.close()
+  }
+  const dir = path.join(demo, 'data', 'tarefas')
+  const file = fs.readdirSync(dir).find((f) => /^pesquisa_[^.]+\.json$/.test(f))!
+  const task = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'))
+  const day = 25 * 3_600_000
+  for (const k of ['started_at', 'ended_at']) task[k] -= day
+  fs.writeFileSync(path.join(dir, file), JSON.stringify(task))
+  const again = await launch({ demo })
+  try {
+    const { page } = again
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await expect(row(page, 'pesquisa')).toHaveCount(0)
+    await page.locator('.column').getByRole('button', { name: /^abrir/i }).first().click()
+    const sheet = page.getByTestId('ficha')
+    await expect(sheet.locator('header h2')).toHaveText(/importação em lote duplica/)
+    await expect(sheet.locator('.detalhe')).toContainText('A importação em lote duplica porque grava o pedido antes')
+    await expect(sheet.locator('header p')).toContainText('levou')
+  } finally {
+    await again.close()
     await removeDir(demo)
   }
 })

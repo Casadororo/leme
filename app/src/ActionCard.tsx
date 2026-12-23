@@ -2,7 +2,7 @@
 // pergunta o tipo da ação. O que muda vem do núcleo no protocolo: o verbo («Criar»), o verbo em andamento («Criando…»),
 // o feito («Criado»), o que se pode trocar e o link do que a ação criou. O texto exato está sempre à vista: um comprido
 // demais rola dentro do cartão, que diz que ele continua; decidido, vira uma linha.
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { headed, type Card, type Proposal } from './chat'
 import { Icon, KIND_ICON } from './icons'
 import { Fold } from './Mark'
@@ -45,7 +45,21 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
   }, [done, settled, moves])
   const text = useRef<HTMLQuoteElement>(null)
   const [long, setLong] = useState(false)
-  useLayoutEffect(() => setLong((text.current?.scrollHeight ?? 0) > TALL + 1))
+  const measure = useCallback(() => setLong((text.current?.scrollHeight ?? 0) > TALL + 1), [])
+  useLayoutEffect(measure)
+  // A ficha que abre e a janela que muda estreitam a conversa, e o texto cresce sem o cartão se redesenhar.
+  const watch = useCallback(
+    (el: HTMLQuoteElement) => {
+      text.current = el
+      const size = new ResizeObserver(measure)
+      size.observe(el)
+      return () => {
+        size.disconnect()
+        text.current = null
+      }
+    },
+    [measure],
+  )
   if ((done && settled) || (!waiting && !busy && !done && !trouble)) return <Line c={c} status={status} />
 
   const approve = () => named && decide(p.id, 'approve', p.confirm ? typed.trim() : undefined)
@@ -74,7 +88,7 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
       {draft !== null && waiting ? (
         <textarea className="edita" aria-label="texto da proposta" data-edicao autoFocus value={draft} rows={2} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && (e.preventDefault(), setDraft(null))} />
       ) : (
-        <blockquote ref={text} className={`cartao-texto exact ${titled ? 'com-nome' : ''}`} data-testid="texto-do-cartao" style={expanded ? undefined : { maxHeight: TALL }}>
+        <blockquote ref={watch} className={`cartao-texto exact ${titled ? 'com-nome' : ''}`} data-testid="texto-do-cartao" style={expanded ? undefined : { maxHeight: TALL }}>
           {paragraphs(p.text)}
         </blockquote>
       )}

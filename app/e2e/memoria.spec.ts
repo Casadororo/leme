@@ -145,6 +145,17 @@ test('o «lembrou N» abre o que pesou na resposta, e o que não vale mais sai d
     await expect(page.locator('.text.md').last()).toContainText('mergeado ✓')
     await page.getByTestId('lembrou').last().click()
     await expect(dialog.getByTestId('fato-4')).toBeVisible()
+
+    // Com um cartão em edição, outro «lembrou N» não troca a lista: o que se escreveu fica, e a tela diz por quê.
+    await dialog.locator('summary', { hasText: 'Frentes' }).click()
+    const front = dialog.getByTestId('frente-pedidos')
+    await front.locator('summary').click()
+    await front.getByRole('button', { name: 'Editar o cartão' }).click()
+    const text = front.getByRole('textbox', { name: 'Cartão de Pedidos duplicados' })
+    await text.fill('A minha versão.')
+    await page.getByTestId('lembrou').first().click()
+    await expect(dialog.locator('.presa')).toContainText('Salve ou cancele a edição antes de sair')
+    await expect(text).toHaveValue('A minha versão.')
   } finally {
     await close()
     await removeDir(demo)

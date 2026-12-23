@@ -609,6 +609,9 @@ pub struct Opened {
     /// A frente da conversa principal, para onde «← conversa principal» e `/frente` voltam; vazia na ficha
     /// (`Out::Side`), que não sai dela.
     pub back: String,
+    /// A tarefa que já saiu do painel (terminou há mais de `tasks::SHOWN_MS`): a tela não a tem mais.
+    #[serde(default)]
+    pub task: Option<Box<tasks::Task>>,
 }
 
 impl Opened {
@@ -629,6 +632,9 @@ impl Opened {
                     .unwrap_or_else(|| "(sem resultado)".into()),
             },
             back,
+            task: (t.ended_at)
+                .is_some_and(|e| time::now_ms() - e > tasks::SHOWN_MS)
+                .then(|| Box::new(t.clone())),
         }
     }
 }

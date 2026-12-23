@@ -1110,6 +1110,7 @@ mod tests {
                 question: "por que duplica?".into(),
                 text: "Resposta direta\n\nO lote grava antes.".into(),
                 back: "pedidos".into(),
+                task: None,
             }),
         };
         app.out(front());

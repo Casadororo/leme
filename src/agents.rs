@@ -1259,7 +1259,7 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
             eprintln!("leme: não gravei o registro de «{}»: {e}", s("nome"));
             "; não consegui gravar o registro dele, então ele pode não aparecer na barra"
         }
-        (Ok(()), Birth::Stuck) => "; o painel diz o que dá para fazer",
+        (Ok(()), Birth::Stuck) => "; a barra diz o que dá para fazer",
         (Ok(()), _) => "; ele aparece na barra",
     };
     Ok(format!("{line}{tail}{without}"))

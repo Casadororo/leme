@@ -121,16 +121,31 @@ export function useReading(mode: string, shown: Item[], count: number, partial: 
   return { talk, sent, scroll, settle, news, toEnd: end }
 }
 
-/** O cartão inteiro está à vista na conversa? Se não, a conversa rola até ele. Num mais alto que a tela, o
+/** O cartão está inteiro à vista na conversa? Se está fora dela, a conversa rola até ele; se um painel ou a ficha o cobre,
+ * nem que seja um canto, ele não foi lido. Num mais alto que a tela, o
  * que conta são os botões, no fim dele. A folga é menor que a margem de dentro do cartão: um pixel cortado
  * na borda não esconde nada, e não gasta uma tecla. */
-export function inView(selector: string): boolean {
+export function inView(selector: string): 'inteiro' | 'fora' | 'coberto' {
   const el = document.querySelector(`.column ${selector}`)
-  const talk = el?.closest('.talk')?.getBoundingClientRect()
-  if (!el || !talk) return false
+  const home = el?.closest('.talk')
+  if (!el || !home) return 'fora'
+  const talk = home.getBoundingClientRect()
   const box = el.getBoundingClientRect()
   const tall = box.height > talk.height
-  if (box.bottom <= talk.bottom + 8 && (tall ? box.bottom > talk.top : box.top >= talk.top - 8)) return true
+  if (box.bottom <= talk.bottom + 8 && (tall ? box.bottom > talk.top : box.top >= talk.top - 8)) return covered(home, box) ? 'coberto' : 'inteiro'
   el.scrollIntoView({ block: tall ? 'end' : 'center' })
+  return 'fora'
+}
+
+/** Algo por cima da conversa esconde parte deste retângulo? Olha uma grade de pontos, de borda a borda. */
+function covered(home: Element, box: DOMRect): boolean {
+  const talk = home.getBoundingClientRect()
+  const [top, bottom] = [Math.max(box.top, talk.top) + 8, Math.min(box.bottom, talk.bottom) - 8]
+  for (let i = 0; i <= 8; i++) {
+    for (let j = 0; j <= 8; j++) {
+      const hit = document.elementFromPoint(box.left + 8 + ((box.width - 16) * i) / 8, top + ((bottom - top) * j) / 8)
+      if (!home.contains(hit)) return true
+    }
+  }
   return false
 }
