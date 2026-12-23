@@ -267,6 +267,13 @@ pub enum Out {
         /// Card: o outro quadro que serviria, para trocar com um clique.
         #[serde(default)]
         alt: Option<String>,
+        /// Card: os quadros para trocar com um clique (`Choice::Board`): o de agora primeiro, a alternativa
+        /// e aqueles em que o operador já criou card. Só no cartão que espera.
+        #[serde(default)]
+        boards: Vec<String>,
+        /// O cartão de liberar uma pasta também aceita «só desta vez» (`Choice::Once`).
+        #[serde(default)]
+        once: bool,
         /// Merge: o que o leme conferiu no PR («CI verde», «1 aprovação», «sem conflito»).
         #[serde(default)]
         checks: Vec<String>,
@@ -574,6 +581,9 @@ impl Deep {
 #[serde(rename_all = "lowercase")]
 pub enum Choice {
     Approve,
+    /// Aprova o cartão de liberar uma pasta só para o trabalho dele: o leme a fecha depois
+    /// (`trust::close_once`).
+    Once,
     Refuse,
     Edit,
     /// Troca o quadro de um card (`text` é o quadro novo).
@@ -3479,6 +3489,11 @@ impl Chat<'_> {
         self.warned = false;
         self.seen.insert(id, p.args_hash.clone());
         let mut card = card_out(&p)?;
+        if let Out::Proposal { boards, .. } = &mut card
+            && p.kind == "card"
+        {
+            *boards = cards::boards(&self.c, &p)?;
+        }
         // Um que não é de agora diz de quando é. O app faz a conta dele (`at`), que muda com o relógio.
         if let Out::Proposal { lines, .. } = &mut card
             && let Some(age) = age(p.at, time::now_ms(), self.cfg.tz_hours)
@@ -3558,7 +3573,18 @@ impl Chat<'_> {
             return Ok(());
         }
         match (choice, text.filter(|t| !t.trim().is_empty())) {
-            (Choice::Approve, typed) => {
+            (Choice::Approve | Choice::Once, typed) => {
+                let folder = actions::get(&self.c, id)?.kind == "liberar";
+                let once = choice == Choice::Once;
+                let marked = match (folder, once) {
+                    (true, _) => actions::set_once(&self.c, id, once),
+                    (false, true) => Err("só a liberação de uma pasta vale por uma vez".into()),
+                    (false, false) => Ok(()),
+                };
+                if let Err(e) = marked {
+                    self.note(Level::Warn, e.to_string());
+                    return self.show(id);
+                }
                 let seen = self.seen.get(&id).cloned();
                 self.approve(Approval { id, typed, seen })?;
             }
@@ -3671,9 +3697,17 @@ impl Chat<'_> {
                         agents::launch(&cfg, &p.args).map(|s| actions::Done::new(s, None))
                     }
                     "liberar" => {
-                        let folder = p.args["pasta"].as_str().ok_or("o cartão sem a pasta")?;
-                        trust::grant(&cfg, std::path::Path::new(folder))?;
-                        agents::launch(&cfg, &p.args).map(|s| actions::Done::new(s, None))
+                        trust::open(&cfg, &c, p)?;
+                        if !p.once {
+                            return agents::launch(&cfg, &p.args)
+                                .map(|s| actions::Done::new(s, None));
+                        }
+                        let mut args = p.args.clone();
+                        args["liberou"] = p.id.into();
+                        let said = agents::launch(&cfg, &args)
+                            .inspect_err(|_| drop(trust::unused(&c, p.id)))?;
+                        let said = format!("{said}; a pasta foi liberada só para ele");
+                        Ok(actions::Done::new(said, None))
                     }
                     "card" => cards::create(&c, &cfg, p, Some(&watch)),
                     "merge" => merge::run(&cfg, &p.args),
@@ -4153,6 +4187,8 @@ fn card_out(p: &actions::Proposal) -> Res<Out> {
         lines: actions::card_lines(p),
         confirm: actions::confirm(p).map(String::from),
         alt: p.args["alternativa"].as_str().map(String::from),
+        boards: vec![],
+        once: p.kind == "liberar",
         checks,
         bad,
         detail: actions::detail(p),
@@ -5048,12 +5084,8 @@ pub mod tests {
     #[test]
     fn a_held_order_starts_by_the_card_or_by_the_model_never_by_itself() {
         brain::tests::use_fake_claude();
-        for by_card in [true, false] {
-            let mut cfg = config(if by_card {
-                "libera-enter"
-            } else {
-                "libera-pronto"
-            });
+        for by_card in [Some(Choice::Approve), Some(Choice::Once), None] {
+            let mut cfg = config(&format!("libera-{by_card:?}"));
             cfg.claude_dir = cfg.data_dir.join("conta");
             std::fs::create_dir_all(&cfg.claude_dir).unwrap();
             let repo = cfg.data_dir.join("loja");
@@ -5088,10 +5120,10 @@ pub mod tests {
                 "{warn:?}"
             );
             assert!(!crate::trust::trusted(&cfg, &repo), "nada sozinho");
-            if by_card {
+            if let Some(choice) = by_card {
                 r.input(In::Decide {
                     id: 2,
-                    choice: Choice::Approve,
+                    choice,
                     text: None,
                     enter: None,
                 })
@@ -5110,8 +5142,7 @@ pub mod tests {
                         "{}",
                         r.last_prompt
                     );
-                    let tried = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
-                    assert_eq!(tried.lines().count(), 1, "«{said}»: {tried}");
+                    assert!(!repo.join("args-bg.txt").exists(), "«{said}»");
                 }
                 assert_eq!(r.pending, [2]);
                 actions::open_turn(&cfg, "geral", "pronto").unwrap();
@@ -5139,13 +5170,37 @@ pub mod tests {
                 Out::Decided { status, line, .. } if status == "feita" => Some(line),
                 _ => None,
             });
+            let once = by_card == Some(Choice::Once);
+            let only = match once {
+                true => "; a pasta foi liberada só para ele",
+                false => "",
+            };
             assert_eq!(
-                line.as_deref(),
-                Some("✓ comecei «animação» no acme/loja; ele aparece no painel")
+                line,
+                Some(format!(
+                    "✓ comecei «animação» no acme/loja; ele aparece no painel{only}"
+                ))
             );
             assert!(crate::trust::trusted(&cfg, &repo));
             assert!(order::reminder(&r.c, "geral").unwrap().is_empty());
             assert!(r.pending.is_empty());
+            if once {
+                // A pasta é do trabalho deste cartão. Outro nela pede o cartão dele, e nada começa, nem
+                // por um cartão de trabalho que já esperava.
+                assert_eq!(tasks::all(&cfg)[0].liberou, Some(2));
+                let args = actions::get(&r.c, 2).unwrap().args;
+                let e = agents::launch(&cfg, &args).unwrap_err();
+                assert!(e.is::<agents::Untrusted>(), "{e}");
+                let mut msg = msg.clone();
+                msg["params"]["arguments"]["nome"] = "frete".into();
+                actions::open_turn(&cfg, "geral", "otimiza a animação do frete").unwrap();
+                let made = crate::mcp::handle(&cfg, &msg).unwrap();
+                let made = made["result"]["content"][0]["text"].as_str().unwrap();
+                assert!(made.contains("ainda não está liberada"), "{made}");
+                actions::close_turn(&cfg);
+                let tried = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+                assert_eq!(tried.lines().count(), 1, "{tried}");
+            }
             r.pool.shutdown();
             let _ = std::fs::remove_dir_all(&cfg.data_dir);
         }
@@ -5892,11 +5947,22 @@ pub mod tests {
             json!({"quadro": "acme-loja", "texto": "Dedup em lote", "motivo": "a dedup foi para acme-loja"}),
         );
         read(&mut r, p.id);
+        // Os quadros a um clique: o dele e os de cards que já saíram, sem repetir.
+        for (id, board) in [(90, "acme-dados"), (91, "acme-loja"), (92, "acme-site")] {
+            r.c.execute(
+                "INSERT INTO proposal(id, kind, args, args_hash, status)
+                 VALUES(?1, 'card', json_object('quadro', ?2), '', 'feita')",
+                rusqlite::params![id, board],
+            )
+            .unwrap();
+        }
         r.say("q acme-fretes").unwrap();
         assert_eq!(r.pending, [p.id], "trocou, pede o Enter de novo");
         let shown: Vec<Out> = rx.try_iter().collect();
         assert!(
-            matches!(shown.last(), Some(Out::Proposal { to, needs_enter: true, .. }) if to == "acme-fretes · coluna de entrada"),
+            matches!(shown.last(), Some(Out::Proposal { to, needs_enter: true, boards, .. })
+                if to == "acme-fretes · coluna de entrada"
+                    && *boards == ["acme-fretes", "acme-loja", "acme-site", "acme-dados"]),
             "{shown:?}"
         );
         let board = |text: &str| In::Decide {

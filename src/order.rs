@@ -291,10 +291,11 @@ pub fn way_out(t: &Value, quote: &str, way: &str) -> Res<()> {
 const WAITS: &str = "Não diga que começou: diga em uma frase que o trabalho espera o Enter no cartão, \
      sem pedir palavra nenhuma.";
 
-/// Uma pasta fechada que o leme pode liberar: o cartão é o de liberar.
-fn closed(cfg: &Config, a: &Value) -> bool {
+/// Uma pasta fechada que o leme pode liberar: o cartão é o de liberar. A que o operador liberou só para
+/// outro trabalho está fechada para este.
+fn closed(cfg: &Config, c: &rusqlite::Connection, a: &Value) -> bool {
     let dir = Path::new(a["pasta"].as_str().unwrap_or_default());
-    crate::trust::eligible(cfg, dir) && !crate::trust::trusted(cfg, dir)
+    crate::trust::eligible(cfg, dir) && !crate::trust::released(cfg, c, dir).unwrap_or(false)
 }
 
 /// O que dizer ao modelo quando o trabalho `name` já está nesta frente: o Enter dele acabou de ser dado,
@@ -429,7 +430,7 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         if !tainted {
             a[DOUBT] = true.into();
         }
-        let kind = match closed(cfg, &a) {
+        let kind = match closed(cfg, &c, &a) {
             true => "liberar",
             false => "trabalho",
         };
@@ -447,7 +448,7 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
             h.id
         ));
     }
-    if h.closed && closed(cfg, &h.args) {
+    if h.closed && closed(cfg, &c, &h.args) {
         not_started(cfg)?;
         return Ok(format!(
             "Não começou: a pasta do repositório continua fechada, e o cartão que a libera está na tela \
@@ -751,7 +752,7 @@ mod tests {
             said.contains("ainda não está liberada. Proposta 2"),
             "{said}"
         );
-        assert_eq!(started(&repo), 1, "o CLI recusou a pasta");
+        assert_eq!(started(&repo), 0, "o CLI nem foi chamado");
         let line = reminder(&c, "geral").unwrap();
         assert!(line.contains("2 («animação» no loja)"), "{line}");
         assert_eq!(reminder(&c, "outra").unwrap(), "", "outra frente");
@@ -759,7 +760,7 @@ mod tests {
         // Fechada, nada começa nem se tenta, e o cartão é o mesmo.
         let said = ask(&cfg, "pronto", "animação").unwrap();
         assert!(said.contains("continua fechada"), "{said}");
-        assert_eq!(started(&repo), 1);
+        assert_eq!(started(&repo), 0);
         assert_eq!(actions::waiting(&c).unwrap(), [2]);
 
         crate::trust::grant(&cfg, &repo).unwrap();
@@ -772,7 +773,7 @@ mod tests {
         assert_eq!(t["recusadas"], json!(["comecar_trabalho"]));
         assert_eq!(
             (started(&repo), actions::waiting(&c).unwrap()),
-            (1, vec![2])
+            (0, vec![2])
         );
 
         let said = ask(&cfg, "já liberei", "arrumar a animação").unwrap();
@@ -785,7 +786,7 @@ mod tests {
             said.starts_with("comecei «animação» no acme/loja"),
             "{said}"
         );
-        assert_eq!(started(&repo), 2);
+        assert_eq!(started(&repo), 1);
         assert!(actions::waiting(&c).unwrap().is_empty());
         let p = actions::get(&c, 2).unwrap();
         assert_eq!(p.result, "o pedido seguiu pela sua mensagem");
