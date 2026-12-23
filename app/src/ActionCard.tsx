@@ -56,7 +56,6 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
   const expanded = waiting && (open || editing)
   // Por que o leme escolheu aquele quadro se lê antes de confirmar; o porquê do pedido, que foi do operador, em «ver tudo».
   const chose = !!p.swap && !!p.rationale
-  const more = long || !!p.alt || !!p.detail || !!p.opens || (!!p.rationale && !chose)
   return (
     <section className={`cartao proposal k-${p.kind} ${p.tier.toLowerCase()} ${status} ${expanded ? 'aberto' : 'recolhido'}`} data-testid={`proposta-${p.id}`} data-m={`c:${p.id}`} data-home="conversa" aria-label={p.title}>
       <header>
@@ -79,9 +78,10 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
           {paragraphs(p.text)}
         </blockquote>
       )}
-      {waiting && (chose || (expanded && (p.rationale || p.alt || p.opens))) && (
+      {waiting && (chose || expanded) && (
         <div className="porques">
           {p.rationale && <p className="porque why">{chose ? `Escolhi porque ${p.rationale.replace(/\.$/, '')}.` : `Por quê: ${p.rationale}`}</p>}
+          {expanded && p.tier !== 'T3' && <p className="porque tier">{p.tier_label}</p>}
           {expanded && p.alt && <p className="porque alt">Outra opção: {p.alt}</p>}
           {expanded && p.opens && <p className="porque opens">Depois: botão «Abrir no {p.opens}»</p>}
         </div>
@@ -164,11 +164,9 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
             <button className="ghost" title={keys ? 'Recusar (x)' : undefined} onClick={() => decide(p.id, 'refuse')}>
               Recusar
             </button>
-            {more && (
-              <button className="ghost" data-testid="ver-tudo" aria-expanded={expanded} onClick={() => (setOpen(!open), moves())}>
-                {expanded ? 'Recolher' : 'Ver tudo'}
-              </button>
-            )}
+            <button className="ghost" data-testid="ver-tudo" aria-expanded={expanded} onClick={() => (setOpen(!open), moves())}>
+              {expanded ? 'Recolher' : 'Ver tudo'}
+            </button>
             {!expanded && long && (
               <span className="porque" data-testid="o-que-esconde">
                 {continues(p.hides)}

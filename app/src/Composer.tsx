@@ -1,18 +1,23 @@
 // A caixa de mensagem: texto, imagens, microfone e «A fundo»; em cima dela, o que se precisa saber antes de escrever, e
 // embaixo, por que a tecla não valeu. A da ficha fala com a tarefa aberta, só com texto.
-import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { keyFor, nextCard, type Chat } from './chat'
+import { Speaking, SpeakingButtons, useDictation, type Ears } from './Dictation'
 import { Icon } from './icons'
 import { pick, type Picked } from './pictures'
 import { ended, toldState } from './pieces'
 import type { Pasted } from './protocol/Pasted'
 import type { Task } from './protocol/Task'
 import type { Told } from './protocol/Told'
-import type { Need } from './VoiceCard'
-import { MAX_RECORD_SECS, startRecording, type Recording } from './voice'
+import type { useVoice } from './useVoice'
 
-/** Quantas medidas do som a onda mostra, da mais velha à de agora. */
-const WAVE = 48
+/** O que se falou vai direto quando a pessoa pediu isso e a caixa está vazia. A fala que é uma tecla do cartão que espera
+ * nunca o decide sozinha: fica na caixa. */
+const straight = (chat: Chat, said: string, text: string, task?: string) => {
+  const card = nextCard(chat, task)
+  return chat.settings?.voice.stt_auto_send === true && !text.trim() && !(card && keyFor(card, said))
+}
+const after = (text: string, said: string) => (text.trim() ? `${text.trimEnd()} ${said}` : said)
 
 /** A mensagem: Enter envia, com ou sem turno rodando (para outra frente vai direto; para a mesma,
  * espera na fila dela, que aparece acima da caixa); vazia, decide o cartão que espera, como na TUI.
@@ -25,12 +30,8 @@ export default function Composer({
   why,
   stop,
   clear,
-  transcribe,
-  onTranscriptRef,
-  micToggleTick,
-  voiceError,
-  clearVoiceError,
-  withVoice,
+  voice,
+  ears,
 }: {
   chat: Chat
   /** O núcleo abrindo ou religando, em palavras. */
@@ -43,27 +44,19 @@ export default function Composer({
   stop: () => void
   /** O Esc chegou à caixa: apaga o que se escreve. `false`: não havia nada. */
   clear: RefObject<(() => boolean) | null>
-  transcribe: (wav_b64: string) => void
-  onTranscriptRef: { current: ((text: string, error: string | null) => void) | null }
-  micToggleTick: number
-  voiceError: string | null
-  clearVoiceError: () => void
-  withVoice: (need: Need, label: string | null, go: () => void) => void
+  voice: ReturnType<typeof useVoice>
+  ears: RefObject<Ears>
 }) {
   const [text, setText] = useState('')
   const [deep, setDeep] = useState(false)
   const [pics, setPics] = useState<Picked[]>([])
-  const [recState, setRecState] = useState<'idle' | 'recording' | 'transcribing'>('idle')
-  const [recSecs, setRecSecs] = useState(0)
-  const [wave, setWave] = useState<number[]>([])
-  const [micErr, setMicErr] = useState<string | null>(null)
-  const recRef = useRef<Recording | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const file = useRef<HTMLInputElement>(null)
-  const textRef = useRef(text)
-  textRef.current = text
-  const chatRef = useRef(chat)
-  chatRef.current = chat
+  const d = useDictation('main', ears, voice, (said) => {
+    if (straight(chat, said, text) && send(deep && !said.startsWith('/') ? `/fundo ${said}` : said)) return setDeep(false)
+    setText(after(text, said))
+    requestAnimationFrame(() => inputRef.current?.focus())
+  })
 
   const go = () => {
     // Enter na caixa vazia também vai: é o Enter que aprova o cartão que espera.
@@ -76,121 +69,6 @@ export default function Composer({
     setText('')
     return !!text
   }
-
-  const cancelRec = useCallback(() => {
-    recRef.current?.cancel()
-    recRef.current = null
-    setRecState('idle')
-    setRecSecs(0)
-    setWave([])
-  }, [])
-
-  const finishRec = useCallback(async () => {
-    const r = recRef.current
-    if (!r) return
-    recRef.current = null
-    setRecState('transcribing')
-    setWave([])
-    try {
-      const { wav_b64 } = await r.stop()
-      transcribe(wav_b64)
-    } catch (e) {
-      setRecState('idle')
-      setMicErr(e instanceof Error ? e.message : 'erro ao encerrar gravação')
-    }
-  }, [transcribe])
-
-  const opening = useRef(false)
-  const record = useCallback(async () => {
-    // Dois cliques seguidos não abrem dois microfones.
-    if (recRef.current || opening.current) return
-    opening.current = true
-    try {
-      const r = await startRecording((lvl) => setWave((w) => [...w.slice(1 - WAVE), lvl]))
-      recRef.current = r
-      setRecSecs(0)
-      setRecState('recording')
-    } catch (e) {
-      setMicErr(e instanceof Error ? e.message : 'não foi possível abrir o microfone')
-    } finally {
-      opening.current = false
-    }
-  }, [])
-  const beginRec = useCallback(() => {
-    setMicErr(null)
-    clearVoiceError()
-    withVoice('stt', 'Gravar agora', () => void record())
-  }, [clearVoiceError, withVoice, record])
-
-  // Atalho Ctrl+Shift+M alterna gravação.
-  const firstTick = useRef(true)
-  useEffect(() => {
-    if (firstTick.current) {
-      firstTick.current = false
-      return
-    }
-    if (recState === 'idle') beginRec()
-    else if (recState === 'recording') void finishRec()
-  }, [micToggleTick]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Cronômetro enquanto grava (para sozinho no teto de 8 min) e Esc global cancela gravação.
-  useEffect(() => {
-    if (recState !== 'recording') return
-    const t = window.setInterval(() => {
-      setRecSecs((s) => {
-        if (s + 1 >= MAX_RECORD_SECS) {
-          void finishRec()
-          return s
-        }
-        return s + 1
-      })
-    }, 1000)
-    const onEsc = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        e.stopPropagation()
-        cancelRec()
-      }
-    }
-    window.addEventListener('keydown', onEsc, true)
-    return () => {
-      window.clearInterval(t)
-      window.removeEventListener('keydown', onEsc, true)
-    }
-  }, [recState, cancelRec, finishRec])
-
-  // Libera o microfone se o componente desmontar.
-  useEffect(() => () => recRef.current?.cancel(), [])
-
-  // Recebe a transcrição do núcleo: coloca na caixa para revisão, ou envia direto se `stt_auto_send`
-  // estiver ligado. A fala que é uma tecla do cartão que espera nunca o decide sozinha: fica na caixa.
-  useEffect(() => {
-    onTranscriptRef.current = (spoken, err) => {
-      setRecState('idle')
-      if (err) {
-        setMicErr(err)
-        return
-      }
-      const clean = spoken.trim()
-      if (!clean) {
-        setMicErr('não ouvi fala no áudio')
-        return
-      }
-      setMicErr(null)
-      const c = chatRef.current
-      const card = nextCard(c)
-      const autoSend = c.settings?.voice.stt_auto_send === true && !(card && keyFor(card, clean)) && !textRef.current.trim()
-      if (autoSend && send(deep && !clean.startsWith('/') ? `/fundo ${clean}` : clean)) {
-        setDeep(false)
-      } else {
-        setText((prev) => (prev.trim() ? `${prev.trimEnd()} ${clean}` : clean))
-        requestAnimationFrame(() => inputRef.current?.focus())
-      }
-    }
-    return () => {
-      onTranscriptRef.current = null
-    }
-  }, [onTranscriptRef, send, deep, inputRef])
 
   // Ctrl+V, arrastar e soltar, ou o botão: cada imagem entra reduzida, na ordem em que veio.
   const add = async (files: ArrayLike<File>) => {
@@ -218,9 +96,8 @@ export default function Composer({
     }
   }
   const q = chat.queue
-  const rec = recState !== 'idle'
   const empty = !text.trim() && !pics.length
-  const err = micErr ?? voiceError
+  const err = d.err ?? voice.error
   return (
     <footer className="caixa composer">
       {motor}
@@ -238,7 +115,7 @@ export default function Composer({
           </span>
         </p>
       )}
-      <div className={`caixa-dentro ${rec ? 'gravando' : ''}`} onDragOver={(e) => e.preventDefault()} onDrop={drop}>
+      <div className={`caixa-dentro ${d.on ? 'gravando' : ''}`} onDragOver={(e) => e.preventDefault()} onDrop={drop}>
         {pics.length > 0 && (
           <div className="anexos" data-testid="na-caixa">
             {pics.map((p, i) => (
@@ -251,30 +128,16 @@ export default function Composer({
             ))}
           </div>
         )}
-        {recState === 'recording' && (
-          <div className="grava entra" data-testid="gravando">
-            <span className="tempo">{`${Math.floor(recSecs / 60)}:${String(recSecs % 60).padStart(2, '0')}`}</span>
-            <span className="onda" aria-hidden>
-              {Array.from({ length: WAVE }, (_, i) => (
-                <i key={i} style={{ transform: `scaleY(${Math.max(0.06, wave[wave.length - WAVE + i] ?? 0)})` }} />
-              ))}
-            </span>
-          </div>
-        )}
-        {recState === 'transcribing' && (
-          <div className="grava entra" data-testid="transcrevendo">
-            <span className="dim">Transcrevendo o que você disse</span>
-          </div>
-        )}
+        <Speaking d={d} />
         {/* Gravando, o que já se escreveu fica guardado e volta com a transcrição. */}
-        <textarea ref={inputRef} hidden={rec} aria-label="mensagem" placeholder="Peça, pergunte, corrija" value={text} rows={1} onChange={(e) => setText(e.target.value)} onKeyDown={key} onPaste={paste} autoFocus />
+        <textarea ref={inputRef} hidden={d.on} aria-label="mensagem" placeholder="Peça, pergunte, corrija" value={text} rows={1} onChange={(e) => setText(e.target.value)} onKeyDown={key} onPaste={paste} autoFocus />
         <div className="botoes">
-          {!rec && (
+          {!d.on && (
             <>
               <button className="icone" aria-label="Anexar imagem" title="Anexar imagem (ou cole com Ctrl+V, ou arraste)" onClick={() => file.current?.click()}>
                 <Icon n="imagem" size={18} />
               </button>
-              <button className="icone" data-testid="mic" aria-label="Falar pelo microfone" title="Falar pelo microfone (Ctrl+Shift+M)" onClick={beginRec}>
+              <button className="icone" data-testid="mic" aria-label="Falar pelo microfone" title="Falar pelo microfone (Ctrl+Shift+M)" onClick={d.toggle}>
                 <Icon n="mic" size={18} />
               </button>
               <button className={`fundo-b ${deep ? 'on' : ''}`} aria-pressed={deep} title="Pesquisa antes de responder" onClick={() => setDeep(!deep)}>
@@ -295,15 +158,8 @@ export default function Composer({
             }}
           />
           <span className="cresce" />
-          {rec ? (
-            <>
-              <button className="ghost" data-testid="cancelar-gravacao" title="Cancelar (Esc)" disabled={recState !== 'recording'} onClick={cancelRec}>
-                Cancelar
-              </button>
-              <button className="primary" data-testid="transcrever" disabled={recState !== 'recording'} onClick={() => void finishRec()}>
-                Transcrever
-              </button>
-            </>
+          {d.on ? (
+            <SpeakingButtons d={d} />
           ) : chat.busy && empty ? (
             // Com texto na caixa, ele vira o enviar: a mensagem entra na fila sem parar a resposta.
             <button className="manda para" data-m="caixa" data-home="caixa" aria-label="Parar" title="Parar a resposta (Esc)" onClick={stop}>
@@ -331,13 +187,17 @@ export default function Composer({
 
 /** A caixa da ficha: fala com a tarefa aberta. O rascunho é de cada tarefa, e fechar a ficha não o perde. */
 export function SideBox({
+  chat,
   t,
   off,
   why,
   drafts,
   send,
   retell,
+  voice,
+  ears,
 }: {
+  chat: Chat
   t: Task
   /** Só leitura: a ficha diz por quê. */
   off: boolean
@@ -345,15 +205,28 @@ export function SideBox({
   drafts: Record<string, string>
   send: (text: string) => boolean
   retell: (id: string, n: number, text?: string) => boolean
+  voice: ReturnType<typeof useVoice>
+  ears: RefObject<Ears>
 }) {
   const [text, setText] = useState(drafts[t.id] ?? '')
   drafts[t.id] = text
+  const input = useRef<HTMLTextAreaElement>(null)
+  // O que se dita com o cursor nesta caixa vai a esta tarefa, e nunca à conversa.
+  const d = useDictation('side', ears, voice, (said) => {
+    if (straight(chat, said, text, t.id) && send(said)) return
+    // A ficha pode ter fechado enquanto se transcrevia: o rascunho a espera.
+    setText((drafts[t.id] = after(text, said)))
+    requestAnimationFrame(() => input.current?.focus())
+  })
   const go = () => send(text) && setText('')
   return (
     <footer className="caixa do-lado" data-m="caixa-lado">
       {t.kind !== 'trabalho' && <ToldQueue t={t} retell={retell} />}
-      <div className="caixa-dentro">
+      <div className={`caixa-dentro ${d.on ? 'gravando' : ''}`}>
+        <Speaking d={d} />
         <textarea
+          ref={input}
+          hidden={d.on}
           aria-label={`perguntar sobre ${t.title}`}
           placeholder="Pergunte sobre isto"
           disabled={off}
@@ -368,11 +241,20 @@ export function SideBox({
         />
         <div className="botoes">
           <span className="cresce" />
-          <button className="manda" aria-label="Enviar sobre isto" title="Enviar (Enter)" onClick={go} disabled={off || !text.trim()}>
-            <Icon n="subir" size={18} />
-          </button>
+          {d.on ? (
+            <SpeakingButtons d={d} />
+          ) : (
+            <button className="manda" aria-label="Enviar sobre isto" title="Enviar (Enter)" onClick={go} disabled={off || !text.trim()}>
+              <Icon n="subir" size={18} />
+            </button>
+          )}
         </div>
       </div>
+      {d.err && (
+        <p className="sob mal" data-testid="erro-voz">
+          {d.err}
+        </p>
+      )}
       <p className="sob tecla" role="status" data-testid="tecla-ficha">
         {why && <span className="entra">{why}</span>}
       </p>

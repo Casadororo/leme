@@ -4157,7 +4157,8 @@ fn action_task(cfg: &Config, p: &actions::Proposal) -> Res<Option<std::path::Pat
     let title = match kind {
         "merge" => p.args["alvo"].as_str().unwrap_or("?").to_string(),
         "conferência" => actions::target(p),
-        _ => context::cut(first.unwrap_or("?").trim(), 80),
+        // Sem as marcas do texto («*negrito*»), que num título aparecem cruas.
+        _ => context::cut(first.unwrap_or("?").replace('*', "").trim(), 80),
     };
     let s = tasks::Saved {
         task: Task {

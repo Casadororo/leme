@@ -1,5 +1,6 @@
 // A conversa na tela, feita do que o núcleo manda. Nenhuma regra de produto aqui (o núcleo já
 // decidiu tudo): só onde cada coisa aparece e o que substitui o quê.
+import type { Memory } from './protocol/Memory'
 import type { Goto } from './notify'
 import { ASKS } from './pieces'
 import type { Asking } from './protocol/Asking'
@@ -382,6 +383,11 @@ function apply(c: Chat, o: Action): Chat {
     }
   }
 }
+
+/** A memória que o painel mostra, do que o núcleo devolveu: a última resposta e, das duas listas do painel, a inteira e a
+ * do turno. Elas chegam em respostas separadas, às vezes no mesmo quadro. */
+export type Known = { last?: Memory; all?: Memory; turn?: Memory }
+export const heard = (k: Known, m: Memory): Known => ({ ...k, last: m, ...(m.turn ? { turn: m } : m.query === '' ? { all: m } : {}) })
 
 /** Onde começam os cartões que esperam no fim da conversa; com `ws`, só os desta frente. */
 export function tail(items: Item[], ws?: string): number {

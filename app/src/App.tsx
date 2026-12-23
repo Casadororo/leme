@@ -2,18 +2,18 @@
 // liga o núcleo à tela (o que chega vai ao estado, o que se faz vai a ele) e se decide o que está aberto; cada peça
 // desenha a si mesma.
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
-import { early, empty, keyFor, nextCard, step, talkItems } from './chat'
+import { early, empty, heard, keyFor, nextCard, step, talkItems, type Known } from './chat'
 import Composer, { SideBox } from './Composer'
 import { connect, type AppInfo, type Core, type Link } from './core'
 import MemoryView from './MemoryView'
 import Mover from './Mover'
 import { notifier, type Goto } from './notify'
 import { ASKS } from './pieces'
+import type { Ears } from './Dictation'
 import { arrived, asking } from './pictures'
 import type { Choice } from './protocol/Choice'
 import type { In } from './protocol/In'
 import type { Memo } from './protocol/Memo'
-import type { Memory } from './protocol/Memory'
 import type { Pasted } from './protocol/Pasted'
 import type { Settings } from './protocol/Settings'
 import type { Task } from './protocol/Task'
@@ -56,7 +56,7 @@ export default function App() {
   const [setting, setSetting] = useState(false)
   // A memória: as lembranças da resposta, se veio do «lembrou N» dela, e a última lista que o núcleo mandou.
   const [refs, setRefs] = useState<Memo[] | null>(null)
-  const [memory, setMemory] = useState<Memory | null>(null)
+  const [memory, setMemory] = useState<Known>({})
   const held = useRef<(() => boolean) | null>(null)
 
   // Por que a última tecla não decidiu o cartão, sob a caixa de onde ela veio, por uns segundos.
@@ -88,7 +88,7 @@ export default function App() {
     const c = connect({
       out: (o) => {
         if (o.t === 'image') return arrived(o.id, o.data)
-        if (o.t === 'memory') return setMemory(o.memory)
+        if (o.t === 'memory') return setMemory((k) => heard(k, o.memory))
         if (voice.hear(o)) return
         if (o.t === 'settings' && unsaved.current > 0 && --unsaved.current > 0) return
         ear.hear(o)
@@ -160,7 +160,7 @@ export default function App() {
       if (now === 'memoria' && to !== 'memoria' && held.current?.()) return
       setPanel(to)
       if (to !== 'memoria') return
-      setMemory(null)
+      setMemory({})
       setRefs(memos)
       openSheet(null)
     },
@@ -245,7 +245,7 @@ export default function App() {
   /** O Esc faz uma coisa por vez, a de cima primeiro: fecha o que está aberto, apaga o que se escreve na caixa ou, sem
    * nada disso, para a resposta. O `<dialog>`, o menu e a peça em edição fecham sozinhos. */
   const clear = useRef<(() => boolean) | null>(null)
-  const [mic, setMic] = useState(0)
+  const ears = useRef<Ears>({})
   useEffect(() => {
     const escape = (e: globalThis.KeyboardEvent) => {
       if (e.defaultPrevented || document.querySelector('dialog[open], [popover]:popover-open')) return
@@ -263,7 +263,11 @@ export default function App() {
       const m = e.code === 'KeyM' || e.key.toLowerCase() === 'm'
       if (e.key === ',') show('config')
       else if (e.key.toLowerCase() === 'b') setWide((w) => !w)
-      else if (m && e.shiftKey) setMic((n) => n + 1)
+      else if (m && e.shiftKey) {
+        // Com o cursor na ficha, dita para ela.
+        const { on, side, main } = ears.current
+        ;(on ?? (document.activeElement?.closest('.ficha') && side) ?? main)?.()
+      }
       else if (m) show('memoria')
       else return
       e.preventDefault()
@@ -285,7 +289,8 @@ export default function App() {
   const t: Task | undefined = sheet ? chat.tasks[sheet] : undefined
   // O que o núcleo não abriu, e a tela não conhece, não vira ficha: o motivo vai sob a caixa.
   useEffect(() => {
-    if (!sheet || t || !side) return
+    // Ao religar, o núcleo abre a ficha antes de mandar a tarefa: ela só fecha se ele disse que não abriu.
+    if (!sheet || t || !side || side.task) return
     if (side.note) setWhy({ text: side.note, side: false })
     openSheet(null)
   }, [sheet, t, side, openSheet])
@@ -386,12 +391,8 @@ export default function App() {
             why={why && !why.side ? why.text : null}
             stop={stop}
             clear={clear}
-            transcribe={voice.transcribe}
-            onTranscriptRef={voice.onTranscript}
-            micToggleTick={mic}
-            voiceError={voice.error}
-            clearVoiceError={voice.clearError}
-            withVoice={voice.withVoice}
+            voice={voice}
+            ears={ears}
           />
         </main>
         {t && (
@@ -408,12 +409,15 @@ export default function App() {
             box={
               side?.task && (
                 <SideBox
+                  chat={chat}
                   t={t}
                   off={side.note !== null}
                   why={link === 'religando' ? 'reabrindo, envie em instantes' : why?.side ? why.text : null}
                   drafts={drafts.current}
                   send={(text) => say(text, [], t.id)}
                   retell={retell}
+                  voice={voice}
+                  ears={ears}
                 />
               )
             }
@@ -422,7 +426,7 @@ export default function App() {
           />
         )}
       </div>
-      {panel === 'memoria' && <MemoryView m={memory} refs={refs} ask={ask} invalid={invalid} card={card} close={close} held={held} />}
+      {panel === 'memoria' && <MemoryView known={memory} refs={refs} ask={ask} invalid={invalid} card={card} close={close} held={held} />}
       {panel === 'prs' && <WaitingPanel items={chat.waiting} close={close} />}
       {panel === 'config' && chat.settings && (
         <QuickSettings

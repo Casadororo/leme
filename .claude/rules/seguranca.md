@@ -239,7 +239,7 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
 - **O cartão é um só e genérico:** o verbo, o verbo em andamento, o feito, o que se pode trocar e o
   link vêm do núcleo no protocolo; o app não pergunta o tipo da ação. O texto exato está sempre à vista (nunca um
   resumo escrito à parte pelo cérebro): inteiro até 320 px, e acima disso rola dentro do cartão, com «ver tudo». O
-  porquê e a alternativa ficam em «ver tudo»; o porquê de um quadro que o leme escolheu, à vista. Um T3 nasce
+  porquê, a alternativa e o nível («visível a outras pessoas») ficam em «ver tudo»; o porquê de um quadro que o leme escolheu, à vista. Um T3 nasce
   aberto, e «Difícil de desfazer» e um aviso ruim (CI vermelho, conflito) ficam à vista sempre.
 - **«Turno contaminado» não aparece na tela com esse nome.** O cartão diz em palavras: numa ação T1, que é a
   contaminação que pede o Enter («o leme leu mensagens de outras pessoas; confira antes de confirmar»); em T2 e T3, em

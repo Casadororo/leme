@@ -112,7 +112,7 @@ export default function Sidebar({ tasks, needs, agenda, analyses, prs, front, li
             {going > 0 && <h3>Em andamento {going > 1 && <span>{going}</span>}</h3>}
             {run.map((t) => row(t, { more: open1 ? 'tudo' : wide ? 'agora' : undefined }))}
             {busy.map((s) => (
-              <Analysis key={s.id} s={s} send={send} />
+              <Analysis key={s.id} s={s} t={s.task ? tasks[s.task] : undefined} send={send} />
             ))}
             {soon.map((s) => (
               <Order key={s.id} s={s} wide={wide} send={send} />
@@ -203,8 +203,8 @@ function Order({ s, wide, send }: { s: Scheduled; wide: boolean; send: (line: st
 }
 
 /** Uma análise na pasta de um repositório, até alguém a encerrar: aberta, diz onde é, quanto custou e o que dá para
- * fazer com ela. */
-function Analysis({ s, send }: { s: SessionRow; send: (line: string) => void }) {
+ * fazer com ela. `t`: o pedido que ela faz agora, com o passo e o «parar», que para só ele. */
+function Analysis({ s, t, send }: { s: SessionRow; t?: Task; send: (line: string) => void }) {
   const [on, setOn] = useState(false)
   return (
     <article className={`item ${s.busy ? '' : 'r-cancelado'} ${on ? 'escolhido' : ''}`} data-testid={`analise-${s.id}`} data-m={`l:${s.id}`} data-home="lateral" data-sec={s.busy ? 'anda' : 'hoje'}>
@@ -213,7 +213,7 @@ function Analysis({ s, send }: { s: SessionRow; send: (line: string) => void }) 
       <div className="cresce">
         <b>{s.subject}</b>
         <span className="agora" data-testid={`analise-estado-${s.id}`}>
-          {[s.state, on && s.cost].filter(Boolean).join(' · ')}
+          {[t?.progress ?? s.state, on && s.cost].filter(Boolean).join(' · ')}
         </span>
         {on && <span className="agora">{s.place}</span>}
         {on && (
@@ -229,6 +229,11 @@ function Analysis({ s, send }: { s: SessionRow; send: (line: string) => void }) 
           </span>
         )}
       </div>
+      {t?.stop && (
+        <button className="parar" aria-label={`parar ${s.subject}`} title="Parar" onClick={() => send(t.stop!)}>
+          <Icon n="parar" size={12} />
+        </button>
+      )}
     </article>
   )
 }

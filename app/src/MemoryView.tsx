@@ -2,6 +2,7 @@
 // fechadas, as frentes com o cartão delas e as entidades. Quem lista, busca, confere e grava é o núcleo (`memory.rs`):
 // o painel pede e mostra o que ele devolve.
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import type { Known } from './chat'
 import { Icon } from './icons'
 import { render } from './markdown'
 import Panel from './Panel'
@@ -14,7 +15,7 @@ import type { Memory } from './protocol/Memory'
 import './memory.css'
 
 type Props = {
-  m: Memory | null
+  known: Known
   /** As lembranças da resposta cujo «lembrou N» abriu o painel. */
   refs: Memo[] | null
   ask: (query: string, refs?: Memo[]) => void
@@ -27,14 +28,11 @@ type Props = {
 
 type Mark = (id: string, dirty: boolean) => void
 
-export default function MemoryView({ m, refs, ask, invalid, card, close, held }: Props) {
+export default function MemoryView({ known, refs, ask, invalid, card, close, held }: Props) {
   const [query, setQuery] = useState('')
   const unsaved = useRef(new Set<string>())
   const [warn, setWarn] = useState(false)
-  // As duas listas do painel vêm em respostas separadas: a do turno e a inteira.
-  const last = useRef<{ turn: Memory | null; all: Memory | null }>({ turn: null, all: null })
-  if (m?.turn) last.current.turn = m
-  else if (m && m.query === '') last.current.all = m
+  const { last: m, all, turn } = known
   const holds = () => {
     if (unsaved.current.size === 0) return false
     setWarn(true)
@@ -77,7 +75,6 @@ export default function MemoryView({ m, refs, ask, invalid, card, close, held }:
     if (!searching && refs) both()
   }
   const found = searching && m && !m.turn && m.query === query.trim() ? m : null
-  const { turn, all } = last.current
   const weighed = refs ? turn : null
   const rest = all?.facts.filter((f) => !weighed?.facts.some((x) => x.id === f.id)) ?? []
   const note = m?.note ?? null

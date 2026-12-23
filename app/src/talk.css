@@ -116,7 +116,7 @@ button.linha:disabled { opacity: 1; background: none; }
 button.redondo { position: absolute; right: 4px; top: 4px; width: 24px; min-height: 24px; padding: 0; border-radius: 50%; background: var(--prim); color: var(--prim-fg); border: 0; }
 .selo { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); flex: none; }
 .to { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; overflow-wrap: anywhere; }
-.tier { margin-left: auto; font-size: var(--t-s); color: var(--fail); font-weight: var(--medium); }
+.cartao header .tier { margin-left: auto; font-size: var(--t-s); color: var(--fail); font-weight: var(--medium); }
 .tier::first-letter { text-transform: uppercase; }
 .cartao-texto { border-left: 2px solid var(--line); padding: 1px 0 1px 14px; margin-left: 13px; overflow-wrap: anywhere; }
 .com-nome > p:first-child::first-line { font-weight: var(--strong); }
