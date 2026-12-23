@@ -215,7 +215,7 @@ export class Tocador {
     const oi = page.getByTestId('primeiro-uso')
     if (a.items.some((i) => i.k === 'welcome') && (await oi.count())) {
       // A que está parada há meses o núcleo já traz desmarcada.
-      for (const f of b.folders) await oi.locator('li').filter({ hasText: f.path }).locator('input').evaluate((el, on) => void ((el as HTMLInputElement).checked !== on && (el as HTMLElement).click()), f.on)
+      for (const [i, f] of b.folders.entries()) if (f.on !== a.folders[i]?.on) await oi.locator('li').filter({ hasText: f.path }).locator('input').evaluate((el, on) => void ((el as HTMLInputElement).checked !== on && (el as HTMLElement).click()), f.on)
       if (!b.items.some((i) => i.k === 'welcome')) {
         // Com as pastas gravadas, o núcleo sai e nasce de novo já com elas, sem a oferta.
         await this.renasce(() => this.click('[data-testid=primeiro-uso] button', 'Começar'))
