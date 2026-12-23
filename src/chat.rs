@@ -3746,10 +3746,13 @@ impl<'a> Chat<'a> {
         r.stop.store(true, Ordering::SeqCst);
         let mut inbox = r.inbox.lock().unwrap();
         inbox.waiting.clear();
-        let offered = inbox.offered.clone();
+        let (offered, read) = (inbox.offered.clone(), inbox.read.clone());
         drop(inbox);
-        // Também a que segue uma dessas na fila: a correção da correção.
-        let mut left = Vec::new();
+        // Também a que segue, na fila, uma dessas ou uma que ele já leu: a correção da correção.
+        let mut left: Vec<i64> = (self.queue.iter())
+            .filter(|w| read.contains(&w.id))
+            .map(|w| w.n)
+            .collect();
         let (gone, rest) = std::mem::take(&mut self.queue)
             .into_iter()
             .partition::<VecDeque<_>, _>(|w| {
@@ -7951,22 +7954,35 @@ pub mod tests {
         let times = |flag: &str| ran.matches(flag).count();
         let flags = ["--session-id", "--fork-session", "--no-session-persistence"];
         assert_eq!(flags.map(times), [2, 0, 1], "{ran}");
-        // A correção da correção, que ainda não foi oferecida a ninguém, também não começa sozinha.
-        r.input(said(3, "VARIAS devagar: e a nota?")).unwrap();
-        for (n, joins) in [(4, 3), (5, 4)] {
-            requests::add(&r.c, &id(n), "geral", "corrige", &[], false).unwrap();
-            let own = requests::these(&r.c, &[n.into()]).unwrap().remove(0);
-            let mut w = Waiting::kept(own, false);
-            w.joins = Some(joins);
-            r.place(w).unwrap();
+        // A correção da correção, que ainda não foi oferecida a ninguém, também não começa sozinha: com a primeira
+        // ainda por ler, e com ela já lida.
+        for (at, text) in [
+            (3, "VARIAS devagar: e a nota?"),
+            (6, "NO_MEIO E_DEMORA: e a tabela?"),
+        ] {
+            r.input(said(at, text)).unwrap();
+            for n in [at + 1, at + 2] {
+                requests::add(&r.c, &id(n), "geral", "corrige", &[], false).unwrap();
+                let own = requests::these(&r.c, &[n.into()]).unwrap().remove(0);
+                let mut w = Waiting::kept(own, false);
+                w.joins = Some(i64::from(n) - 1);
+                match n == at + 1 {
+                    true => r.place(w).unwrap(),
+                    false => r.line_up(w),
+                }
+            }
+            let t0 = Instant::now();
+            while at == 6 && r.unread(&r.queue[0]) {
+                assert!(t0.elapsed() < Duration::from_secs(10), "ele não a leu");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            r.halt(&id(at)).unwrap();
+            assert!(!r.queue.iter().any(|w| r.in_line(w)), "{at}");
+            r.settle().unwrap();
         }
-        assert_eq!(r.queue.len(), 2);
-        r.halt(&id(3)).unwrap();
-        assert!(r.queue.is_empty());
-        r.settle().unwrap();
         let fates = requests::fates(&r.c).unwrap();
         assert!(fates[2..].iter().all(|f| f.fate == "parado"), "{fates:?}");
-        assert_eq!(fates.len(), 5);
+        assert_eq!(fates.len(), 8);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
