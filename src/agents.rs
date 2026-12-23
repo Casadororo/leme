@@ -861,13 +861,15 @@ pub fn closed_since(dir: &Path) -> String {
     )
 }
 
-/// A raiz do repositório de que `dir` é uma cópia, ou a dele mesmo: é por ela que o CLI julga.
+/// A raiz do repositório de que `dir` é uma cópia, ou a dele mesmo.
 pub fn root(dir: &Path) -> Option<PathBuf> {
     let common = git(
         dir,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?;
-    Path::new(&common).parent().map(Path::to_path_buf)
+    // O `.git` que fica noutro lugar (separado, de submódulo, repositório nu) não diz a raiz.
+    let common = Path::new(&common);
+    (common.file_name()? == ".git").then(|| common.parent().map(Path::to_path_buf))?
 }
 
 /// Os servidores MCP do projeto (`.mcp.json` da pasta) que ninguém aprovou nem recusou: com um deles,
@@ -1387,6 +1389,8 @@ fn rebirth(cfg: &Config, path: &Path, s: &Saved) -> Res<(Option<String>, String)
     // Do repositório, com o nome da cópia de antes: o CLI a reaproveita, ou a cria se não chegou a isso.
     let repo = cfg.repos.iter().find(|(k, _)| s.repos.first() == Some(k));
     let dir = repo.map_or_else(|| folder(cfg, s), |(_, d)| d.clone());
+    // A pasta de hoje pode não ser a que ele tinha.
+    crate::trust::check(cfg, &db::open(&cfg.db_path())?, &dir, s.liberou)?;
     let _ = cli(cfg, &dir).args(["stop", old]).output();
     let (off, without) = without_unapproved(cfg, &dir);
     let copy = copy_of(cfg, &dir, &s.task.title, s.task.started_at);

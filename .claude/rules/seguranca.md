@@ -226,6 +226,8 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
   - A permissão é do trabalho, e não da pasta: outro trabalho nela não começa nem continua (`trust::check`,
     em `agents::launch` e ao retomar), e o pedido dele vira o cartão dele. A pasta que ninguém liberou se
     recusa ali mesmo, sem esperar o CLI: até ele olhar, o cartão de outro trabalho poderia abri-la.
+  - O CLI só aceita a marca da pasta até a raiz do repositório (medido no 2.1.356), e o leme confere igual: a da
+    pasta que guarda os clones não libera nenhum deles.
   - O registro e a marca mudam e se leem com a mesma trava na mão. Ele guarda o arquivo da conta e o nome da
     pasta lá, e só sai depois de a marca sair: com o arquivo ilegível ou a conta trocada, a próxima passada
     tenta de novo.
