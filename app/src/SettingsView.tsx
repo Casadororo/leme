@@ -17,9 +17,7 @@ import type { Tone } from './protocol/Tone'
 import type { Voice } from './protocol/Voice'
 import type { VoiceStatus } from './protocol/VoiceStatus'
 import Rules from './Rules'
-import type { Need } from './VoiceCard'
 import { play, type Kind } from './sound'
-import { observeSystemVoices } from './voice'
 import './settings.css'
 
 const SECTIONS = ['Aparência', 'Conversa', 'Leitura', 'Editor', 'Sons', 'Voz', 'Notificações', 'Agenda', 'Análises', 'Regras', 'Atalho', 'Sobre'] as const
@@ -92,10 +90,7 @@ type Props = {
   voiceStatus: VoiceStatus | null
   /** O cartão do motor de voz, quando algo precisa dele. */
   motor: ReactNode
-  speaking: boolean
-  testVoice: (v: Voice) => void
-  stopVoice: () => void
-  withVoice: (need: Need, label: string | null, go: () => void) => void
+  withVoice: (label: string | null, go: () => void) => void
   refreshVoice: () => void
   patchVoice: (part: Partial<Voice>) => void
   change: (s: Settings) => void
@@ -104,7 +99,7 @@ type Props = {
   close: () => void
 }
 
-export default function SettingsView({ s, app, voiceStatus, motor, speaking, testVoice, stopVoice, withVoice, refreshVoice, patchVoice, change, rules, changeRule, close }: Props) {
+export default function SettingsView({ s, app, voiceStatus, motor, withVoice, refreshVoice, patchVoice, change, rules, changeRule, close }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [at, setAt] = useState<Section>('Aparência')
   useModal(dialog)
@@ -157,9 +152,6 @@ export default function SettingsView({ s, app, voiceStatus, motor, speaking, tes
           <VoiceSection
             s={s}
             status={voiceStatus}
-            speaking={speaking}
-            testVoice={testVoice}
-            stopVoice={stopVoice}
             withVoice={withVoice}
             refreshVoice={refreshVoice}
             patchVoice={patchVoice}
@@ -493,11 +485,6 @@ function Sounds({ s, change }: { s: Settings; change: (s: Settings) => void }) {
   )
 }
 
-const VOICE_ENGINES: [string, string][] = [
-  ['sistema', 'Do sistema (imediato, 0 MB)'],
-  ['local', 'Offline (português, no seu computador)'],
-]
-
 const STT_LANGS: [string, string][] = [
   ['pt', 'Português'],
   ['en', 'Inglês'],
@@ -505,16 +492,10 @@ const STT_LANGS: [string, string][] = [
   ['auto', 'Automático'],
 ]
 
-const LOCAL_SPEAKERS: [string, string][] = Array.from({ length: 10 }, (_, i) => [String(i), `Locutor ${i + 1}`])
-
-/** Leitura das respostas em voz alta (TTS) e entrada por microfone (STT): todas as opções vão ao
- * núcleo e ficam salvas em `app.toml`. */
+/** O ditado: o motor de voz e o que se faz com o que se falou, salvos em `app.toml`. */
 function VoiceSection({
   s,
   status,
-  speaking,
-  testVoice,
-  stopVoice,
   withVoice,
   refreshVoice,
   patchVoice,
@@ -522,119 +503,38 @@ function VoiceSection({
 }: {
   s: Settings
   status: VoiceStatus | null
-  speaking: boolean
-  testVoice: (v: Voice) => void
-  stopVoice: () => void
-  withVoice: (need: Need, label: string | null, go: () => void) => void
+  withVoice: (label: string | null, go: () => void) => void
   refreshVoice: () => void
   patchVoice: (part: Partial<Voice>) => void
   change: (s: Settings) => void
 }) {
   const v = s.voice
-  const [rate, setRate] = useState(v.tts_rate)
-  const [volume, setVolume] = useState(v.tts_volume)
-  const [sysVoices, setSysVoices] = useState<SpeechSynthesisVoice[]>([])
-  useEffect(() => setRate(v.tts_rate), [v.tts_rate])
-  useEffect(() => setVolume(v.tts_volume), [v.tts_volume])
-  useEffect(() => observeSystemVoices(setSysVoices), [])
   useEffect(() => refreshVoice(), [refreshVoice])
 
   const set = (part: Partial<Voice>) => change({ ...s, voice: { ...v, ...part } })
-  const commitRate = () => {
-    if (rate !== v.tts_rate) set({ tts_rate: rate })
-  }
-  const commitVolume = () => {
-    if (volume !== v.tts_volume) set({ tts_volume: volume })
-  }
-
-  const voiceOptions: [string, string][] =
-    v.tts_engine === 'local'
-      ? LOCAL_SPEAKERS
-      : [
-          ['', 'Automática (pt-BR)'],
-          // Só as locais: uma voz `localService === false` nunca é usada (`pickSystemVoice`).
-          ...sysVoices.filter((sv) => sv.localService).map((sv) => [sv.name, `${sv.name} (${sv.lang})`] as [string, string]),
-        ]
-  const currentVoice = voiceOptions.some(([id]) => id === v.tts_voice) ? v.tts_voice : voiceOptions[0][0]
-  const needsDownload = status ? !status.stt_ready || !status.tts_local_ready : false
-  // Uma opção que depende do motor só liga com ele pronto; sem ele, o cartão oferece baixar e ligar.
-  const needing = (need: Need, part: Partial<Voice>) => withVoice(need, 'Ligar agora', () => patchVoice(part))
-  const engine = !status ? '' : status.downloading ? 'baixando' : needsDownload ? 'não instalado' : status.stt_engine === 'comando local' && status.tts_local_engine === 'comando local' ? 'o seu comando' : 'instalado'
+  const needsDownload = status ? !status.stt_ready : false
+  const engine = !status ? '' : status.downloading ? 'baixando' : needsDownload ? 'não instalado' : status.stt_engine === 'comando local' ? 'o seu comando' : 'instalado'
 
   return (
     <>
       <Row
-        name="Ler respostas automaticamente"
-        says="Lê em voz alta cada resposta nova do leme assim que ela termina. Nunca lê o histórico antigo ao abrir o app."
-      >
-        <Switch label="Ler respostas automaticamente" on={v.tts_auto} flip={(tts_auto) => (tts_auto && v.tts_engine === 'local' ? needing('tts', { tts_auto }) : set({ tts_auto }))} />
-      </Row>
-      <Row
         name="Motor de voz"
         says={
           <>
-            Do sistema funciona na hora, sem baixar nada. Offline usa uma voz em português que roda no seu computador.
+            Transcreve no seu computador o que você fala.
             {status && (
               <span className="s-voice-meta" data-testid="voz-estado">
-                Motor de voz offline (microfone e leitura): {engine}
+                Neste computador: {engine}
               </span>
             )}
           </>
         }
       >
-        <div className="s-voice-col">
-          <Choose
-            label="Motor de voz"
-            value={v.tts_engine}
-            list={VOICE_ENGINES}
-            pick={(tts_engine) => (tts_engine === 'local' ? needing('tts', { tts_engine, tts_voice: '' }) : set({ tts_engine, tts_voice: '' }))}
-          />
-          {needsDownload && (
-            <button className="ghost s-download" data-testid="baixar-voz" onClick={() => withVoice('both', null, () => {})}>
-              {status?.downloading ? 'Ver o download' : 'Baixar motor offline'}
-            </button>
-          )}
-        </div>
-      </Row>
-      <Row name="Voz" says="A voz usada na leitura das respostas.">
-        <Choose label="Voz" value={currentVoice} list={voiceOptions} pick={(tts_voice) => set({ tts_voice })} />
-      </Row>
-      <Row name="Velocidade" says="Ritmo da fala, de 0,75× a 1,75×.">
-        <span className="s-num" data-testid="voz-velocidade">
-          {rate.toFixed(2).replace('.', ',')}×
-        </span>
-        <input
-          type="range"
-          aria-label="Velocidade da voz"
-          min={0.75}
-          max={1.75}
-          step={0.05}
-          value={rate}
-          onChange={(e) => setRate(Number(e.target.value))}
-          onPointerUp={commitRate}
-          onKeyUp={commitRate}
-        />
-      </Row>
-      <Row name="Volume da voz" says="Volume da leitura em voz alta.">
-        <input
-          type="range"
-          aria-label="Volume da voz"
-          min={0}
-          max={1}
-          step={0.05}
-          value={volume}
-          onChange={(e) => setVolume(Number(e.target.value))}
-          onPointerUp={commitVolume}
-          onKeyUp={commitVolume}
-        />
-        <button
-          className="ghost s-test-voice"
-          data-testid="testar-voz"
-          onClick={() => (speaking ? stopVoice() : testVoice({ ...v, tts_rate: rate, tts_volume: volume }))}
-        >
-          <Icon n={speaking ? 'parar' : 'tocar'} size={13} />
-          {speaking ? 'Parar' : 'Testar voz'}
-        </button>
+        {needsDownload && (
+          <button className="ghost s-download" data-testid="baixar-voz" onClick={() => withVoice(null, () => {})}>
+            {status?.downloading ? 'Ver o download' : 'Baixar o motor'}
+          </button>
+        )}
       </Row>
       {status?.stt_engine === 'comando local' && (
         <Row name="Idioma da transcrição" says="O idioma que o seu comando de transcrição recebe. O motor do leme reconhece sozinho.">
@@ -645,7 +545,7 @@ function VoiceSection({
         name="Enviar automaticamente após falar"
         says="Envia a mensagem logo depois de transcrever. Desligado (padrão), o texto entra na caixa para você revisar. Cartões de aprovação nunca são confirmados por voz."
       >
-        <Switch label="Enviar automaticamente após falar" on={v.stt_auto_send} flip={(stt_auto_send) => (stt_auto_send ? needing('stt', { stt_auto_send }) : set({ stt_auto_send }))} />
+        <Switch label="Enviar automaticamente após falar" on={v.stt_auto_send} flip={(stt_auto_send) => (stt_auto_send ? withVoice('Ligar agora', () => patchVoice({ stt_auto_send })) : set({ stt_auto_send }))} />
       </Row>
     </>
   )

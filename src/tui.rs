@@ -271,7 +271,6 @@ impl App {
             | Out::Rules { .. }
             | Out::Image { .. }
             | Out::Transcript { .. }
-            | Out::Speech { .. }
             | Out::VoiceStatus { .. } => return,
             Out::Clear => {
                 self.lines.clear();

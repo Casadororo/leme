@@ -101,7 +101,7 @@ export function settings(theme: Settings['theme']): Settings {
     languages: [],
     folders: [],
     sounds: { volume: 0, reply: { on: false, tone: 'gota' }, task: { on: false, tone: 'sino' }, asks: { on: false, tone: 'acorde' } },
-    voice: { tts_auto: false, tts_engine: 'local', tts_voice: '', tts_rate: 1, tts_volume: 1, stt_auto_send: false, stt_lang: 'pt' },
+    voice: { stt_auto_send: false, stt_lang: 'pt' },
     day_summary: true,
     notifications: { question: false, card: false, task: false, agenda: false, unfocused_only: true },
     agenda,
@@ -116,9 +116,7 @@ export function voice(w: World): VoiceStatus {
   const ready = !(s === 'precisa' || s === 'baixando' || s === 'instalando')
   return {
     stt_ready: ready,
-    tts_local_ready: ready,
     stt_engine: 'Parakeet v3 (offline)',
-    tts_local_engine: 'Supertonic-3 pt-BR (offline)',
     downloading: s === 'baixando' || s === 'instalando',
     installing: s === 'instalando',
     message: null,
