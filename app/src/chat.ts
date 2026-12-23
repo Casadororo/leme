@@ -394,8 +394,8 @@ function above(c: Chat): number {
     if (waits(it) || (it.k === 'event' && it.e.kind === 'pergunta' && it.e.task && c.tasks[it.e.task]?.state === ASKS)) at = i
     // A resposta com o rodapé dela, logo acima do cartão que ela propôs.
     else if ((it.k === 'done' && next === 'card') || (it.k === 'text' && (next === 'card' || next === 'done'))) at = i
-    // O começo de uma tarefa não aparece na conversa: não separa nada.
-    else if (it.k !== 'done' && !(it.k === 'event' && it.e.kind !== 'analise' && START.includes(it.e.kind))) break
+    // O começo de uma tarefa e a troca de frente não aparecem na conversa: não separam nada.
+    else if (it.k !== 'done' && !(it.k === 'route' && !it.back) && !(it.k === 'event' && it.e.kind !== 'analise' && START.includes(it.e.kind))) break
   }
   return at
 }

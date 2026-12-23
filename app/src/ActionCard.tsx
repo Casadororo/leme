@@ -54,7 +54,9 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
   const titled = headed(p)
   const editing = waiting && (draft !== null || swap !== null)
   const expanded = waiting && (open || editing)
-  const more = long || !!p.alt || !!p.detail || !!p.opens
+  // Por que o leme escolheu aquele quadro se lê antes de confirmar; o porquê do pedido, que foi do operador, em «ver tudo».
+  const chose = !!p.swap && !!p.rationale
+  const more = long || !!p.alt || !!p.detail || !!p.opens || (!!p.rationale && !chose)
   return (
     <section className={`cartao proposal k-${p.kind} ${p.tier.toLowerCase()} ${status} ${expanded ? 'aberto' : 'recolhido'}`} data-testid={`proposta-${p.id}`} data-m={`c:${p.id}`} data-home="conversa" aria-label={p.title}>
       <header>
@@ -77,9 +79,9 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
           {paragraphs(p.text)}
         </blockquote>
       )}
-      {waiting && (p.rationale || expanded) && (p.rationale || p.alt || p.opens) && (
+      {waiting && (chose || (expanded && (p.rationale || p.alt || p.opens))) && (
         <div className="porques">
-          {p.rationale && <p className="porque why">Por quê: {p.rationale}</p>}
+          {p.rationale && <p className="porque why">{chose ? `Escolhi porque ${p.rationale.replace(/\.$/, '')}.` : `Por quê: ${p.rationale}`}</p>}
           {expanded && p.alt && <p className="porque alt">Outra opção: {p.alt}</p>}
           {expanded && p.opens && <p className="porque opens">Depois: botão «Abrir no {p.opens}»</p>}
         </div>
@@ -102,6 +104,7 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
         </details>
       )}
       {waiting && p.warn && <p className="porque aviso warn">{p.warn}</p>}
+      {waiting && p.contaminated && p.tier !== 'T1' && <p className="porque aviso">Este texto usa mensagens de outras pessoas. Confira antes de {p.verb.toLowerCase()}.</p>}
       {waiting && p.confirm && !editing && (
         <label className="confirma">
           <span>
@@ -114,9 +117,11 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
       <div className="acoes">
         {draft !== null && waiting ? (
           <>
-            <button className="primary" onClick={() => (decide(p.id, 'edit', draft), setDraft(null))}>
-              Guardar o texto
+            {/* O texto novo pede a confirmação de novo, no cartão já com ele. */}
+            <button className="primary" disabled title="Guarde o texto antes">
+              {p.verb}
             </button>
+            <button onClick={() => (decide(p.id, 'edit', draft), setDraft(null))}>Guardar o texto</button>
             <button className="ghost" onClick={() => setDraft(null)}>
               Descartar
             </button>
@@ -144,7 +149,7 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
           <>
             <button className="primary" disabled={!named} onClick={approve}>
               {p.verb}
-              {keys && !p.confirm && <kbd> Enter</kbd>}
+              {(p.confirm ? named : keys) && <kbd> Enter</kbd>}
             </button>
             {p.swap && (
               <button title={keys ? `${p.swap.label} (${p.swap.key})` : undefined} onClick={() => (setOpen(true), setSwap(''))}>

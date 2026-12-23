@@ -11,6 +11,8 @@ button.fundo-b:hover { background: var(--surface2); }
 button.fundo-b.on { background: var(--accent-soft); color: var(--accent); }
 button.manda { width: 32px; min-height: 32px; padding: 0; border-radius: 8px; background: var(--prim); border-color: var(--prim); color: var(--prim-fg); }
 button.manda:hover { background: color-mix(in srgb, var(--prim) 88%, var(--fg)); }
+button.manda.para { background: var(--surface2); border-color: var(--surface2); color: var(--fg); }
+button.manda.para:hover { background: var(--line); }
 button.manda:disabled { background: var(--surface2); border-color: var(--surface2); color: var(--dim); opacity: 1; }
 .anexos { display: flex; gap: 8px; flex-wrap: wrap; }
 .anexos > span { position: relative; }

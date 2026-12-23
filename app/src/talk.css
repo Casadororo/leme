@@ -138,7 +138,8 @@ button.redondo { position: absolute; right: 4px; top: 4px; width: 24px; min-heig
 .confirma { display: grid; gap: 6px; font-size: var(--t-s); color: var(--dim); max-width: 360px; }
 .confirma b { color: var(--fg); font-weight: var(--strong); }
 .confirma .campo { color: var(--fg); font-family: var(--mono); }
-.confirma .campo.ok { border-color: var(--ok-full); outline: 1px solid var(--ok-full); }
+.confirma .campo:focus { border-color: var(--accent); outline: 1px solid var(--accent); }
+.confirma .campo.ok, .confirma .campo.ok:focus { border-color: var(--ok-full); outline: 1px solid var(--ok-full); }
 .confirma ~ .acoes button.primary:disabled { opacity: 1; background: var(--surface2); border-color: var(--surface2); color: var(--dim); }
 .campo.troca { flex: 1; min-width: 180px; }
 button.primary:is(.v-rodando, .v-feita) { opacity: 1; }

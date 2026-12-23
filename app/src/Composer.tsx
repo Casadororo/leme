@@ -306,7 +306,7 @@ export default function Composer({
             </>
           ) : chat.busy && empty ? (
             // Com texto na caixa, ele vira o enviar: a mensagem entra na fila sem parar a resposta.
-            <button className="manda" data-m="caixa" data-home="caixa" aria-label="Parar" title="Parar a resposta (Esc)" onClick={stop}>
+            <button className="manda para" data-m="caixa" data-home="caixa" aria-label="Parar" title="Parar a resposta (Esc)" onClick={stop}>
               <Icon n="parar" size={14} />
             </button>
           ) : (
