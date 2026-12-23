@@ -889,6 +889,12 @@ pub fn stop_all(run: &Path) -> usize {
         .count()
 }
 
+/// `rede` na regra: a conferência da rede. Com pressa, quem espera é um turno mudo ou uma faixa que não veio.
+pub const HURRY: &str = "pressa";
+pub const PATIENT: &str = "calma";
+/// Pronto, o CLI traz a resposta de uma pergunta curta em 0,8 s (medido).
+const ANSWER: Duration = Duration::from_secs(4);
+
 /// Roda o pedido com a regra dada. A regra, a contagem e o log do portão ficam em `run/`, de onde o
 /// trabalhador sobe; `<regra>.vivo` marca que ele está rodando, e `<regra>.parar` pede que pare.
 pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerOut> {
@@ -1064,6 +1070,9 @@ pub fn run_watched(
     // lido; `over`: o turno acabou com mensagem por ler, e o CLI abre outro para ela.
     let (mut open, mut told, mut over) = (0usize, tasks::Delivery::default(), None::<Instant>);
     let used = || passes(&rule_path.with_extension("usado"));
+    // A conferência da rede (`Chat::probe`) só quer saber se o Claude responde, e acaba no primeiro sinal. Com
+    // pressa, o prazo dela conta de quando o CLI ficou pronto: uma máquina lenta não parece uma rede caída.
+    let (checking, mut deadline) = (rule["rede"].is_string(), kind.deadline);
     // O aviso do CLI de que a conta recusou: a hora da volta, se ele a disse.
     let mut rejected: Option<Option<i64>> = None;
     loop {
@@ -1119,7 +1128,7 @@ pub fn run_watched(
             }
             // O turno acabou e a mensagem não abriu outro: o que ele tinha é o resultado.
             Err(RecvTimeoutError::Timeout) if over.is_some_and(|t| t.elapsed() > GRACE) => break,
-            Err(RecvTimeoutError::Timeout) if t0.elapsed() < kind.deadline => continue,
+            Err(RecvTimeoutError::Timeout) if t0.elapsed() < deadline => continue,
             Err(RecvTimeoutError::Timeout) => {
                 out.error = Some(LATE.into());
                 break;
@@ -1131,6 +1140,19 @@ pub fn run_watched(
                 break;
             }
         };
+        if checking {
+            // O eco da mensagem só vem com a resposta do servidor (medido). Uma tentativa pode ter falhado à toa.
+            if v["isReplay"] == true {
+                break;
+            }
+            if crate::brain::no_connection(&v) && v["attempt"].as_i64() >= Some(2) {
+                out.error = Some(crate::brain::UNPLUGGED.into());
+                break;
+            }
+            if v["subtype"] == "init" && rule["rede"] == HURRY {
+                deadline = deadline.min(t0.elapsed() + ANSWER);
+            }
+        }
         let blocks = v["message"]["content"]
             .as_array()
             .cloned()

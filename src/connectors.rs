@@ -51,6 +51,9 @@ pub fn servers_of<'a>(tools: &[&'a str]) -> Vec<&'a str> {
     out
 }
 
+/// O estado do servidor que não está na lista. Sem rede, o CLI não traz nenhum dos da conta (medido).
+pub const ABSENT: &str = "ausente";
+
 /// O primeiro servidor pedido que não está conectado numa lista de estados (`[{name, status}]`, a do
 /// `init` e a do `mcp_status`): o nome como o Claude Code o dá e o estado (`pending`, `failed`,
 /// `needs-auth`, `disabled`; `ausente` se não está na lista).
@@ -60,7 +63,7 @@ pub fn not_connected(list: &Value, need: &[&str]) -> Option<(String, String)> {
         let s = list
             .iter()
             .find(|s| s["name"].as_str().is_some_and(|name| normalize(name) == *n));
-        let status = s.and_then(|s| s["status"].as_str()).unwrap_or("ausente");
+        let status = s.and_then(|s| s["status"].as_str()).unwrap_or(ABSENT);
         let name = s.and_then(|s| s["name"].as_str()).unwrap_or(n);
         (status != "connected").then(|| (name.to_string(), status.to_string()))
     })

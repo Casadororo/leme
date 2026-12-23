@@ -250,6 +250,20 @@ pub fn unread(c: &Connection, n: i64) -> Res<()> {
     Ok(())
 }
 
+/// A mensagem que a tela conhece por `id` não deu certo, e o operador a manda de novo: volta a não ter
+/// destino. `None`: ela já foi, ou nunca falhou.
+pub fn retry(c: &Connection, id: &str) -> Res<Option<Request>> {
+    let sql = format!(
+        "UPDATE request SET fate = NULL, note = NULL, asked = 0, core = ?3
+         WHERE fate = 'falhou' AND n = (SELECT max(n) FROM request WHERE id = ?1
+             OR id IN (SELECT ref FROM born WHERE request = ?1 AND kind = ?2))
+         RETURNING {COLUMNS}"
+    );
+    let mut take = c.prepare(&sql)?;
+    let mut rows = take.query_map(params![id, SAME, std::process::id()], row)?;
+    Ok(rows.next().transpose()?)
+}
+
 /// O destino do pedido `n` antes de um turno o mudar (`undo`).
 pub fn before(c: &Connection, n: i64) -> Res<Value> {
     Ok(c.query_row(

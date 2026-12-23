@@ -34,7 +34,12 @@ id?: string,
 /**
  * O trabalho ou a pesquisa da ficha em que ela foi escrita; vazio, a conversa principal.
  */
-ws: string, } | { "t": "route", ws: string, why: string, line: string, back: string | null, } | { "t": "answers", ws: string, id: string | null, } | { "t": "steps", ws: string, tools: Array<string>, line: string, } | { "t": "text", ws: string, text: string, 
+ws: string, } | { "t": "route", ws: string, why: string, line: string, back: string | null, } | { "t": "answers", ws: string, id: string | null, 
+/**
+ * A mensagem vai de novo, porque o turno dela parou no meio: o que ele escreveu sai da conversa e
+ * dá lugar à resposta que vem.
+ */
+again: boolean, } | { "t": "steps", ws: string, tools: Array<string>, line: string, } | { "t": "text", ws: string, text: string, 
 /**
  * Só uma frase de andamento antes de uma ferramenta: a tela a mostra mais apagada, sem
  * «Ouvir».

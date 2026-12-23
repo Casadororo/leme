@@ -331,6 +331,10 @@ pub struct TurnOut {
     /// Uma mensagem do meio foi ao CLI e o turno acabou sem ela lida: o processo ainda a responderia
     /// sozinho, então ele não volta a ser usado.
     pub stray: bool,
+    /// Pediu algo que grava, propõe ou começa: repetir a mensagem sozinha o faria em dobro.
+    pub acted: bool,
+    /// O motor o parou mudo (`Inbox::cut`), e não foi o CLI que desistiu.
+    pub cut: bool,
 }
 
 /// O que o operador diz com o turno rodando. O motor põe aqui, e o turno entrega na próxima pausa.
@@ -343,6 +347,49 @@ pub struct Inbox {
     pub read: Vec<String>,
     /// A última que ele leu, pelo uuid dela na tela, até a tela saber: a resposta seguinte é a ela.
     pub asker: Option<String>,
+    /// Desde quando não vem nenhum sinal do Claude; `None` com uma ferramenta rodando, que pode demorar.
+    pub silent: Option<Instant>,
+    /// Emudeceu no meio de uma resposta que já chegava.
+    pub midway: bool,
+    /// O motor manda parar o turno mudo (`Chat::mind`).
+    pub cut: bool,
+}
+
+/// Mudo há mais que isto, o turno pede a conferência da rede. Medido: escrevendo, os pedaços chegam a cada
+/// 0,15 s; pensando, um aviso a cada 1,4 s; e quando a rede cai no meio, o CLI fica 3 min sem dizer nada.
+pub const QUIET: Duration = Duration::from_secs(3);
+
+/// O erro do turno que parou por falta de rede (`no_network`).
+pub const UNPLUGGED: &str = "API Error: Unable to connect to API";
+
+/// O CLI não conseguiu conexão e vai tentar de novo. Uma recusa traz o código.
+pub fn no_connection(v: &Value) -> bool {
+    v["type"] == "system" && v["subtype"] == "api_retry" && v["error_status"].is_null()
+}
+
+/// Mudo já o bastante para o motor conferir a rede agora.
+fn long_quiet(since: Instant) -> Instant {
+    since.min(Instant::now().checked_sub(QUIET).unwrap_or(since))
+}
+
+/// A ferramenta só lê: um turno que não fez mais que isto pode ir de novo sozinho. A que não se conhece não
+/// entra. As dos conectores que o cérebro alcança são só as de leitura.
+fn only_reads(tool: &str) -> bool {
+    const READS: [&str; 9] = [
+        "recall",
+        "entity",
+        "abrir_memoria",
+        "ler_conversa",
+        "ler_slack",
+        "ler_cards",
+        "agenda",
+        "tarefa",
+        "pensar_fundo",
+    ];
+    match tool.strip_prefix("mcp__leme__") {
+        Some(own) => READS.contains(&own),
+        None => matches!(tool, "Read" | "Grep" | "Glob" | "Bash") || tool.starts_with("mcp__"),
+    }
 }
 
 /// Uma mensagem do meio do turno.
@@ -414,6 +461,11 @@ impl TurnOut {
     /// A falha é de não ter rede.
     pub fn unplugged(&self) -> bool {
         self.error.as_deref().is_some_and(no_network)
+    }
+
+    /// Parou por falta de rede sem ter pedido nenhuma ação: a mensagem volta à fila e vai sozinha.
+    pub fn unsent(&self) -> bool {
+        self.unplugged() && !self.interrupted && !self.acted
     }
 
     /// O processo saiu (ou nem recebeu a mensagem): a mesma sessão precisa de outro processo.
@@ -791,17 +843,21 @@ impl Brain {
     /// O `-p` com entrada em stream começa o primeiro turno sem esperar os conectores da conta
     /// (cards, Slack): o modelo responderia sem as ferramentas deles. Antes da primeira mensagem, o
     /// núcleo pergunta o estado (`mcp_status`) até todos conectarem, por até um minuto. Passado o
-    /// prazo, o turno segue sem eles (o prompt manda dizer que não os alcança).
-    fn await_connectors(&mut self, stop: &AtomicBool) {
+    /// prazo, o turno segue sem eles (o prompt manda dizer que não os alcança). Sem rede, o CLI responde que
+    /// a conta nem os tem (medido): o motor confere, e se não há mesmo, devolve `false`: a mensagem nem sai.
+    fn await_connectors(&mut self, stop: &AtomicBool) -> bool {
         if self.ready || self.need.is_empty() {
             self.ready = true;
-            return;
+            return true;
         }
         let need = self.need.clone();
         let need: Vec<&str> = need.iter().map(String::as_str).collect();
         let (t0, mut polled) = (Instant::now(), None::<Instant>);
         let mut answered = false;
         while t0.elapsed() < CONNECT_WAIT && !stop.load(Ordering::SeqCst) {
+            if std::mem::take(&mut self.inbox.lock().unwrap().cut) {
+                return false;
+            }
             // Um CLI que nunca responde ao estado não segura o turno: o de verdade responde em ms.
             if !answered && t0.elapsed() > Duration::from_secs(5) {
                 break;
@@ -811,7 +867,7 @@ impl Brain {
                 let ask = json!({"type": "control_request", "request_id": format!("leme-c{}", self.asks),
                     "request": {"subtype": "mcp_status"}});
                 if self.write(&ask).is_err() {
-                    return;
+                    return true;
                 }
                 polled = Some(Instant::now());
             }
@@ -819,17 +875,19 @@ impl Brain {
                 Ok(v) if v["type"] == "control_response" => {
                     answered = true;
                     let servers = &v["response"]["response"]["mcpServers"];
-                    if !servers.is_array()
-                        || crate::connectors::not_connected(servers, &need).is_none()
-                    {
+                    let left = crate::connectors::not_connected(servers, &need);
+                    if !servers.is_array() || left.is_none() {
                         break;
                     }
+                    let absent = left.is_some_and(|(_, how)| how == crate::connectors::ABSENT);
+                    self.inbox.lock().unwrap().silent = absent.then(|| long_quiet(t0));
                 }
                 Ok(_) | Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Disconnected) => return true,
             }
         }
         self.ready = true;
+        true
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1011,7 +1069,13 @@ impl Brain {
             return self.turn_agy(text, stop, show);
         }
         let t0 = Instant::now();
-        self.await_connectors(stop);
+        if !self.await_connectors(stop) {
+            return Ok(TurnOut {
+                error: Some(UNPLUGGED.into()),
+                cut: true,
+                ..TurnOut::default()
+            });
+        }
         // Com imagens, o conteúdo vira a lista de blocos: as imagens primeiro, e o texto depois delas.
         let content = crate::images::content(text, images);
         let mut out = TurnOut::default();
@@ -1035,8 +1099,20 @@ impl Brain {
         let mut open = Vec::<String>::new();
         let mut sent = Vec::<Extra>::new();
         let mut over = None::<Instant>;
-        let mut unplugged = false;
+        // O último sinal do Claude, se o CLI está tentando conectar, e se uma resposta estava chegando.
+        let (mut last, mut retrying, mut midway) = (Instant::now(), false, false);
         loop {
+            let quiet = open.is_empty() && over.is_none() && !out.interrupted;
+            {
+                let mut inbox = self.inbox.lock().unwrap();
+                (inbox.silent, inbox.midway) = (quiet.then_some(last), midway);
+                // Um sinal que chegou depois da ordem a desfaz.
+                out.cut = std::mem::take(&mut inbox.cut) && quiet && last.elapsed() >= QUIET;
+            }
+            if out.cut {
+                out.error = Some(UNPLUGGED.into());
+                break;
+            }
             if !out.interrupted
                 && !open.is_empty()
                 && let Some(m) = self.next_extra()
@@ -1076,11 +1152,18 @@ impl Brain {
                 }
             };
             tick = Instant::now();
+            // O que o próprio CLI avisa entre uma tentativa e outra não é sinal do Claude.
+            retrying = no_connection(&v) || (retrying && v["type"] == "system");
+            last = match retrying {
+                true => long_quiet(last),
+                false => tick,
+            };
             match v["type"].as_str() {
                 // Só o texto: os pedaços da entrada de uma ferramenta (`input_json_delta`) não são
                 // resposta.
                 Some("stream_event") => {
                     let e = &v["event"];
+                    midway = e["type"] != "message_stop";
                     if e["type"] == "content_block_delta"
                         && e["delta"]["type"] == "text_delta"
                         && let Some(t) = e["delta"]["text"].as_str()
@@ -1096,16 +1179,15 @@ impl Brain {
                 // acaba na quarta falha, em segundos, e o motor guarda a mensagem (`no_network`). Uma recusa
                 // traz o código, e um certificado recusado nem é tentado de novo.
                 Some("system")
-                    if v["subtype"] == "api_retry"
-                        && v["error_status"].is_null()
+                    if no_connection(&v)
                         && v["attempt"].as_i64() >= Some(4)
                         && out.text.is_empty()
                         && out.tools.is_empty()
                         && partial.is_empty()
                         && !out.interrupted =>
                 {
-                    out.error = Some("API Error: Unable to connect to API".into());
-                    unplugged = true;
+                    out.error = Some(UNPLUGGED.into());
+                    out.stray = true;
                     break;
                 }
                 Some("user") if v["isReplay"] == true => {
@@ -1189,6 +1271,7 @@ impl Brain {
                                     out.thought = true;
                                 }
                                 self.taint(name, &b["input"]);
+                                out.acted |= !only_reads(name);
                                 out.tools.push(crate::chat::key(name, &b["input"]));
                                 out.said.push(crate::chat::said(name, &b["input"]));
                                 show(Event::Tool(name, &b["input"]));
@@ -1256,9 +1339,13 @@ impl Brain {
         }
         // As que não voltaram lidas são de novo do motor, que as manda noutro processo.
         // O que ficou insistindo sem rede também não serve mais: ele responderia no próximo turno.
-        out.stray = !sent.is_empty() || unplugged;
-        for m in sent.into_iter().rev() {
-            self.inbox.lock().unwrap().waiting.push_front(m);
+        out.stray |= !sent.is_empty() || out.cut;
+        {
+            let mut inbox = self.inbox.lock().unwrap();
+            (inbox.silent, inbox.cut) = (None, false);
+            for m in sent.into_iter().rev() {
+                inbox.waiting.push_front(m);
+            }
         }
         out.secs = t0.elapsed().as_secs_f64();
         self.turns += 1;
@@ -1381,6 +1468,7 @@ impl Brain {
                         let _ = crate::actions::think_at(&self.turn_file, None);
                     }
                     self.taint(&canonical_name, &input);
+                    out.acted |= !only_reads(&canonical_name);
                     out.tools.push(crate::chat::key(&canonical_name, &input));
                     out.said.push(crate::chat::said(&canonical_name, &input));
                     show(Event::Tool(&canonical_name, &input));
@@ -1512,21 +1600,25 @@ pub fn save(cfg: &Config, c: &Connection, b: &Brain, at: i64) -> Res<()> {
     Ok(())
 }
 
+/// A sessão de um cérebro que sobe, e quando ela rodou o último turno: a gravada, ou uma nova. A conversa é uma
+/// só e vive muito: retoma sempre (a compactação é a do próprio CLI). No `agy`, quem dá o id da nova é ele.
+pub fn session(cfg: &Config, c: &Connection, ws: &str) -> Res<(String, Option<i64>)> {
+    Ok(match saved(cfg, c, ws)? {
+        Some((s, at)) => (s, Some(at)),
+        None if cfg.backend == crate::config::Backend::Agy => (String::new(), None),
+        None => (uuid()?, None),
+    })
+}
+
 #[derive(Default)]
 pub struct Pool {
     pub brains: Vec<Brain>,
 }
 
 impl Pool {
-    /// O cérebro da frente, subindo um se preciso (e aposentando o menos recente se já há 5).
-    /// Devolve o índice e se é uma sessão nova (sem turno confirmado).
-    pub fn get(
-        &mut self,
-        cfg: &Config,
-        c: &Connection,
-        ws: &str,
-        model: &str,
-    ) -> Res<(usize, bool)> {
+    /// O cérebro da frente, se ele está de pé e ainda serve. Sem ele, abre o lugar de outro (o menos recente
+    /// sai se já há 5), que quem chama sobe: isso leva segundos na primeira vez, e o motor não espera.
+    pub fn take(&mut self, cfg: &Config, ws: &str, model: &str) -> Option<Brain> {
         let dirs = cfg.read_dirs();
         // Um processo que morreu parado (morto de fora, o CLI atualizado) não recebe a mensagem.
         self.brains
@@ -1536,7 +1628,7 @@ impl Pool {
             .iter()
             .position(|b| b.ws == ws && b.model == model && b.dirs == dirs)
         {
-            return Ok((i, self.brains[i].seen.is_none()));
+            return Some(self.brains.swap_remove(i));
         }
         if let Some(i) = self.brains.iter().position(|b| b.ws == ws) {
             // Trocou o modelo da frente, ou as pastas que ele lê: a mesma sessão, pelo `--resume`.
@@ -1547,15 +1639,30 @@ impl Pool {
         {
             self.brains.swap_remove(i).kill();
         }
-        let (session, seen) = match saved(cfg, c, ws)? {
-            // A conversa é uma só e vive muito: retoma sempre (a compactação é a do próprio CLI).
-            Some((s, at)) => (s, Some(at)),
-            None => (uuid()?, None),
+        None
+    }
+
+    /// O índice do cérebro da frente, subindo um se preciso, e se é uma sessão nova (sem turno confirmado).
+    #[cfg(test)]
+    pub fn get(
+        &mut self,
+        cfg: &Config,
+        c: &Connection,
+        ws: &str,
+        model: &str,
+    ) -> Res<(usize, bool)> {
+        let b = match self.take(cfg, ws, model) {
+            Some(b) => b,
+            None => {
+                let (session, seen) = session(cfg, c, ws)?;
+                let mut b = Brain::spawn(cfg, ws, &session, seen.is_some(), model)?;
+                b.seen = seen;
+                b
+            }
         };
-        let mut b = Brain::spawn(cfg, ws, &session, seen.is_some(), model)?;
-        b.seen = seen;
+        let fresh = b.seen.is_none();
         self.brains.push(b);
-        Ok((self.brains.len() - 1, seen.is_none()))
+        Ok((self.brains.len() - 1, fresh))
     }
 
     /// Mata os cérebros parados há mais de 55 min; devolve as frentes aposentadas.
