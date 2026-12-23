@@ -936,6 +936,8 @@ struct Running {
     inbox: Arc<Mutex<brain::Inbox>>,
     /// A mensagem dele já parou uma vez no meio.
     again: bool,
+    /// Abriu sem vaga, só para dizer de quem a mensagem é (`Chat::sorts`).
+    sorting: bool,
     /// O silêncio que já pediu a conferência da rede, e quando.
     asked: Option<(Instant, Instant)>,
 }
@@ -985,7 +987,8 @@ struct Waiting {
     from: Option<String>,
     /// O pedido volta porque a análise dele acabou.
     back: Option<Back>,
-    /// Ela é do que outro turno já responde: o número do pedido. Espera por ele enquanto ele roda.
+    /// Ela é do que outro turno já responde: o número do pedido. Espera por ele enquanto ele roda. `0`: uma cópia já
+    /// disse que é outro assunto, e ela só espera a vaga (`Chat::sorts`).
     joins: Option<i64>,
 }
 
@@ -2108,11 +2111,21 @@ impl<'a> Chat<'a> {
         if !self.running.values().any(|r| r.ws == *ws) {
             return true;
         }
-        self.running.len() < TOGETHER
+        (self.running.len() < TOGETHER || self.sorts(w))
             && (!self.running.contains_key(ws)
                 || w.back.is_none()
                     && !ws.contains(':')
                     && self.cfg.backend == crate::config::Backend::Claude)
+    }
+
+    /// Sem vaga, a mensagem de uma frente ocupada ainda abre uma cópia, uma por vez, que só diz de quem ela é: o «não»
+    /// chega a quem responde, e o outro assunto espera na fila.
+    fn sorts(&self, w: &Waiting) -> bool {
+        self.running.len() >= TOGETHER
+            && w.back.is_none()
+            && w.joins != Some(0)
+            && !self.running.values().any(|r| r.sorting)
+            && self.under_way(&w.route.ws).iter().any(|o| *o < w.n)
     }
 
     /// A mensagem entra na fila no lugar dela: a que volta de um turno que não a respondeu chegou antes das outras.
@@ -2739,6 +2752,7 @@ impl<'a> Chat<'a> {
     /// o cérebro e o resultado por `ended`. Com a conversa principal ocupada, ele roda numa cópia dela, ao lado.
     fn open_turn(&mut self, w: Waiting) -> Res<()> {
         let cfg = self.cfg;
+        let sorting = self.sorts(&w);
         let Waiting {
             n,
             id: _,
@@ -2900,7 +2914,7 @@ impl<'a> Chat<'a> {
         prompt += FORMATO;
         // Por último, o que mais pesa na resposta. A volta de uma análise não é mensagem nova: não se junta a nada.
         let asks = if back.is_some() { 0 } else { n };
-        prompt += &requests::beside(&self.c, &others, asks, cfg.tz_hours)?;
+        prompt += &requests::beside(&self.c, &others, asks, sorting, cfg.tz_hours)?;
         let tail = prompt.split_off(at);
         let anew = (!fresh).then(|| format!("{anew}{prompt}{anew_marks}{tail}"));
         let prompt = format!("{head}{prompt}{marks}{tail}");
@@ -2967,6 +2981,7 @@ impl<'a> Chat<'a> {
                 rules: rules.clone(),
                 inbox,
                 again,
+                sorting,
                 asked: None,
             },
         );
@@ -2979,7 +2994,10 @@ impl<'a> Chat<'a> {
             again,
         });
         let heard = self.running[&slot].inbox.clone();
-        let beside: Vec<i64> = others.into_iter().filter(|o| *o < asks).collect();
+        let mut beside: Vec<i64> = others.into_iter().filter(|o| *o < asks).collect();
+        if sorting {
+            beside.insert(0, 0);
+        }
         // Daqui em diante, `ws` é a chave do turno: é por ela que a tela separa o que cada um diz.
         let (front, ws) = (ws, slot);
         let (tx, ended) = (self.tx.clone(), self.ended.0.clone());
@@ -3166,6 +3184,13 @@ impl<'a> Chat<'a> {
     /// os cartões da frente, o reenvio pelo marcador de rota e a próxima mensagem da fila da frente.
     fn finish(&mut self, mut e: Ended) -> Res<()> {
         let ran = self.running.remove(&e.key);
+        // Parada no instante em que dizia de quem ela é: a mensagem não volta à fila que o operador esvaziou.
+        if ran.as_ref().is_some_and(|r| r.stop.load(Ordering::SeqCst))
+            && let Ok(o) = &mut e.out
+            && o.joins.take().is_some()
+        {
+            o.interrupted = true;
+        }
         // As que ele leu no meio são deste turno; as outras continuam na fila.
         let read = ran.map_or(vec![], |r| {
             std::mem::take(&mut r.inbox.lock().unwrap().read)
@@ -3280,7 +3305,7 @@ impl<'a> Chat<'a> {
         discount_refused(&mut out.tools, &mut out.said, &turn);
         // O que ele disse no meio do turno também foi respondido por ele.
         let heard_all = turn["pedido"].as_str().unwrap_or(&body);
-        order::close(cfg, &ws, heard_all, &out.text);
+        order::close(cfg, &ws, heard_all, &out.text, now);
         let cost = out.cost + steps.iter().filter_map(|s| s["cost"].as_f64()).sum::<f64>();
         let memory = memory::of_turn(&turn);
         self.out(Out::Done {
@@ -7679,6 +7704,49 @@ pub mod tests {
         }
     }
 
+    /// Com três respostas em andamento, a correção ainda chega a quem responde, e o outro assunto espera a vez.
+    #[test]
+    fn with_no_room_left_a_correction_still_reaches_its_answer() {
+        brain::tests::use_fake_claude();
+        let cfg = config("sem-vaga");
+        cfg.ensure_data_dir().unwrap();
+        let asks = [
+            "devagar: e o frete?",
+            "devagar: e a nota?",
+            "NO_MEIO: a tabela duplicou?",
+            "JUNTO e a outra?",
+            "e o prazo?",
+        ];
+        let outs = run(&cfg, asks.iter().map(|m| line(m)).collect());
+        let told = std::fs::read_to_string(cfg.data_dir.join("cerebro/no-meio.txt")).unwrap();
+        assert!(told.contains("JUNTO e a outra?"), "{told}");
+        assert!(!told.contains("e o prazo?"), "{told}");
+        let mut by = HashMap::new();
+        for o in &outs {
+            match o {
+                Out::Mine { id, text, .. } => {
+                    by.insert(id.clone(), (text.clone(), String::new()));
+                }
+                Out::Answers { ws, id, .. } => by.get_mut(id).unwrap().1.clone_from(ws),
+                _ => {}
+            }
+        }
+        // Quem respondeu à correção foi o turno do pedido 3, e não o que ela abriu para saber de quem era.
+        let who = |m: &str| by.values().find(|(text, _)| text == m).unwrap().1.clone();
+        assert_eq!(
+            (who(asks[2]), who(asks[3])),
+            ("geral#3".into(), "geral#3".into())
+        );
+        let said = texts(&outs);
+        assert_eq!(
+            said.len(),
+            4,
+            "a correção não tem resposta à parte: {said:?}"
+        );
+        assert!(!said.iter().any(|t| t.contains("[junto")), "{said:?}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// Cinco mensagens seguidas, de assuntos diferentes: três começam na hora, cada uma com a resposta dela, as outras
     /// quando abre lugar, e a mensagem de depois sabe do que se disse em todas.
     #[test]
@@ -7693,30 +7761,31 @@ pub mod tests {
         for s in subjects {
             r.input(line(&format!("devagar: e o {s}?"))).unwrap();
         }
-        assert_eq!((r.running.len(), r.queue.len()), (TOGETHER, 2));
+        // A quarta só diz de quem ela é, e a quinta espera por isso.
+        assert_eq!((r.running.len(), r.queue.len()), (TOGETHER + 1, 1));
         r.settle().unwrap();
         let outs: Vec<Out> = rx.try_iter().collect();
         // O que se respondeu a cada mensagem: a principal, livre de novo, atende a que esperava.
         let (mut said, mut asker) = (HashMap::<String, String>::new(), HashMap::new());
-        let mut now = HashMap::new();
-        let (mut open, mut most, mut waited) = (0, 0, vec![]);
-        for o in &outs {
+        let (mut now, mut began) = (HashMap::new(), HashMap::new());
+        let mut turns = vec![];
+        for (at, o) in outs.iter().enumerate() {
             match o {
                 Out::Mine { id, text, .. } => {
                     asker.insert(id.clone().unwrap(), text.clone());
                 }
                 Out::Answers { ws, id, .. } => {
-                    open += 1;
-                    most = most.max(open);
+                    began.insert(ws.clone(), at);
                     now.insert(ws.clone(), id.clone().unwrap());
                 }
                 Out::Text { ws, text, .. } => *said.entry(now[ws].clone()).or_default() += text,
-                Out::Done { .. } => open -= 1,
-                Out::Queue { items } => waited.push(items.len()),
+                Out::Done { ws, .. } => turns.push((began[ws], at)),
                 _ => {}
             }
         }
-        assert_eq!((most, waited), (TOGETHER, vec![1, 2, 1, 0]), "{outs:#?}");
+        let at_once = |t: usize| turns.iter().filter(|(a, b)| (*a..*b).contains(&t)).count();
+        let most = turns.iter().map(|(a, _)| at_once(*a)).max();
+        assert_eq!((turns.len(), most), (5, Some(TOGETHER)), "{outs:#?}");
         let mut answered: Vec<&String> = said.keys().map(|id| &asker[id]).collect();
         answered.sort();
         answered.dedup();
@@ -7747,8 +7816,9 @@ pub mod tests {
             .map(|s| format!(r"devagar: e o {s}?\n\n[leme"))
             .chain([r"e agora?\n\n[leme".into()])
             .collect();
+        // Sem a que só abriu para dizer de quem era.
         let read: Vec<&str> = (thread.lines())
-            .filter(|l| mine.iter().any(|m| l.contains(m)))
+            .filter(|l| mine.iter().any(|m| l.contains(m)) && !l.contains("[junto: 0]"))
             .collect();
         assert_eq!(read.len(), mine.len(), "{thread}");
         for s in subjects.iter().filter(|s| !own(s)) {
@@ -7805,12 +7875,21 @@ pub mod tests {
         let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
         let turn = |key: &str| actions::read_at(&actions::turn_file(&cfg, key)).unwrap();
         r.input(line("devagar: e o frete?")).unwrap();
+        // A principal propõe antes de a cópia abrir: para a cópia, é de outro turno que ainda roda.
+        let args = json!({"texto": "x"});
+        actions::open_turn(&cfg, "geral", "x").unwrap();
+        actions::propose(&r.c, &cfg, "regra", &args, "x", false).unwrap();
         r.input(line("DEMORADO: e a nota?")).unwrap();
         let copy = turn("geral#3");
-        assert_eq!(copy["ao_lado"], json!([2]));
+        assert_eq!((&copy["ao_lado"], &copy["desde"]), (&json!([2]), &json!(0)));
         assert_eq!(actions::Kept::in_turn(&copy), Clean);
         // A principal lê o Slack antes de a cópia começar a ler a conversa.
         actions::contaminate_at(&actions::turn_file(&cfg, "geral")).unwrap();
+        let t0 = Instant::now();
+        while actions::Kept::in_turn(&turn("geral#3")) == Clean {
+            assert!(t0.elapsed() < Duration::from_secs(3), "a marca não veio");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         r.input(line("devagar: e o prazo?")).unwrap();
         assert_eq!(actions::Kept::in_turn(&turn("geral#4")), Others);
         r.settle().unwrap();
@@ -7973,6 +8052,7 @@ pub mod tests {
                 line("devagar: e a nota?"),
                 line("devagar: e o frete?"),
                 line("e depois?"),
+                line("e a fila de novo?"),
                 In::Stop,
             ],
         );
@@ -7980,7 +8060,7 @@ pub mod tests {
             .iter()
             .filter(|o| matches!(o, Out::Done { .. }))
             .collect();
-        assert_eq!(done.len(), 3, "{outs:#?}");
+        assert_eq!(done.len(), 4, "{outs:#?}");
         let stopped = |o: &&Out| {
             matches!(
                 o,
@@ -7998,7 +8078,10 @@ pub mod tests {
         let ends = requests::fates(&c).unwrap();
         let ends: Vec<_> = ends.iter().map(|f| (&*f.fate, &*f.note)).collect();
         let cut = ("parado", "");
-        assert_eq!(ends, [cut, cut, cut, ("parado", "não foi: você parou")]);
+        assert_eq!(
+            ends,
+            [cut, cut, cut, cut, ("parado", "não foi: você parou")]
+        );
 
         // A que o modelo já leu, antes de o leme fechar no meio da resposta, volta à fila, e o recibo não diz que não foi.
         let (tx, rx) = channel();
@@ -8020,6 +8103,18 @@ pub mod tests {
             matches!(outs.iter().rev().find(|o| matches!(o, Out::Queue { .. })), Some(Out::Queue { items }) if items.is_empty()),
             "parar esvazia a fila da tela"
         );
+
+        // Parada quando a cópia acabava de dizer de quem a mensagem é: ela não começa depois.
+        r.network(true);
+        r.input(line("devagar: e a fila?")).unwrap();
+        r.input(line("JUNTO e a nota?")).unwrap();
+        let e = r.ended.1.recv().unwrap();
+        r.stop();
+        r.finish(e).unwrap();
+        assert_eq!((r.queue.len(), r.running.len()), (0, 1));
+        r.settle().unwrap();
+        let ends = requests::fates(&r.c).unwrap();
+        assert!(ends.iter().rev().take(2).all(|f| f.fate == "parado"));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -9400,11 +9495,13 @@ pub mod tests {
         }
         r.network(true);
         r.drain();
+        let sorted = r.ended.1.recv().unwrap();
+        r.finish(sorted).unwrap();
         assert_eq!((r.queue.len(), r.running.len()), (1, 3));
         r.handle("/mover loja").unwrap();
         assert_eq!((r.queue.len(), r.running.len()), (0, 4));
         r.settle().unwrap();
-        assert_eq!((&*rows(&r)[7].1, sent("e os correios?")), ("loja", 1));
+        assert_eq!((&*rows(&r)[7].1, sent("e os correios?")), ("loja", 2));
 
         // Respondida, com uma análise dela ainda rodando, e mandada de novo a outra frente: volta uma vez só.
         let mut study = tasks::Saved::default();
@@ -11359,6 +11456,7 @@ pub mod tests {
             rules: String::new(),
             inbox: inbox.clone(),
             again,
+            sorting: false,
             asked: None,
         };
         let mind = |r: &mut Chat, silent: Option<Instant>, midway: bool| {

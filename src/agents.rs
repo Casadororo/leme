@@ -5118,6 +5118,7 @@ mod tests {
             "pedidos",
             "o que há?",
             "Quer que eu arrume a importação na loja?",
+            0,
         );
         crate::actions::open_turn(&cfg, "pedidos", "Pode!").unwrap();
         let turn = crate::actions::turn_path(&cfg);

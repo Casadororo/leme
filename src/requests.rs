@@ -153,6 +153,23 @@ pub fn any(c: &Connection, ws: &str, after: &Value, until: &Value) -> Res<bool> 
     )?)
 }
 
+/// As mensagens da frente que chegaram depois da que abriu o turno `t`, que ele não leu e que ainda não têm resposta:
+/// esperam na fila, ou uma cópia ainda decide de quem são.
+pub fn unheard(c: &Connection, t: &Value) -> Res<Vec<String>> {
+    let mut q = c.prepare(
+        "SELECT text FROM request WHERE ws = ?1 AND fate IS NULL
+           AND n > (SELECT n FROM request WHERE id = json_extract(?2, '$[0]'))
+           AND id NOT IN (SELECT value FROM json_each(?2)) ORDER BY n",
+    )?;
+    let ids = if t["ids"].is_array() {
+        t["ids"].to_string()
+    } else {
+        "[]".into()
+    };
+    let all = q.query_map(params![t["ws"].as_str(), ids], |r| r.get(0))?;
+    Ok(all.collect::<Result<_, _>>()?)
+}
+
 /// O uuid da mensagem `n` como a tela a conhece: o da primeira vez que ela chegou.
 pub fn origin(c: &Connection, n: i64) -> Res<String> {
     Ok(c.query_row(
@@ -440,8 +457,9 @@ fn line(r: &Request, tz: i64) -> String {
 }
 
 /// O que vai com a mensagem `n` que começa com os pedidos `others` ainda em outras respostas da mesma frente. Só a
-/// um que chegou antes dela ela pode se juntar (`brain::JOIN`).
-pub fn beside(c: &Connection, others: &[i64], n: i64, tz: i64) -> Res<String> {
+/// um que chegou antes dela ela pode se juntar (`brain::JOIN`). `full`: não há vaga para mais uma resposta, e o turno
+/// só diz de quem ela é.
+pub fn beside(c: &Connection, others: &[i64], n: i64, full: bool, tz: i64) -> Res<String> {
     let all = these(c, others)?;
     if all.is_empty() {
         return Ok(String::new());
@@ -455,11 +473,18 @@ pub fn beside(c: &Connection, others: &[i64], n: i64, tz: i64) -> Res<String> {
         out += &format!(
             " Antes de qualquer ferramenta, decida: se a mensagem acima completa, corrige, cancela ou responde \
              um deles, ou se você não tem certeza, escreva só {}: {}] (o número do pedido) e mais nada, e quem \
-             cuida dele a recebe. Se é outro assunto, ou só pergunta como um deles anda, responda só a ela, como \
-             sempre, sem falar disto.",
+             cuida dele a recebe. Se é outro assunto, ou só pergunta como um deles anda, ",
             crate::brain::JOIN,
             r.n
         );
+        out += &match full {
+            true => format!(
+                "escreva só {}: 0] e mais nada, sem usar ferramenta: ela espera a vez, porque já são \
+                 respostas demais ao mesmo tempo.",
+                crate::brain::JOIN
+            ),
+            false => "responda só a ela, como sempre, sem falar disto.".into(),
+        };
     }
     out += "]";
     Ok(out)

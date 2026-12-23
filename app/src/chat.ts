@@ -31,7 +31,7 @@ export type Fate = Of<'fate'>
 export type Item =
   /** `images`: os ids das imagens da mensagem, que a tela pede ao núcleo para mostrar. `told`: a
    * mensagem é para um trabalho, com o pé em que ela está. `id`: o do pedido, quando ela é um (`Asking`). */
-  | { k: 'mine'; text: string; images: string[]; told?: Told; id?: string | null }
+  | { k: 'mine'; text: string; images: string[]; told?: Told; id?: string | null; /** O turno que a leu e ainda responde. */ by?: string; /** Um turno que a leu já acabou. */ over?: true }
   /** `back`: a frente de onde a conversa saiu sem o operador pedir; a linha oferece voltar. */
   | { k: 'route'; ws: string; why: string; line: string; back?: string | null }
   /** `brief`: só uma frase de andamento antes de uma ferramenta. */
@@ -341,9 +341,10 @@ function apply(c: Chat, o: Action): Chat {
       const halted = without(c.halted, o.ws)
       const id = side(o.ws)
       // Ela já tinha uma resposta pela metade (a rede caiu, o leme fechou): o pedaço dá lugar à nova.
-      const items = o.again ? unfinished(id ? (c.sides[id] ?? []) : c.items, o.ws, o.id) : c.items
-      const text = id ? null : late(items, o.ws, o.id)
-      const kept = o.again ? (id ? { sides: { ...c.sides, [id]: items } } : { items }) : {}
+      const whole = o.again ? unfinished(id ? (c.sides[id] ?? []) : c.items, o.ws, o.id) : c.items
+      const text = id ? null : late(whole, o.id)
+      const items = id ? whole : whole.map((it) => (it.k === 'mine' && it.id === o.id && it.by !== o.ws ? { ...it, by: o.ws } : it))
+      const kept = id ? (o.again ? { sides: { ...c.sides, [id]: items } } : {}) : { items }
       if (text === null) return { ...c, ...kept, ...quiet, answers: { ...quiet.answers, [o.ws]: o.id }, live, halted }
       // O leme fechou ou a rede caiu antes de escrever: a citação que ficou sem resposta sai, e a desta vai para o fim.
       const alone = items.find((it, i): it is Cite => it.k === 'cite' && it.of === o.id && !answers(items[i + 1]))
@@ -361,9 +362,11 @@ function apply(c: Chat, o: Action): Chat {
     }
     case 'quit':
       return c
-    case 'queue':
+    case 'queue': {
       // O turno devolveu a mensagem à fila (a rede caiu, ou ela é de outra resposta em andamento): ele não pensa mais.
-      return { ...c, queue: o.items, ...released(c, (id) => o.items.some((q) => q.id === id)) }
+      const back = (id?: string | null) => o.items.some((q) => q.id === id)
+      return { ...c, items: c.items.map((it) => (it.k === 'mine' && it.by && back(it.id) ? { ...it, by: undefined } : it)), queue: o.items, ...released(c, back) }
+    }
     case 'clear':
       return { ...c, items: [], live: {}, partial: {}, spoke: {} }
     case 'mine':
@@ -385,7 +388,8 @@ function apply(c: Chat, o: Action): Chat {
       const stopped = o.interrupted || o.error || c.halted[o.ws]
       const next = answer(o.ws, { k: 'done', turn: o })
       const id = side(o.ws)
-      const whole = stopped ? (id ? { sides: { ...next.sides, [id]: cut(next.sides[id], o) } } : { items: cut(next.items, o) }) : {}
+      const whole: Partial<Pick<Chat, 'items' | 'sides'>> = stopped ? (id ? { sides: { ...next.sides, [id]: cut(next.sides[id], o) } } : { items: cut(next.items, o) }) : {}
+      if (!id) whole.items = (whole.items ?? next.items).map((it) => (it.k === 'mine' && it.by === o.ws ? { ...it, by: undefined, over: true } : it))
       return { ...next, ...whole, spoke: without(next.spoke, o.ws), answers: without(next.answers, o.ws), halted: without(next.halted, o.ws) }
     }
     case 'halt':
@@ -488,12 +492,12 @@ function unfinished(items: Item[], ws: string, id: string | null): Item[] {
 /** O que uma resposta escreve: o texto ou o fim do turno. */
 const answers = (it?: Item) => it?.k === 'text' || it?.k === 'done'
 
-/** O texto da mensagem `id`, se o que vem agora do turno `ws` é outra resposta a ela, já com uma mensagem mais nova na
- * conversa (a análise que terminou): lá em cima, quem está no fim não a veria. */
-function late(items: Item[], ws: string, id: string | null): string | null {
+/** O texto da mensagem `id`, se o que vem agora é outra resposta a ela, já com uma mensagem mais nova na conversa (a
+ * análise que terminou): lá em cima, quem está no fim não a veria. */
+function late(items: Item[], id: string | null): string | null {
   const at = id ? items.map((it) => (it.k === 'mine' ? it.id : null)).lastIndexOf(id) : -1
-  const [asked, after] = [items[at], items.slice(at + 1)]
-  return asked?.k === 'mine' && after.some((it) => it.k === 'done' && front(it.turn.ws) === front(ws)) && after.some((it) => it.k === 'mine') ? asked.text || 'a imagem que você mandou' : null
+  const asked = items[at]
+  return asked?.k === 'mine' && asked.over && items.slice(at + 1).some((it) => it.k === 'mine') ? asked.text || 'a imagem que você mandou' : null
 }
 
 /** Onde entra a resposta do turno `ws` à mensagem `id` (ou à citação dela): embaixo dela e do que ela já respondeu, acima

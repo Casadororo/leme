@@ -669,6 +669,7 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 .into());
             }
             if let Some(way) = way {
+                let t = crate::order::hearing(&db::open(&cfg.db_path())?, t.clone())?;
                 crate::order::way_out(&t, text, way)?;
             }
             let line = tasks::tell(cfg, id, way.unwrap_or(text))?;

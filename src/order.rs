@@ -37,8 +37,8 @@ fn offers(cfg: &Config, ws: &str) -> Vec<Value> {
 }
 
 /// Leva ao turno que abre (`turn`) a oferta da última resposta da frente. A mensagem que chegou (`came`) antes de
-/// a oferta existir não responde a ela: o «ok» já estava na fila. Se duas respostas acabaram sem mensagem nenhuma
-/// do operador entre elas, não se sabe a qual ele responde (`varias`).
+/// a oferta existir não responde a ela: o «ok» já estava na fila. Se duas respostas correram ao mesmo tempo, ou
+/// acabaram sem mensagem nenhuma do operador entre elas, não se sabe a qual ele responde (`varias`).
 pub fn open(c: &rusqlite::Connection, cfg: &Config, ws: &str, turn: &Path, came: i64) -> Res<()> {
     let mut seen = offers(cfg, ws);
     seen.retain(|o| o["at"].as_i64().is_some_and(|at| at <= came));
@@ -46,15 +46,17 @@ pub fn open(c: &rusqlite::Connection, cfg: &Config, ws: &str, turn: &Path, came:
         return Ok(());
     };
     if let Some(other) = seen.pop() {
-        last["varias"] = (!requests::any(c, ws, &other["at"], &last["at"])?).into();
+        let together = last["desde"].as_i64() < other["at"].as_i64() && last["desde"].is_i64();
+        last["varias"] = (together || !requests::any(c, ws, &other["at"], &last["at"])?).into();
     }
     actions::edit_turn(turn, |t| t["oferta"] = last)
 }
 
-/// Guarda o que o turno que fechou deixa ao próximo. Sem conseguir, um «sim» só não acha a oferta.
-pub fn close(cfg: &Config, ws: &str, message: &str, reply: &str) {
+/// Guarda o que o turno que fechou, aberto em `since`, deixa ao próximo. Sem conseguir, um «sim» só não acha a oferta.
+pub fn close(cfg: &Config, ws: &str, message: &str, reply: &str, since: i64) {
     let mut all = offers(cfg, ws);
-    all.push(json!({"pedido": message, "resposta": reply, "at": crate::time::now_ms()}));
+    let at = crate::time::now_ms();
+    all.push(json!({"pedido": message, "resposta": reply, "desde": since, "at": at}));
     let v = json!(all[all.len().saturating_sub(OFFERS)..]).to_string();
     if let Err(e) = std::fs::write(offer_path(cfg, ws), v) {
         eprintln!("leme: não gravei a oferta de «{ws}»: {e}");
@@ -214,11 +216,20 @@ pub fn is_order(quote: &str) -> bool {
     words.join(" ").chars().count() >= ORDER_CHARS
 }
 
+/// O turno com as mensagens da frente que ele ainda não leu (`requests::unheard`): um «não» que está a caminho dele
+/// já segura o que ele ia começar.
+pub fn hearing(c: &rusqlite::Connection, mut t: Value) -> Res<Value> {
+    t["por_ler"] = requests::unheard(c, &t)?.into();
+    Ok(t)
+}
+
 /// A mensagem do turno que traz a citação, e se uma que chegou depois dela a nega ou adia.
 fn cited<'a>(t: &'a Value, quote: &str) -> Option<(&'a str, bool)> {
     let all = actions::messages(t);
     let at = all.iter().rposition(|m| quotes(m, quote))?;
-    Some((all[at], all[at + 1..].iter().any(|m| stops(&words(m)))))
+    let coming = t["por_ler"].as_array().into_iter().flatten();
+    let mut after = (all[at + 1..].iter().copied()).chain(coming.filter_map(Value::as_str));
+    Some((all[at], after.any(|m| stops(&words(m)))))
 }
 
 /// O uuid da mensagem que pediu isto, para a tela ligar uma à outra: a única que traz as palavras `quote`,
@@ -384,6 +395,7 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
     // Como `agents::launch_args` o corta.
     let name: String = s("nome").trim().chars().take(60).collect();
     let c = db::open(&cfg.db_path())?;
+    let t = &hearing(&c, t.clone())?;
     let waiting: Vec<Held> = held(&c, ws)?
         .into_iter()
         .filter(|h| h.repo == repo)
@@ -884,6 +896,7 @@ mod tests {
             "geral",
             "e o frete?",
             "Quer que eu arrume o frete na loja?",
+            0,
         );
         later();
         close(
@@ -891,6 +904,7 @@ mod tests {
             "geral",
             "e a nota?",
             "Quer que eu arrume a nota na loja?",
+            crate::time::now_ms(),
         );
         for yes in ["sim", "pode ir em frente"] {
             let t = opened(yes);
@@ -904,13 +918,45 @@ mod tests {
         later();
         requests::add(&c, "r", "geral", "agora não", &[], false).unwrap();
         later();
-        close(
-            &cfg,
-            "geral",
-            "agora não",
-            "Quer que eu arrume a nota na loja?",
-        );
+        let since = crate::time::now_ms();
+        let offer = "Quer que eu arrume a nota na loja?";
+        later();
+        close(&cfg, "geral", "agora não", offer, since);
         assert_eq!(go(&opened("sim"), "sim"), Verdict::Go);
+
+        // Outra pergunta dele no meio não responde a nenhuma das duas, que correram juntas.
+        later();
+        requests::add(&c, "s", "geral", "e o prazo?", &[], false).unwrap();
+        later();
+        close(&cfg, "geral", "e a nota?", offer, since);
+        assert_eq!(go(&opened("sim"), "sim"), Verdict::Card { tainted: false });
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O «não» que ainda espera na fila, ou que uma cópia ainda lê, já segura o trabalho; outra pergunta, não.
+    #[test]
+    fn a_no_on_its_way_holds_the_work() {
+        let (cfg, _, c) = shop("ordem-nao-a-caminho", true);
+        let said = |id: &str, text: &str| requests::add(&c, id, "geral", text, &[], false).unwrap();
+        let order = "corrige o frete na loja";
+        said("antes", "espera");
+        said("pedido", order);
+        actions::open_turn(&cfg, "geral", order).unwrap();
+        actions::edit_turn(&actions::turn_path(&cfg), |t| t["id"] = "pedido".into()).unwrap();
+        let go = || {
+            let t = hearing(&c, actions::turn(&cfg).unwrap()).unwrap();
+            (judge(&t, order, "acme/loja", None), ordered(&t, order))
+        };
+        said("outra", "e o prazo do correio?");
+        assert_eq!(go(), (Verdict::Go, true));
+        said("nao", "não, faz na outra branch");
+        assert_eq!(go(), (Verdict::Card { tainted: false }, false));
+        c.execute(
+            "UPDATE request SET fate = 'respondido' WHERE id = 'nao'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(go().0, Verdict::Go, "já respondido, é de outro pedido");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -929,7 +975,7 @@ mod tests {
         assert_eq!(started(&repo), before);
 
         let offer = "Na loja, quer que eu arrume o frete?";
-        close(&cfg, "geral", "e o frete?", offer);
+        close(&cfg, "geral", "e o frete?", offer, 0);
         actions::open_turn(&cfg, "geral", "sim").unwrap();
         // O «sim» que já estava na fila quando o leme ofereceu não responde à oferta.
         open(&c, &cfg, "geral", &actions::turn_path(&cfg), 0).unwrap();
@@ -1007,7 +1053,7 @@ mod tests {
     fn a_doubt_is_not_third_party_text() {
         let (cfg, repo, c) = shop("ordem-duvida", false);
         crate::trust::grant(&cfg, &repo).unwrap();
-        close(&cfg, "geral", "e aí?", "Quer que eu arrume a animação?");
+        close(&cfg, "geral", "e aí?", "Quer que eu arrume a animação?", 0);
         actions::open_turn(&cfg, "geral", "bora").unwrap();
         open(&c, &cfg, "geral", &actions::turn_path(&cfg), i64::MAX).unwrap();
         call(&cfg, "bora", "animação").unwrap();
@@ -1019,7 +1065,14 @@ mod tests {
         assert_eq!(started(&repo), 0);
         // O leme citou o repositório ao falar do cartão, e o «pode» responde a isso.
         requests::add(&c, "bora", "geral", "bora", &[], false).unwrap();
-        close(&cfg, "geral", "bora", "O trabalho na loja espera o Enter.");
+        let since = crate::time::now_ms();
+        close(
+            &cfg,
+            "geral",
+            "bora",
+            "O trabalho na loja espera o Enter.",
+            since,
+        );
         actions::open_turn(&cfg, "geral", "pode").unwrap();
         open(&c, &cfg, "geral", &actions::turn_path(&cfg), i64::MAX).unwrap();
         assert!(

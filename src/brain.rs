@@ -473,7 +473,11 @@ impl TurnOut {
     }
 
     /// Fecha o bloco escrito antes de uma ferramenta: ele fica na resposta e vai à tela inteiro.
-    fn said_before(&mut self, block: String, tool: &str, show: &mut impl FnMut(Event)) {
+    fn said_before(&mut self, mut block: String, tool: &str, show: &mut impl FnMut(Event)) {
+        // O marcador nunca vai à tela, nem com uma ferramenta depois dele.
+        if let Some((said, _)) = joins(&block) {
+            block = said.into();
+        }
         if block.trim().is_empty() {
             return;
         }
@@ -1402,11 +1406,12 @@ impl Brain {
         // O marcador sem outro turno a que se juntar é o modelo a imitar um de antes: também não respondeu.
         let marker = joins(&out.text).map(|(said, to)| (said.to_string(), to));
         if let Some((said, to)) = marker.filter(|_| out.error.is_none() && !out.interrupted) {
-            // Se já agiu, o que ele fez e disse fica, e só o marcador sai.
+            // Se já agiu, o que ele fez e disse fica, e só o marcador sai: repetir faria em dobro, e quem decide é o
+            // operador.
             if !out.acted && !self.beside.is_empty() {
                 out.joins = Some(to);
                 out.text.clear();
-            } else if said.is_empty() && !out.acted {
+            } else if said.is_empty() {
                 out.text = FILLER.into();
             } else {
                 out.text = said;

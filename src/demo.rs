@@ -1248,10 +1248,12 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
             &json!({"type":"user","isReplay":true,"uuid":uuid.unwrap_or_default()}).to_string(),
         );
         n += 1;
-        // A correção do que outra resposta ainda escreve volta a ela (`brain::JOIN`).
-        if line.contains("na verdade")
-            && let Some((_, rest)) = raw.split_once("escreva só [junto: ")
-        {
+        // A correção do que outra resposta ainda escreve volta a ela, e o outro assunto sem vaga espera (`brain::JOIN`).
+        let mark = match line.contains("na verdade") {
+            true => "escreva só [junto: ",
+            false => "Se é outro assunto, ou só pergunta como um deles anda, escreva só [junto: ",
+        };
+        if let Some((_, rest)) = raw.split_once(mark) {
             let of = rest.split(']').next().unwrap_or_default();
             say(n, &format!("[junto: {of}]"));
             end(2);

@@ -90,7 +90,8 @@ fn out(s: &str) {
 
 fn append_line(path: &str, line: &str) {
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(f, "{line}");
+        // Uma gravação só: dois Claudes ao mesmo tempo não misturam as linhas.
+        let _ = f.write_all(format!("{line}\n").as_bytes());
     }
 }
 
@@ -977,10 +978,15 @@ fn brain_mode(args: &[String], all: &str) {
                 "{{\"type\":\"user\",\"isReplay\":true,\"uuid\":\"{uuid}\",\"message\":{{\"content\":\"x\"}}}}"
             ));
         }
-        // A mensagem é do pedido que outra resposta já cuida: o modelo devolve o marcador, aos pedaços.
-        if line.contains("JUNTO")
-            && let Some((_, rest)) = whole.split_once("escreva só [junto: ")
-        {
+        // A mensagem é do pedido que outra resposta já cuida, ou é outro assunto e não há vaga (`0`): o modelo devolve
+        // o marcador, aos pedaços.
+        let full = whole.find("escreva só [junto: 0]");
+        let mark = match line.contains("JUNTO") {
+            true => whole.find("escreva só [junto: "),
+            false => full,
+        };
+        if let Some(at) = mark {
+            let rest = &whole[at + "escreva só [junto: ".len()..];
             let n_of: String = rest.chars().take_while(char::is_ascii_digit).collect();
             delta("[jun");
             delta(&format!("to: {n_of}]"));
