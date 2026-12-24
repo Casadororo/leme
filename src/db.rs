@@ -628,7 +628,7 @@ pub fn rebuild(db_path: &Path, log_dir: &Path, x: &Extractor) -> Res<(usize, usi
     for ext in ["db-wal", "db-shm"] {
         let _ = std::fs::remove_file(db_path.with_extension(ext));
     }
-    std::fs::rename(&tmp, db_path)?;
+    crate::platform::patient(|| std::fs::rename(&tmp, db_path))?;
     Ok((rounds, facts, events))
 }
 

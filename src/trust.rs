@@ -77,7 +77,7 @@ pub fn trusted(cfg: &Config, dir: &Path) -> bool {
 /// O arquivo da conta. O que não existe é o de quem não liberou nada; o que não se lê é um erro, porque não
 /// diz se há marca nem se ela saiu.
 fn account(file: &Path) -> Res<serde_json::Value> {
-    let text = match std::fs::read_to_string(file) {
+    let text = match crate::platform::read(file) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(serde_json::json!({})),
         Err(e) => return Err(format!("não li {}: {e}", file.display()).into()),
@@ -341,7 +341,7 @@ pub fn grant(cfg: &Config, dir: &Path) -> Res<()> {
 /// Põe ou tira a marca da pasta, com a trava na mão.
 fn write(file: &Path, folder: &str, on: bool) -> Res<()> {
     // Relido com a trava: o que um `claude` aberto gravou até agora fica.
-    let text = match std::fs::read_to_string(file) {
+    let text = match crate::platform::read(file) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}".into(),
         Err(e) => return Err(format!("não li {}: {e}", file.display()).into()),
@@ -357,7 +357,8 @@ fn write(file: &Path, folder: &str, on: bool) -> Res<()> {
         )?;
         f.write_all(new.as_bytes())?;
         f.sync_all()?;
-        std::fs::rename(&tmp, file)
+        drop(f);
+        crate::platform::patient(|| std::fs::rename(&tmp, file))
     })();
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
