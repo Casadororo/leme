@@ -34,10 +34,11 @@ pub const SHERPA_VERSION: &str = "2.0.4";
 
 const PARAKEET_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2";
 /// SHA-256 de cada arquivo baixado, fixado aqui: o que não bate é apagado e nunca é extraído nem
-/// carregado (`.claude/rules/dependencias.md`). Tirados de baixar uma vez cada arquivo das URLs acima.
-const PARAKEET_SHA256: &str = "a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1";
+/// carregado (`.claude/rules/dependencias.md`). Atualizado após o re-export upstream em
+/// `k2-fsa/sherpa-onnx` (PR #4597, 2026-12-24).
+const PARAKEET_SHA256: &str = "daf34ca320386195087cf4a8fe1080b50cc3da2a5648a6a06291f69be5ca18e8";
 /// Tamanho de cada arquivo, em bytes: o total do download, dito antes de ele começar e na barra.
-const PARAKEET_BYTES: u32 = 488_251_891;
+const PARAKEET_BYTES: u32 = 488_343_609;
 const PARAKEET_DIR: &str = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8";
 
 /// O estado do motor de voz, enviado à tela (Configurações › Voz) para mostrar se já está
@@ -1029,7 +1030,7 @@ fn install_archive(
         let target = final_dir.join(entry.file_name());
         let _ = std::fs::remove_dir_all(&target);
         let _ = std::fs::remove_file(&target);
-        std::fs::rename(entry.path(), &target).map_err(disk)?;
+        platform::patient(|| std::fs::rename(entry.path(), &target)).map_err(disk)?;
     }
     let _ = std::fs::remove_dir_all(staging);
     Ok(())
@@ -1771,13 +1772,44 @@ mod sherpa {
         });
     }
 
+    #[cfg(windows)]
+    pub(super) fn short_path(path: &Path) -> PathBuf {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetShortPathNameW(long_path: *const u16, short_path: *mut u16, buf_len: u32) -> u32;
+        }
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: `wide` é UTF-16 terminado em nulo; buffer nulo com tamanho 0 consulta o tamanho.
+        let needed = unsafe { GetShortPathNameW(wide.as_ptr(), std::ptr::null_mut(), 0) };
+        if needed == 0 {
+            return path.to_path_buf();
+        }
+        let mut buf = vec![0u16; needed as usize];
+        // SAFETY: `buf` tem capacidade para `needed` unidades UTF-16, conforme informado acima.
+        let written = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), needed) };
+        if written == 0 || written as usize >= buf.len() {
+            return path.to_path_buf();
+        }
+        PathBuf::from(std::ffi::OsString::from_wide(&buf[..written as usize]))
+    }
+
     fn load(base: &Path) -> Result<Recognizer, String> {
         let api = cached_api(base)?;
         let dir = find_parakeet(base).ok_or_else(|| {
             "modelo de transcrição não instalado: abra Configurações › Voz para baixar".to_string()
         })?;
         let mut bag = Vec::new();
-        let mut file = |name: &str| cstr(&dir.join(name).to_string_lossy(), &mut bag);
+        let mut file = |name: &str| {
+            let path = dir.join(name);
+            #[cfg(windows)]
+            let path = short_path(&path);
+            cstr(&path.to_string_lossy(), &mut bag)
+        };
         // SAFETY: a struct C começa em zeros (ponteiros nulos e inteiros 0) antes de se preencher o que este
         // modelo usa.
         let mut c: OfflineRecognizerConfig = unsafe { std::mem::zeroed() };
@@ -2757,5 +2789,26 @@ mod tests {
             check(format!("duas falas com 60 s de {name} entre elas"), got, ok);
         }
         assert!(failed.is_empty(), "falharam: {failed:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn short_path_resolves_accented_windows_folder_and_falls_back_when_missing() {
+        let dir = std::env::temp_dir().join(format!("leme-short-ação-João-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let vocab = dir.join("bpe.vocab");
+        std::fs::write(&vocab, "ok").unwrap();
+
+        let resolved = sherpa::short_path(&vocab);
+        assert_eq!(
+            std::fs::canonicalize(&resolved).unwrap(),
+            std::fs::canonicalize(&vocab).unwrap()
+        );
+        assert_eq!(std::fs::read_to_string(&resolved).unwrap(), "ok");
+
+        let missing = dir.join("nao-existe.vocab");
+        assert_eq!(sherpa::short_path(&missing), missing);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

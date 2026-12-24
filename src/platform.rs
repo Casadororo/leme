@@ -102,7 +102,7 @@ pub fn read(path: &Path) -> io::Result<String> {
 
 /// No Windows, um arquivo que outro abriu ou está trocando neste instante responde «Access is denied»
 /// (5) ou «being used by another process» (32): tenta de novo por até 200 ms. No Unix, uma vez só.
-fn patient<T>(mut f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+pub(crate) fn patient<T>(mut f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let mut left = if cfg!(windows) { 40 } else { 0 };
     loop {
         match f() {

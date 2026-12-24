@@ -1065,14 +1065,14 @@ mod tests {
     /// aqui: o `guard` o barra, e o `https` do ataque pediria um certificado ao teste.
     fn unchecked(root: &Path, dir: &Path, args: &[&str]) -> String {
         let global = root.join("global");
-        let helper =
-            "[credential]\n\thelper = \"!f() { echo username=op; echo password=isca; }; f\"\n";
+        let helper = "[credential]\n\thelper =\n\thelper = \"!f() { echo username=op; echo password=isca; }; f\"\n";
         std::fs::write(&global, helper).unwrap();
         let mut cmd = git();
         for k in ["no_proxy", "NO_PROXY", "http_proxy", "GIT_CONFIG_COUNT"] {
             cmd.env_remove(k);
         }
         cmd.env("GIT_CONFIG_GLOBAL", &global)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_ALLOW_PROTOCOL", "http:file")
             .env("GIT_TERMINAL_PROMPT", "0")
             .arg("-C")

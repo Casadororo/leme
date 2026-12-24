@@ -552,13 +552,46 @@ fn gone(p: &tasks::Pr) -> bool {
     ["mergeado", "fechado"].contains(&p.state.as_str())
 }
 
+/// Compara dois caminhos de pasta: no Windows tolera diferença de maiúsculas e barras.
+#[cfg(not(windows))]
+fn same_path(a: &Path, b: &Path) -> bool {
+    a == b
+}
+
+#[cfg(windows)]
+fn same_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if let (Ok(ra), Ok(rb)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        return ra == rb;
+    }
+    let norm = |p: &Path| {
+        let s = p.to_string_lossy().replace('\\', "/");
+        s.strip_prefix("//?/")
+            .unwrap_or(&s)
+            .trim_end_matches('/')
+            .to_lowercase()
+    };
+    norm(a) == norm(b)
+}
+
 /// A cópia que o leme pediu para este trabalho (`copy_of`): só nela a branch é dele com certeza.
 fn own_copy(cfg: &Config, s: &Saved, dir: &Path) -> bool {
     let repo = cfg.repos.iter().find(|(k, _)| s.repos.first() == Some(k));
-    repo.is_some_and(|(_, repo)| dir.parent() == Some(&repo.join(COPIES)))
-        && dir
-            .to_string_lossy()
-            .ends_with(&format!("-{:06x}", s.task.started_at & 0xff_ffff))
+    let suffix = format!("-{:06x}", s.task.started_at & 0xff_ffff);
+    let matches_suffix = dir.file_name().is_some_and(|n| {
+        let name = n.to_string_lossy();
+        if cfg!(windows) {
+            name.to_ascii_lowercase().ends_with(&suffix)
+        } else {
+            name.ends_with(&suffix)
+        }
+    });
+    repo.is_some_and(|(_, repo)| {
+        dir.parent()
+            .is_some_and(|p| same_path(p, &repo.join(COPIES)))
+    }) && matches_suffix
 }
 
 /// A branch da pasta é a do trabalho, enquanto ele roda: ele está fora da pasta do operador, ou é nela
@@ -568,7 +601,7 @@ fn on_branch(cfg: &Config, s: &Saved, dir: &Path) -> bool {
         || !cfg
             .repos
             .iter()
-            .any(|(k, d)| s.repos.first() == Some(k) && d == dir)
+            .any(|(k, d)| s.repos.first() == Some(k) && same_path(d, dir))
 }
 
 /// O transcript da sessão: `projects/<pasta com tudo que não é letra ou número trocado por ->/<id>.jsonl`;
@@ -1847,7 +1880,7 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         dirs.extend(
             cfg.repos
                 .iter()
-                .filter(|(k, d)| s.repos.contains(k) && *d != dir)
+                .filter(|(k, d)| s.repos.contains(k) && !same_path(d, &dir))
                 .map(|(_, d)| d.clone()),
         );
         let ran = s
@@ -3013,7 +3046,7 @@ pub fn sweep(cfg: &Config) {
         // Um aberto segura, seja de quem for; o que ele só citou, fechado, não adianta a limpeza.
         let over =
             prs.iter().all(|l| gone(&l.pr)) && (prs.iter().any(|l| l.own) || now - ended > DAY_MS);
-        let copy = dir != *repo && dir.exists();
+        let copy = !same_path(&dir, repo) && dir.exists();
         if !over || (copy && !sent(&dir)) {
             continue;
         }
@@ -5784,6 +5817,49 @@ mod tests {
             s.task.prs.clear();
             s.task.ended_at = Some(time::now_ms() - DAY_MS - 1);
         }));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[test]
+    fn own_copy_and_on_branch_match_paths_across_case_on_windows() {
+        let mut cfg = crate::fronts::tests::config("agentes-same-path");
+        cfg.ensure_data_dir().unwrap();
+        let repo = cfg.data_dir.join("Loja");
+        let started_at = 0x12_abcdi64;
+        let copy = repo.join(COPIES).join(format!("ajuste-{:06x}", started_at));
+        std::fs::create_dir_all(&copy).unwrap();
+        cfg.repos = vec![("acme/loja".into(), repo.clone())];
+        let s = Saved {
+            task: Task {
+                started_at,
+                ..Default::default()
+            },
+            repos: vec!["acme/loja".into()],
+            ..Default::default()
+        };
+
+        assert!(own_copy(&cfg, &s, &copy));
+        assert!(!on_branch(&cfg, &s, &repo));
+        assert!(on_branch(&cfg, &s, &copy));
+        assert!(!same_path(&repo, &copy));
+
+        #[cfg(windows)]
+        {
+            let alt_repo = PathBuf::from(repo.to_string_lossy().to_lowercase().replace('\\', "/"));
+            let alt_copy = PathBuf::from(format!("{}\\", copy.to_string_lossy().to_uppercase()));
+            assert!(same_path(&repo, &alt_repo));
+            assert!(own_copy(&cfg, &s, &alt_copy));
+            assert!(!on_branch(&cfg, &s, &alt_repo));
+            // Fallback sem existir no disco.
+            assert!(same_path(
+                Path::new(r"C:\NaoExiste\Repo\"),
+                Path::new("c:/naoexiste/repo")
+            ));
+            assert!(!same_path(
+                Path::new(r"C:\NaoExiste\Repo"),
+                Path::new("c:/naoexiste/outro")
+            ));
+        }
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

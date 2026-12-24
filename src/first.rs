@@ -12,12 +12,17 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Onde se costuma guardar código, dentro da pasta pessoal.
-const PLACES: [&str; 22] = [
+const PLACES: [&str; 27] = [
     "Documents/GitHub",
     "Documents/Github",
     "Documents/github",
     "Documents",
     "Documentos",
+    "OneDrive/Documents/GitHub",
+    "OneDrive/Documents/Github",
+    "OneDrive/Documents/github",
+    "OneDrive/Documents",
+    "OneDrive/Documentos",
     "GitHub",
     "Github",
     "github",
@@ -147,10 +152,16 @@ fn touched(dir: &Path) -> Option<i64> {
 }
 
 fn shown(dir: &Path, home: &Path) -> String {
-    match dir.strip_prefix(home) {
-        Ok(rest) => format!("~/{}", rest.display()).replace('\\', "/"),
-        Err(_) => dir.display().to_string(),
+    if let Ok(rest) = dir.strip_prefix(home) {
+        return format!("~/{}", rest.display()).replace('\\', "/");
     }
+    #[cfg(windows)]
+    if let (Ok(real_dir), Ok(real_home)) = (std::fs::canonicalize(dir), std::fs::canonicalize(home))
+        && let Ok(rest) = real_dir.strip_prefix(&real_home)
+    {
+        return format!("~/{}", rest.display()).replace('\\', "/");
+    }
+    dir.display().to_string()
 }
 
 /// A pasta que a pessoa quer que o leme leia. A pessoal, ou uma acima dela, abriria tudo o que ela tem; uma
@@ -502,6 +513,47 @@ mod tests {
         });
         assert_eq!(early, 0, "leu antes da escolha");
         assert!(late > 0, "não leu depois da mensagem");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    #[test]
+    fn onedrive_documents_and_drive_letter_casing_still_show_under_home() {
+        let cfg = config("primeiro-uso-onedrive");
+        cfg.ensure_data_dir().unwrap();
+        let home = cfg.data_dir.join("Casa");
+        let repo = home.join("OneDrive/Documents/GitHub/loja");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+
+        let found = find(&home, time::now_ms());
+        assert!(
+            found
+                .looked
+                .contains(&"~/OneDrive/Documents/GitHub".to_string()),
+            "{:?}",
+            found.looked
+        );
+        assert!(
+            found
+                .folders
+                .iter()
+                .any(|f| f.path == "~/OneDrive/Documents/GitHub/loja"),
+            "{:?}",
+            found.folders
+        );
+
+        #[cfg(windows)]
+        {
+            let alt_home = PathBuf::from(home.to_string_lossy().to_lowercase());
+            assert!(repo.strip_prefix(&alt_home).is_err());
+            assert_eq!(shown(&repo, &alt_home), "~/OneDrive/Documents/GitHub/loja");
+            let verbatim_repo = std::fs::canonicalize(&repo).unwrap();
+            assert!(verbatim_repo.strip_prefix(&home).is_err());
+            assert_eq!(
+                shown(&verbatim_repo, &home),
+                "~/OneDrive/Documents/GitHub/loja"
+            );
+        }
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }
