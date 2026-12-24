@@ -580,12 +580,19 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// A cópia que o leme pediu para este trabalho (`copy_of`): só nela a branch é dele com certeza.
 fn own_copy(cfg: &Config, s: &Saved, dir: &Path) -> bool {
     let repo = cfg.repos.iter().find(|(k, _)| s.repos.first() == Some(k));
+    let suffix = format!("-{:06x}", s.task.started_at & 0xff_ffff);
+    let matches_suffix = dir.file_name().is_some_and(|n| {
+        let name = n.to_string_lossy();
+        if cfg!(windows) {
+            name.to_ascii_lowercase().ends_with(&suffix)
+        } else {
+            name.ends_with(&suffix)
+        }
+    });
     repo.is_some_and(|(_, repo)| {
         dir.parent()
             .is_some_and(|p| same_path(p, &repo.join(COPIES)))
-    }) && dir
-        .to_string_lossy()
-        .ends_with(&format!("-{:06x}", s.task.started_at & 0xff_ffff))
+    }) && matches_suffix
 }
 
 /// A branch da pasta é a do trabalho, enquanto ele roda: ele está fora da pasta do operador, ou é nela
@@ -1874,7 +1881,7 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         dirs.extend(
             cfg.repos
                 .iter()
-                .filter(|(k, d)| s.repos.contains(k) && *d != dir)
+                .filter(|(k, d)| s.repos.contains(k) && !same_path(d, &dir))
                 .map(|(_, d)| d.clone()),
         );
         let ran = s
@@ -3040,7 +3047,7 @@ pub fn sweep(cfg: &Config) {
         // Um aberto segura, seja de quem for; o que ele só citou, fechado, não adianta a limpeza.
         let over =
             prs.iter().all(|l| gone(&l.pr)) && (prs.iter().any(|l| l.own) || now - ended > DAY_MS);
-        let copy = dir != *repo && dir.exists();
+        let copy = !same_path(&dir, repo) && dir.exists();
         if !over || (copy && !sent(&dir)) {
             continue;
         }
@@ -5819,7 +5826,7 @@ mod tests {
         let mut cfg = crate::fronts::tests::config("agentes-same-path");
         cfg.ensure_data_dir().unwrap();
         let repo = cfg.data_dir.join("Loja");
-        let started_at = 0x12_3456i64;
+        let started_at = 0x12_abcdi64;
         let copy = repo.join(COPIES).join(format!("ajuste-{:06x}", started_at));
         std::fs::create_dir_all(&copy).unwrap();
         cfg.repos = vec![("acme/loja".into(), repo.clone())];
@@ -5840,7 +5847,7 @@ mod tests {
         #[cfg(windows)]
         {
             let alt_repo = PathBuf::from(repo.to_string_lossy().to_lowercase().replace('\\', "/"));
-            let alt_copy = PathBuf::from(copy.to_string_lossy().to_uppercase());
+            let alt_copy = PathBuf::from(format!("{}\\", copy.to_string_lossy().to_uppercase()));
             assert!(same_path(&repo, &alt_repo));
             assert!(own_copy(&cfg, &s, &alt_copy));
             assert!(!on_branch(&cfg, &s, &alt_repo));
