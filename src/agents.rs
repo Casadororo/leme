@@ -553,28 +553,27 @@ fn gone(p: &tasks::Pr) -> bool {
 }
 
 /// Compara dois caminhos de pasta: no Windows tolera diferença de maiúsculas e barras.
+#[cfg(not(windows))]
+fn same_path(a: &Path, b: &Path) -> bool {
+    a == b
+}
+
+#[cfg(windows)]
 fn same_path(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }
-    #[cfg(windows)]
-    {
-        if let (Ok(ra), Ok(rb)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-            return ra == rb;
-        }
-        let norm = |p: &Path| {
-            let s = p.to_string_lossy().replace('\\', "/");
-            s.strip_prefix("//?/")
-                .unwrap_or(&s)
-                .trim_end_matches('/')
-                .to_lowercase()
-        };
-        norm(a) == norm(b)
+    if let (Ok(ra), Ok(rb)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        return ra == rb;
     }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+    let norm = |p: &Path| {
+        let s = p.to_string_lossy().replace('\\', "/");
+        s.strip_prefix("//?/")
+            .unwrap_or(&s)
+            .trim_end_matches('/')
+            .to_lowercase()
+    };
+    norm(a) == norm(b)
 }
 
 /// A cópia que o leme pediu para este trabalho (`copy_of`): só nela a branch é dele com certeza.
