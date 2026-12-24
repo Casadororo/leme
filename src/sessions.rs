@@ -1245,8 +1245,42 @@ fn first_message(
     Ok(redact::redact(&out).into_owned())
 }
 
+/// Última resposta não vazia gravada em `resposta-<n>.json` na pasta da sessão (fallback quando
+/// uma análise antiga fechou sem gravar resumo no banco).
+fn last_saved_reply(cfg: &Config, id: &str) -> Option<String> {
+    let dir = folder(cfg, id);
+    let mut files: Vec<(u128, PathBuf)> = std::fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let n = name
+                .strip_prefix("resposta-")?
+                .strip_suffix(".json")?
+                .parse::<u128>()
+                .ok()?;
+            Some((n, e.path()))
+        })
+        .collect();
+    files.sort_by_key(|(n, _)| *n);
+    for (_, path) in files.into_iter().rev() {
+        let Ok(raw) = crate::platform::read(&path) else {
+            continue;
+        };
+        let Ok(reply) = serde_json::from_str::<Reply>(&raw) else {
+            continue;
+        };
+        let trimmed = reply.text.trim();
+        if !trimmed.is_empty() {
+            return Some(safe(trimmed, 4000));
+        }
+    }
+    None
+}
+
 /// O que vai à sessão nova no lugar da conversa que não se retoma: o que o leme pede agora, o
-/// último resumo da análise e as trocas recentes com o operador.
+/// último resumo da análise (ou a última resposta salva, se ela fechou sem gravar resumo) e só as
+/// trocas recentes da mesma frente.
 fn carried(cfg: &Config, c: &Connection, s: &Session, ask: &str) -> Res<String> {
     let summary: Option<String> = c
         .query_row(
@@ -1256,8 +1290,9 @@ fn carried(cfg: &Config, c: &Connection, s: &Session, ask: &str) -> Res<String> 
             [format!("leme/{}#{}", s.ws, s.id)],
             |r| r.get(0),
         )
-        .optional()?;
-    let (recent, ..) = crate::context::unseen(c, "", None, cfg.tz_hours)?;
+        .optional()?
+        .or_else(|| last_saved_reply(cfg, &s.id));
+    let recent = crate::context::unseen_ws(c, &s.ws, cfg.tz_hours)?;
     Ok(format!(
         "{}\n\nEsta análise «{}» já começou antes: siga de onde ela parou.\n\n{}\n\n{recent}",
         ask.trim(),
@@ -2787,5 +2822,112 @@ mod tests {
                 .to_string()
                 .contains("trabalhando")
         );
+    }
+
+    /// `carried` traz só as trocas recentes da mesma frente (nunca de outra) e, sem resumo no banco,
+    /// usa a última `resposta-<n>.json` não vazia (ordenada numericamente e redigida); havendo
+    /// resumo no banco, prefere o resumo.
+    #[test]
+    fn carried_filters_by_front_and_falls_back_to_last_saved_reply() {
+        let cfg = config("carried");
+        let c = db::open(&cfg.db_path()).unwrap();
+        let now = time::now_ms();
+        let insert_round = |id: &str, ws: &str, src: &str, text: &str, at: i64| {
+            let r = db::Round {
+                id: id.into(),
+                at,
+                ws: ws.into(),
+                origin: "leme",
+                session: "sess-1".into(),
+                project: "loja".into(),
+                src: src.into(),
+                text: text.into(),
+            };
+            let tx = db::write(&c).unwrap();
+            db::insert(&tx, &r, &[], &cfg.extractor).unwrap();
+            tx.commit().unwrap();
+        };
+        insert_round(
+            "r1",
+            "pedidos",
+            "leme/pedidos",
+            "troca da frente pedidos",
+            now - 3000,
+        );
+        insert_round(
+            "r2",
+            "financeiro",
+            "leme/financeiro",
+            "assunto secreto da outra frente",
+            now - 2000,
+        );
+
+        let s = Session {
+            id: "s-antiga".into(),
+            ws: "pedidos".into(),
+            repo: "acme/relatorios".into(),
+            dir: cfg.repos[0].1.display().to_string(),
+            conversation: "conv-antiga".into(),
+            subject: "análise antiga".into(),
+            state: "parada".into(),
+            started_at: now - 5000,
+            last_at: now - 4000,
+            cost: 0.1,
+            exchanges: 2,
+            summarized: 0,
+            busy: false,
+        };
+        let dir = folder(&cfg, &s.id);
+        make_folder(&dir).unwrap();
+        // Ordenação numérica: 10 > 2; e a 11 está vazia e deve ser ignorada.
+        let write_reply = |n: &str, text: &str| {
+            let r = Reply {
+                text: text.into(),
+                ..Reply::default()
+            };
+            put(
+                &dir.join(format!("resposta-{n}.json")),
+                &serde_json::to_value(&r).unwrap(),
+            )
+            .unwrap();
+        };
+        write_reply("2", "achado antigo da rodada 2");
+        write_reply(
+            "10",
+            "achado mais recente da rodada 10 com token ghp_1234567890abcdef1234567890abcdef1234",
+        );
+        write_reply("11", "   \n  ");
+
+        let out = carried(&cfg, &c, &s, "continue a checagem").unwrap();
+        assert!(out.contains("troca da frente pedidos"), "{out}");
+        assert!(
+            !out.contains("assunto secreto da outra frente"),
+            "vazou outra frente: {out}"
+        );
+        assert!(out.contains("achado mais recente da rodada 10"), "{out}");
+        assert!(
+            !out.contains("ghp_1234567890"),
+            "segredo não redigido: {out}"
+        );
+        assert!(!out.contains("achado antigo da rodada 2"), "{out}");
+
+        // Quando existe resumo gravado no banco para esta análise, ele vence o fallback.
+        insert_round(
+            "r-resumo",
+            "pedidos",
+            &format!("leme/{}#{}", s.ws, s.id),
+            "Resumo da análise gravado no banco",
+            now - 1000,
+        );
+        let out_with_summary = carried(&cfg, &c, &s, "continue a checagem").unwrap();
+        assert!(
+            out_with_summary.contains("Resumo da análise gravado no banco"),
+            "{out_with_summary}"
+        );
+        assert!(
+            !out_with_summary.contains("achado mais recente da rodada 10"),
+            "deveria preferir o resumo do banco: {out_with_summary}"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }

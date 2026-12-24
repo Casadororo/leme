@@ -107,22 +107,44 @@ pub fn unseen(
     }
     turns.reverse();
     let oldest = turns.first().map(|t| t.0);
+    let from: Vec<String> = turns.iter().map(|(_, _, s)| s.clone()).collect();
+    let pairs: Vec<(i64, String)> = turns.into_iter().map(|(at, text, _)| (at, text)).collect();
+    Ok((format_unseen(&pairs, tz), oldest, from))
+}
+
+/// As trocas recentes só da frente `ws` (nunca de outras frentes), para uma análise retomada em
+/// sessão nova (`sessions::carried`). O que o operador marcou «não vale mais» fica de fora.
+pub fn unseen_ws(c: &Connection, ws: &str, tz: i64) -> Res<String> {
+    let mut turns: Vec<(i64, String)> = c
+        .prepare_cached(
+            "SELECT at, text FROM round r WHERE origin = 'leme' AND ws = ?1
+               AND NOT EXISTS (SELECT 1 FROM invalid i WHERE i.kind = 'trecho' AND i.id = r.id)
+             ORDER BY at DESC LIMIT ?2",
+        )?
+        .query_map(params![ws, UNSEEN], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    if turns.is_empty() {
+        return Ok(String::new());
+    }
+    turns.reverse();
+    Ok(format_unseen(&turns, tz))
+}
+
+fn format_unseen(turns: &[(i64, String)], tz: i64) -> String {
     let mut out = String::from(
         "[leme · trocas recentes da conversa que você não viu (o que o operador escreveu e o que o \
          leme respondeu). A mensagem dele, abaixo, continua delas: siga como quem estava lá, sem \
          falar deste bloco.]\n",
     );
-    let mut from = Vec::new();
-    for (at, text, session) in turns {
-        from.push(session);
+    for (at, text) in turns {
         out += &format!(
             "- {} · {}\n",
-            time::minute(at, tz),
+            time::minute(*at, tz),
             cut(text.trim(), UNSEEN_MAX)
         );
     }
     out += "[leme · fim das trocas; agora, a mensagem dele]\n\n";
-    Ok((out, oldest, from))
+    out
 }
 
 /// As sessões em que a conversa da tarefa `ws` já rodou: os últimos turnos dela vão no começo de uma nova.
