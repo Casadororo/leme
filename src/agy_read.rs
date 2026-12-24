@@ -189,7 +189,11 @@ impl Server {
         let text = match name {
             "ler_arquivo" => {
                 let file = allowed(arg("caminho")?, &self.rule)?;
-                if std::fs::metadata(&file)?.len() > MAX_BYTES as u64 {
+                let meta = std::fs::metadata(&file)?;
+                if !meta.is_file() {
+                    return Err("só arquivo comum se lê".into());
+                }
+                if meta.len() > MAX_BYTES as u64 {
                     return Err("o arquivo é grande demais: procure nele com procurar_texto".into());
                 }
                 let bytes = std::fs::read(&file)?;
@@ -440,12 +444,22 @@ fn no_secret_object(dir: &str, words: &[String]) -> Res<()> {
     let sub = words.first().map(String::as_str).unwrap_or_default();
     // Só nestes o que vem depois do `--` é caminho; no `cat-file` ainda é o objeto.
     let paths = matches!(sub, "log" | "show" | "diff");
-    for word in words
-        .iter()
-        .skip(1)
-        .take_while(|w| !paths || *w != "--")
-        .filter(|w| !w.starts_with('-'))
-    {
+    let mut skip_next = false;
+    for word in words.iter().skip(1) {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if paths && word == "--" {
+            break;
+        }
+        if crate::history::git_consumes_value(sub, word) {
+            skip_next = true;
+            continue;
+        }
+        if word.starts_with('-') {
+            continue;
+        }
         let refused = || format!("{word} é arquivo de segredo: o leme não lê");
         if word.split(':').skip(1).any(secret_file) {
             return Err(refused().into());
@@ -545,13 +559,65 @@ fn from_root(prefix: &str, path: &str) -> String {
     parts.join("/")
 }
 
+/// O `git log` pediu busca em conteúdo (`-S` ou `-G`, separado ou colado) antes de `--`?
+fn has_pickaxe(args: &[String]) -> bool {
+    let mut skip_next = false;
+    for a in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if a == "--" {
+            break;
+        }
+        if a == "-S" || a == "-G" || (a.len() > 2 && (a.starts_with("-S") || a.starts_with("-G"))) {
+            return true;
+        }
+        if crate::history::git_consumes_value("log", a) {
+            skip_next = true;
+        }
+    }
+    false
+}
+
+/// Pathspecs negativos do `git` que excluem todo arquivo e pasta de segredo (`brain::SECRETS` +
+/// pastas de `secret_file`/`is_secret_path`), na raiz e em qualquer subpasta, sem diferenciar
+/// maiúsculas e minúsculas.
+fn secret_excludes() -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push = |pat: &str| {
+        out.push(format!(":(top,exclude,icase,glob){pat}"));
+        out.push(format!(":(top,exclude,icase,glob)**/{pat}"));
+    };
+    for p in crate::brain::SECRETS {
+        push(p.strip_prefix("**/").unwrap_or(p));
+    }
+    for extra in [
+        "*credentials*/**",
+        "*secret*/**",
+        ".aws",
+        ".kube/config/**",
+        ".git",
+        ".git/**",
+        "git~1",
+        "git~1/**",
+    ] {
+        push(extra);
+    }
+    out
+}
+
 /// Os argumentos do `git`, sem o que executa programa de fora nem o que esconderia o nome dos
-/// arquivos na saída. Vão antes do `--`, para valer sobre os do modelo.
-fn git_args(words: &[String]) -> Vec<&str> {
-    let mut args: Vec<&str> = words.iter().map(String::as_str).collect();
-    let extra: &[&str] = match args.get(2).copied() {
+/// arquivos na saída. Vão antes do `--`, para valer sobre os do modelo. Em `log -S`/`-G`, exclui
+/// todos os arquivos de segredo nos pathspecs para não virar oráculo de segredo versionado.
+fn git_args(words: &[String]) -> Vec<String> {
+    let mut args: Vec<String> = words.to_vec();
+    let Some(sub) = words.get(2).map(String::as_str) else {
+        return args;
+    };
+    let extra: &[&str] = match sub {
         // O prefixo e o nome inteiro, para o corte do segredo reconhecer o arquivo.
-        Some("log" | "show" | "diff") => &[
+        "log" | "show" | "diff" => &[
             "--no-ext-diff",
             "--no-textconv",
             "--no-color",
@@ -559,15 +625,22 @@ fn git_args(words: &[String]) -> Vec<&str> {
             "--dst-prefix=b/",
         ],
         // O `remote.*.uploadpack` do config é um comando que o `git` rodaria.
-        Some("ls-remote") => &["--upload-pack=git-upload-pack"],
+        "ls-remote" => &["--upload-pack=git-upload-pack"],
         _ => return args,
     };
     // O `ls-remote` para de ler opções no primeiro argumento solto.
-    let at = match args.get(2).copied() {
-        Some("ls-remote") => 3,
-        _ => args.iter().position(|a| *a == "--").unwrap_or(args.len()),
+    let dash = crate::history::git_dash_dash(sub, words.get(3..).unwrap_or_default());
+    let at = match sub {
+        "ls-remote" => 3,
+        _ => dash.map_or(args.len(), |i| 3 + i),
     };
-    args.splice(at..at, extra.iter().copied());
+    args.splice(at..at, extra.iter().map(|s| (*s).to_string()));
+    if sub == "log" && has_pickaxe(words.get(3..).unwrap_or_default()) {
+        if dash.is_none() {
+            args.push("--".into());
+        }
+        args.extend(secret_excludes());
+    }
     args
 }
 
@@ -1328,6 +1401,273 @@ mod tests {
             assert!(
                 last.starts_with("walk(") && last.ends_with("| (.files\n)"),
                 "{last}"
+            );
+        }
+    }
+
+    /// `ler_arquivo` recusa pasta (em qualquer sistema) e FIFO (no Unix) sem abrir nem travar.
+    #[test]
+    fn ler_arquivo_refuses_non_regular_files() {
+        let cfg = crate::fronts::tests::config("agy-nonfile");
+        let dir = std::env::temp_dir().join(format!("leme-agy-nonfile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sub = dir.join("pasta");
+        std::fs::create_dir_all(&sub).unwrap();
+        let mut server = Server::new(json!({"ferramentas": ["Read"], "pastas": [dir]}));
+        let mut call = |path: &Path| {
+            let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "ler_arquivo", "arguments": {"caminho": path}}});
+            server.handle(&cfg, &msg).unwrap()["result"].take()
+        };
+        let r = call(&sub);
+        assert_eq!(r["isError"], true, "{r}");
+        assert!(
+            r["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("só arquivo comum se lê"),
+            "{r}"
+        );
+        #[cfg(unix)]
+        {
+            let fifo = dir.join("cano");
+            let status = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap();
+            assert!(status.success(), "mkfifo falhou");
+            let t0 = Instant::now();
+            let r = call(&fifo);
+            assert!(
+                t0.elapsed() < Duration::from_secs(2),
+                "ler_arquivo travou no FIFO"
+            );
+            assert_eq!(r["isError"], true, "{r}");
+            assert!(
+                r["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("só arquivo comum se lê"),
+                "{r}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// `git log -S`/`-G` não serve de oráculo para segredos versionados (em qualquer caixa ou
+    /// subpasta), mas segue encontrando commits de arquivos comuns; `log --grep 'fix: secret'` passa,
+    /// e caminhos/objetos de segredo continuam recusados.
+    #[test]
+    fn git_log_pickaxe_hides_secrets_and_grep_secret_passes() {
+        let cfg = crate::fronts::tests::config("agy-pickaxe");
+        let dir = std::env::temp_dir().join(format!("leme-agy-pickaxe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for sub in [".kube", "sub", "secrets"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        let sh = |args: &[&str]| -> String {
+            let ok = crate::git::git()
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                ok.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&ok.stderr)
+            );
+            String::from_utf8_lossy(&ok.stdout).trim().to_string()
+        };
+        sh(&["init", "-q"]);
+        std::fs::write(dir.join("a.txt"), "frete um\n").unwrap();
+        std::fs::write(dir.join(".env"), "TOKEN=isca-b1\n").unwrap();
+        std::fs::write(dir.join(".npmrc"), "auth=isca-npm1\n").unwrap();
+        std::fs::write(dir.join(".kube/config"), "key=isca-kube1\n").unwrap();
+        std::fs::write(dir.join("sub/.ENV"), "UPPER=isca-upper1\n").unwrap();
+        std::fs::write(dir.join("MySecret.txt"), "seg=isca-case1\n").unwrap();
+        std::fs::write(dir.join("secrets/dados.txt"), "dir=isca-dir1\n").unwrap();
+        sh(&["add", "-A", "-f"]);
+        sh(&["commit", "-qm", "primeiro commit"]);
+        let env_blob = sh(&["rev-parse", "HEAD:.env"]);
+
+        std::fs::write(dir.join("a.txt"), "frete um\nfrete dois\n").unwrap();
+        sh(&["add", "a.txt"]);
+        sh(&["commit", "-qm", "fix: secret leak"]);
+
+        let server = Server::new(json!({"ferramentas": ["Read", "Bash"], "pastas": [dir]}));
+        let ask = |cmd: &str| server.history(&cfg, &format!("git -C '{}' {cmd}", dir.display()));
+
+        // 1. Oráculos em arquivos de segredo (raiz, subpasta, maiúsculas, pasta *secret*) e com
+        // `--pretty` antes de `-S`: nada volta.
+        for cmd in [
+            "log --oneline -S isca-b1",
+            "log --oneline -G 'isca-.*'",
+            "log --oneline -Sisca-b1",
+            "log --oneline --pretty -S isca-b1",
+            "log --oneline --pretty -Sisca-b1",
+            "log --oneline -S isca-npm1",
+            "log --oneline -S isca-kube1",
+            "log --oneline -S isca-upper1",
+            "log --oneline -S isca-case1",
+            "log --oneline -S isca-dir1",
+            "log --oneline -S isca-b1 -- .",
+        ] {
+            let said = ask(cmd).unwrap();
+            assert!(said.trim().is_empty(), "{cmd} vazou commit: {said}");
+        }
+
+        // 2. Busca normal em arquivo comum segue encontrando os commits.
+        for cmd in [
+            "log --oneline -S frete",
+            "log -S frete -p -3 HEAD~1..HEAD",
+            "log --oneline -S frete -- a.txt",
+        ] {
+            let said = ask(cmd).unwrap();
+            assert!(said.contains("fix: secret leak"), "{cmd}: {said}");
+        }
+
+        // 3. `log --grep 'fix: secret'` e `--grep='fix: secret'` passam e acham o commit.
+        for cmd in [
+            "log --oneline --grep 'fix: secret'",
+            "log --oneline --grep='fix: secret'",
+        ] {
+            let said = ask(cmd).unwrap();
+            assert!(said.contains("fix: secret leak"), "{cmd}: {said}");
+        }
+
+        // 4. Caminhos e objetos de segredo (inclusive atrás de `--pretty`/`--format`) e `--grep '--' --output=x`
+        // seguem recusados.
+        for cmd in [
+            "log -- .env".to_string(),
+            "show HEAD:.env".into(),
+            "show --pretty HEAD:.env".into(),
+            format!("show --pretty {env_blob}"),
+            "show --format HEAD:.env".into(),
+            format!("show --format {env_blob}"),
+            "log --pretty .env".into(),
+            "log --format .env".into(),
+            "log --grep '--' --output=x".into(),
+            "log --grep foo -- .env".into(),
+            "show HEAD:MySecret.txt".into(),
+        ] {
+            let res = ask(&cmd);
+            assert!(res.is_err(), "deveria recusar: {cmd}: {res:?}");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// `git_args` ignora `'--'` quando ele é valor de flag (`--grep '--'`, `-S '--'`), insere as
+    /// proteções na posição correta e mantém o `--` + `secret_excludes()` completos no fim.
+    #[test]
+    fn git_args_ignores_dash_dash_inside_flag_values_and_excludes_all_secrets() {
+        let words = |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).into()).collect() };
+
+        // `--grep '--'`: `--no-ext-diff` nunca entra entre `--grep` e `'--'`.
+        let grep = git_args(&words(&[
+            "-C", "/repo", "log", "-p", "--grep", "--", "HEAD",
+        ]));
+        assert_eq!(
+            grep,
+            words(&[
+                "-C",
+                "/repo",
+                "log",
+                "-p",
+                "--grep",
+                "--",
+                "HEAD",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+            ])
+        );
+
+        // Com `--` real depois de `--grep '--'`: proteções entram antes do `--` real.
+        let grep_with_path = git_args(&words(&[
+            "-C", "/repo", "log", "-p", "--grep", "--", "HEAD", "--", "a.txt",
+        ]));
+        assert_eq!(
+            grep_with_path,
+            words(&[
+                "-C",
+                "/repo",
+                "log",
+                "-p",
+                "--grep",
+                "--",
+                "HEAD",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                "--",
+                "a.txt",
+            ])
+        );
+
+        // `-S '--' -p`: proteções entram depois de `-p` (nunca entre `-S` e `'--'`), e o `--` +
+        // `secret_excludes()` vão no fim.
+        let pickaxe = git_args(&words(&["-C", "/repo", "log", "-S", "--", "-p"]));
+        let excludes = secret_excludes();
+        let mut expected = words(&[
+            "-C",
+            "/repo",
+            "log",
+            "-S",
+            "--",
+            "-p",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--",
+        ]);
+        expected.extend(excludes.clone());
+        assert_eq!(pickaxe, expected);
+
+        // `-S '--' -p -- a.txt`: proteções antes do `--` real e `secret_excludes()` sem duplicar `--`.
+        let pickaxe_with_path = git_args(&words(&[
+            "-C", "/repo", "log", "-S", "--", "-p", "--", "a.txt",
+        ]));
+        let mut expected_path = words(&[
+            "-C",
+            "/repo",
+            "log",
+            "-S",
+            "--",
+            "-p",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--",
+            "a.txt",
+        ]);
+        expected_path.extend(excludes.clone());
+        assert_eq!(pickaxe_with_path, expected_path);
+
+        // Paridade de `secret_excludes()` com `agy::is_secret_path` e `secret_file`.
+        for must_have in [
+            ":(top,exclude,icase,glob).kube/config/**",
+            ":(top,exclude,icase,glob)**/.kube/config/**",
+            ":(top,exclude,icase,glob).git",
+            ":(top,exclude,icase,glob)**/.git",
+            ":(top,exclude,icase,glob)git~1",
+            ":(top,exclude,icase,glob)**/git~1",
+        ] {
+            assert!(
+                excludes.iter().any(|e| e == must_have),
+                "faltou em secret_excludes(): {must_have}"
             );
         }
     }

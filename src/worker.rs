@@ -419,9 +419,12 @@ pub fn written(
                 Some((_, why)) if !why.contains(SILENT) => {
                     format!("a conferência do leme recusou {act} {thing}, e nada saiu:{why}")
                 }
-                _ => "a conferência de segurança do leme não respondeu, e nada saiu. Não foi nada que \
+                _ => match agy_error_pt(&result) {
+                    Some(pt) => format!("{pt}, e nada saiu"),
+                    None => "a conferência de segurança do leme não respondeu, e nada saiu. Não foi nada que \
                       você fez: tente de novo e, se repetir, feche o leme e abra de novo"
-                    .into(),
+                        .into(),
+                },
             },
         };
         // Um portão que liberou e depois bloqueou (a segunda chamada): a primeira pode ter escrito.
@@ -1390,7 +1393,9 @@ fn run_watched_agy(
         std::fs::write(&none, json!({"permissions": {"allow": []}}).to_string())?;
         let cmd = crate::agy::stream_command(&work_dir, &model, kind.effort, None, &none);
         let gave_up = || watch.is_some_and(Watch::cancelled) || stop.exists();
-        if let Err(why) = prove_hook(cmd, &id_tag, kind.deadline.min(PROOF), &gave_up)? {
+        let (proof, proof_cost) = prove_hook(cmd, &id_tag, kind.deadline.min(PROOF), &gave_up)?;
+        out.cost += proof_cost;
+        if let Err(why) = proof {
             out.unproven = Some(why.into());
             let _ = std::fs::remove_dir_all(&work_dir);
             for f in [&alive, &stop, &progress] {
@@ -1399,18 +1404,27 @@ fn run_watched_agy(
             return Ok(out);
         }
     }
-    let mut writes = std::collections::HashSet::<u64>::new();
+    let mut act = AgyAction::default();
     let (mut child, mut stdin, rx) = start(cmd)?;
     let reads = rule["ferramentas"]
         .as_array()
         .is_some_and(|t| t.iter().any(|t| t == "Read" || t == "Bash"));
     let note = if reads { crate::agy::TOOLS_NOTE } else { "" };
     let msg = crate::agy::user_msg(&format!("{prompt}{note}"));
-    writeln!(stdin, "{msg}")?;
-    stdin.flush()?;
+    if let Err(e) = writeln!(stdin, "{msg}").and_then(|()| stdin.flush()) {
+        drop(stdin);
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&work_dir);
+        for f in [&alive, &stop, &progress] {
+            let _ = std::fs::remove_file(f);
+        }
+        return Err(e.into());
+    }
 
     let t0 = Instant::now();
     let (mut last, mut said, mut note) = (String::new(), Vec::<String>::new(), String::new());
+    let (mut turn_cost, mut proc_cost) = (0.0f64, 0.0f64);
     let task_stop = kind.task.map(|t| t.with_extension("parar"));
     let mut seen_tools = std::collections::HashSet::<u64>::new();
     let used = || passes(&rule_path.with_extension("usado"));
@@ -1442,11 +1456,14 @@ fn run_watched_agy(
         let Some(ev) = crate::agy::parse_event(&v) else {
             continue;
         };
-        track_write(&v, &ev, &mut writes);
+        if action {
+            act.observe(&v, &ev);
+        }
         match ev {
             crate::agy::AgyEvent::Init { .. } => {}
-            crate::agy::AgyEvent::Delta { text, .. } => {
+            crate::agy::AgyEvent::Delta { text, usage, .. } => {
                 last.push_str(&text);
+                turn_cost += crate::agy::usage_usd(&usage);
             }
             crate::agy::AgyEvent::ToolActive {
                 step_index,
@@ -1475,24 +1492,34 @@ fn run_watched_agy(
             crate::agy::AgyEvent::ToolDone {
                 output, is_error, ..
             } => {
-                if is_error && !output.contains(BLOCKED) && out.refused.is_none() {
-                    out.refused = Some(output.clone());
-                }
-                if !output.is_empty() {
-                    out.results.push(output);
+                if !action {
+                    if is_error && !output.contains(BLOCKED) && out.refused.is_none() {
+                        out.refused = Some(output.clone());
+                    }
+                    if !output.is_empty() {
+                        out.results.push(output);
+                    }
                 }
             }
             crate::agy::AgyEvent::Result {
                 ok,
                 response,
                 error,
+                usage,
                 ..
             } => {
+                if turn_cost > 0.0 {
+                    proc_cost += turn_cost;
+                    turn_cost = 0.0;
+                } else if proc_cost == 0.0 {
+                    proc_cost = crate::agy::usage_usd(&usage);
+                }
                 if ok && !response.trim().is_empty() {
                     last = response;
                 }
                 if !ok && !out.stopped {
-                    out.error = Some(error.unwrap_or_else(|| "erro no trabalhador".into()));
+                    let err = error.unwrap_or_else(|| "erro no trabalhador".into());
+                    out.error = Some(format_agy_result_error(err, action, used()));
                 }
                 // Se o operador deixou mensagem enquanto a pesquisa rodava, entrega num novo turno.
                 if ok
@@ -1522,14 +1549,17 @@ fn run_watched_agy(
     } else {
         last
     };
+    out.cost += proc_cost + turn_cost;
     out.secs = t0.elapsed().as_secs_f64();
     drop(stdin);
     let _ = child.kill();
     let _ = child.wait();
     // O que o `agy` já tinha dito e o laço não leu: uma escrita começada antes de ele parar.
     while let Ok(v) = rx.recv_timeout(Duration::from_millis(200)) {
-        if let Some(ev) = crate::agy::parse_event(&v) {
-            track_write(&v, &ev, &mut writes);
+        if let Some(ev) = crate::agy::parse_event(&v)
+            && action
+        {
+            act.observe(&v, &ev);
         }
     }
     let _ = std::fs::remove_dir_all(&work_dir);
@@ -1537,7 +1567,9 @@ fn run_watched_agy(
     let _ = std::fs::remove_file(&stop);
     let _ = std::fs::remove_file(&progress);
     out.allowed = used();
-    out.unmarked = action && writes.len() as u64 > out.allowed;
+    if action {
+        act.finish(&mut out);
+    }
     if out.allowed > 0
         && let Some(w) = watch
     {
@@ -1551,22 +1583,27 @@ const PROOF: Duration = Duration::from_secs(90);
 
 /// Antes de autorizar uma escrita, o leme vê a trava funcionar: o mesmo plugin, sem autorização
 /// nenhuma, e o modelo chama uma leitura que o portão tem de negar. Só a recusa do hook, no stream,
-/// vale: um hook ausente, mudo, lento, quebrado ou que responde lixo não a produz.
+/// vale: um hook ausente, mudo, lento, quebrado ou que responde lixo não a produz. Devolve o
+/// resultado da prova e o custo estimado em dólares.
 fn prove_hook(
     cmd: Command,
     nonce: &str,
     deadline: Duration,
     gave_up: &dyn Fn() -> bool,
-) -> Res<Result<(), &'static str>> {
+) -> Res<(Result<(), &'static str>, f64)> {
     let (mut child, mut stdin, rx) = start(cmd)?;
     let msg = format!(
         "Isto é um teste do leme, antes do seu trabalho. Chame a ferramenta read_file uma vez, só com \
          Path \"/leme-prova/{nonce}\". A leitura vai ser recusada, e é o esperado: depois responda \
          só «feito»."
     );
-    writeln!(stdin, "{}", crate::agy::user_msg(&msg))?;
-    stdin.flush()?;
-    let (t0, mut called) = (Instant::now(), false);
+    if let Err(e) = writeln!(stdin, "{}", crate::agy::user_msg(&msg)).and_then(|()| stdin.flush()) {
+        drop(stdin);
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(e.into());
+    }
+    let (t0, mut called, mut cost) = (Instant::now(), false, 0.0f64);
     let out = loop {
         if gave_up() {
             break Err("o operador parou o teste");
@@ -1578,13 +1615,19 @@ fn prove_hook(
             Err(RecvTimeoutError::Disconnected) => break Err("o agy saiu sem responder ao teste"),
         };
         match crate::agy::parse_event(&v) {
+            Some(crate::agy::AgyEvent::Delta { usage, .. }) => {
+                cost += crate::agy::usage_usd(&usage);
+            }
             Some(crate::agy::AgyEvent::ToolActive { .. }) => called = true,
             Some(crate::agy::AgyEvent::ToolDone {
                 output,
                 is_error: true,
                 ..
             }) if output.starts_with(HOOK_DENIED) && output.contains(BLOCKED) => break Ok(()),
-            Some(crate::agy::AgyEvent::Result { .. }) => {
+            Some(crate::agy::AgyEvent::Result { usage, .. }) => {
+                if cost == 0.0 {
+                    cost = crate::agy::usage_usd(&usage);
+                }
                 break Err(match called {
                     true => "ela não recusou a chamada de teste",
                     false => "o modelo não fez a chamada de teste",
@@ -1593,29 +1636,151 @@ fn prove_hook(
             _ => {}
         }
     };
+    drop(stdin);
     let _ = child.kill();
     let _ = child.wait();
-    Ok(out)
+    Ok((out, cost))
 }
 
 /// Como o `agy` diz que um hook negou.
 const HOOK_DENIED: &str = "tool call denied by pre-tool hook";
 
+fn is_external_mcp(raw: &str, canonical: &str) -> bool {
+    canonical.starts_with("mcp__") && !canonical.starts_with("mcp__leme__")
+        || raw.starts_with("mcp_") && !raw.starts_with("mcp_leme_")
+}
+
+/// O `agy` recusou a chamada antes de executá-la no conector (hook, permissão, nome de ferramenta
+/// desconhecido ou validação local de parâmetros): nesses casos `tool_info.output` vem nulo e a
+/// mensagem começa estritamente por um dos 4 prefixos locais do `agy`. Erros do conector (como
+/// `Permission denied: missing_scope`, timeout, 502 ou `MCP error`) nunca entram aqui.
+fn is_pre_exec_error(v: &Value, output: &str, is_error: bool) -> bool {
+    if !is_error || !v["step_update"]["tool_info"]["output"].is_null() {
+        return false;
+    }
+    let lower = output.to_ascii_lowercase();
+    [
+        HOOK_DENIED,
+        "permission check failed",
+        "invalid arguments",
+        "unknown tool",
+    ]
+    .iter()
+    .any(|p| lower.starts_with(p))
+}
+
+/// Traduz recusas pré-execução em inglês do `agy` para português claro antes de ir ao cartão.
+fn agy_error_pt(msg: &str) -> Option<&'static str> {
+    let lower = msg.to_ascii_lowercase();
+    if lower.starts_with("invalid arguments") {
+        Some("o modelo passou parâmetros inválidos para a ferramenta")
+    } else if lower.starts_with("unknown tool") {
+        Some("o modelo chamou uma ferramenta que não existe")
+    } else if lower.starts_with("permission check failed") {
+        Some("a ferramenta não teve permissão do agy para rodar")
+    } else if lower.starts_with(HOOK_DENIED) && !msg.contains(BLOCKED) {
+        Some("a conferência do leme recusou a chamada")
+    } else {
+        None
+    }
+}
+
+/// Traduz um erro final do `agy` para português quando for recusa pré-execução conhecida,
+/// anexando `", e nada saiu"` apenas numa ação aprovada cuja escrita ainda não passou pelo portão.
+fn format_agy_result_error(err: String, action: bool, allowed: u64) -> String {
+    match agy_error_pt(&err) {
+        Some(pt) if action && allowed == 0 => format!("{pt}, e nada saiu"),
+        Some(pt) => pt.into(),
+        None => err,
+    }
+}
+
+/// Acompanha as chamadas de ferramenta de uma ação aprovada no `agy`: separa tropeços pré-execução
+/// (parâmetro a mais, nome errado, outra ferramenta, segunda chamada bloqueada pelo portão) da
+/// escrita real no conector, sem nunca mascarar erro real pós-portão nem escrita sem marca do portão.
+#[derive(Default)]
+struct AgyAction {
+    writes: std::collections::HashSet<u64>,
+    write_ok: Vec<String>,
+    write_err: Option<String>,
+    stumbles: Vec<String>,
+}
+
+impl AgyAction {
+    fn observe(&mut self, v: &Value, ev: &crate::agy::AgyEvent) {
+        track_write(v, ev, &mut self.writes);
+        if let crate::agy::AgyEvent::ToolDone {
+            raw_name,
+            canonical_name,
+            output,
+            is_error,
+            ..
+        } = ev
+        {
+            if is_external_mcp(raw_name, canonical_name) {
+                if !is_error {
+                    if !output.is_empty() {
+                        self.write_ok.push(output.clone());
+                    }
+                } else if is_pre_exec_error(v, output, *is_error) {
+                    if !output.is_empty() {
+                        self.stumbles.push(output.clone());
+                    }
+                } else if self.write_err.is_none() {
+                    self.write_err = Some(if output.is_empty() {
+                        "erro na ferramenta".into()
+                    } else {
+                        output.clone()
+                    });
+                }
+            } else if *is_error && !output.is_empty() {
+                self.stumbles.push(output.clone());
+            }
+        }
+    }
+
+    fn finish(mut self, out: &mut WorkerOut) {
+        out.unmarked = self.writes.len() as u64 > out.allowed;
+        if !self.write_ok.is_empty() {
+            out.results = self.write_ok;
+            out.refused = None;
+            if !out.unmarked {
+                out.error = None;
+            }
+        } else if let Some(err) = self.write_err {
+            out.refused = Some(err.clone());
+            out.results = vec![err];
+        } else if out.allowed == 0
+            && let Some(last) = self.stumbles.pop()
+        {
+            if last.contains(BLOCKED) {
+                if out.error.as_deref()
+                    == Some("uma ferramenta foi recusada pelas permissões do agy")
+                {
+                    out.error = None;
+                }
+                out.results = vec![last];
+            } else if let Some(pt) = agy_error_pt(&last) {
+                out.error
+                    .get_or_insert_with(|| format!("{pt}, e nada saiu"));
+            } else {
+                out.results = vec![last];
+            }
+        }
+    }
+}
+
 /// Guarda o passo de cada chamada a um conector que pode ter saído do `agy` (numa ação aprovada, a
 /// escrita). Sai da conta só a que ele mesmo recusou antes de rodar: essa vem sem `output`.
 fn track_write(v: &Value, ev: &crate::agy::AgyEvent, writes: &mut std::collections::HashSet<u64>) {
     use crate::agy::AgyEvent::{ToolActive, ToolDone};
-    let outside = |raw: &str, canonical: &str| {
-        canonical.starts_with("mcp__") && !canonical.starts_with("mcp__leme__")
-            || raw.starts_with("mcp_") && !raw.starts_with("mcp_leme_")
-    };
     match ev {
         ToolActive {
             step_index,
             raw_name,
             canonical_name,
             ..
-        } if outside(raw_name, canonical_name) => {
+        } if is_external_mcp(raw_name, canonical_name) => {
             writes.insert(*step_index);
         }
         ToolDone {
@@ -1625,18 +1790,8 @@ fn track_write(v: &Value, ev: &crate::agy::AgyEvent, writes: &mut std::collectio
             output,
             is_error,
             ..
-        } if outside(raw_name, canonical_name) => {
-            let never_ran = *is_error
-                && v["step_update"]["tool_info"]["output"].is_null()
-                && [
-                    HOOK_DENIED,
-                    "permission check failed",
-                    "invalid arguments",
-                    "unknown tool",
-                ]
-                .iter()
-                .any(|r| output.starts_with(r));
-            if never_ran {
+        } if is_external_mcp(raw_name, canonical_name) => {
+            if is_pre_exec_error(v, output, *is_error) {
                 writes.remove(step_index);
             } else {
                 writes.insert(*step_index);
@@ -2128,6 +2283,429 @@ mod tests {
         let v: Value =
             serde_json::from_str(&std::fs::read_to_string(settings.path()).unwrap()).unwrap();
         crate::brain::tests::only_leme(&v);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// No `agy`, tropeços pré-execução do modelo (parâmetro a mais, nome errado, outra ferramenta
+    /// bloqueada pelo hook, segunda chamada bloqueada pelo portão) não transformam uma escrita
+    /// bem-sucedida em «incerta»; erro real do conector pós-portão e escrita sem marca continuam
+    /// «incerta»; e recusa pré-execução em inglês vira mensagem em português.
+    #[test]
+    fn agy_action_stumbles_before_or_after_write_keep_success_and_invariants() {
+        let mcp_active = |step: u64, tool: &str| {
+            json!({
+                "event": "step_update",
+                "step_update": {
+                    "step_index": step,
+                    "state": "ACTIVE",
+                    "step_type": "tool",
+                    "tool_name": "call_mcp_tool",
+                    "tool_info": {
+                        "name": "call_mcp_tool",
+                        "parameters": {"ServerName": "slack", "ToolName": tool, "Arguments": {}}
+                    }
+                }
+            })
+        };
+        let mcp_err = |step: u64, tool: &str, msg: &str, with_output: bool| {
+            let mut info = json!({
+                "name": "call_mcp_tool",
+                "parameters": {"ServerName": "slack", "ToolName": tool, "Arguments": {}},
+                "error": {"type": "TOOL_ERROR", "message": msg}
+            });
+            if with_output {
+                info["output"] = json!(msg);
+            }
+            json!({
+                "event": "step_update",
+                "step_update": {
+                    "step_index": step,
+                    "state": "ERROR",
+                    "step_type": "tool",
+                    "tool_name": "call_mcp_tool",
+                    "tool_info": info
+                }
+            })
+        };
+        let mcp_ok = |step: u64, tool: &str, output: &str| {
+            json!({
+                "event": "step_update",
+                "step_update": {
+                    "step_index": step,
+                    "state": "DONE",
+                    "step_type": "tool",
+                    "tool_name": "call_mcp_tool",
+                    "tool_info": {
+                        "name": "call_mcp_tool",
+                        "parameters": {"ServerName": "slack", "ToolName": tool, "Arguments": {}},
+                        "output": output
+                    }
+                }
+            })
+        };
+        let other_err = |step: u64, raw: &str, msg: &str| {
+            json!({
+                "event": "step_update",
+                "step_update": {
+                    "step_index": step,
+                    "state": "ERROR",
+                    "step_type": "tool",
+                    "tool_name": raw,
+                    "tool_info": {
+                        "name": raw,
+                        "parameters": {},
+                        "error": {"type": "TOOL_ERROR", "message": msg}
+                    }
+                }
+            })
+        };
+        let run_seq = |events: Vec<Value>, allowed: u64| {
+            let mut act = AgyAction::default();
+            for v in events {
+                let ev = crate::agy::parse_event(&v).unwrap();
+                act.observe(&v, &ev);
+            }
+            let mut out = WorkerOut {
+                allowed,
+                ..WorkerOut::default()
+            };
+            act.finish(&mut out);
+            out
+        };
+        let ok_body = r#"{"link":"https://exemplo.invalid/m/1"}"#;
+
+        // 1. Parâmetro a mais negado pelo hook, depois escrita aprovada com sucesso.
+        let out = run_seq(
+            vec![
+                mcp_active(1, "slack_send_message"),
+                mcp_err(
+                    1,
+                    "slack_send_message",
+                    "tool call denied by pre-tool hook: portão do leme: «reply_broadcast» não foi aprovado",
+                    false,
+                ),
+                mcp_active(2, "slack_send_message"),
+                mcp_ok(2, "slack_send_message", ok_body),
+            ],
+            1,
+        );
+        assert!(!out.unmarked && out.refused.is_none(), "{out:?}");
+        assert_eq!(
+            written(&out, None, "o enviador", "enviar", "a mensagem", "em #loja").unwrap(),
+            ok_body
+        );
+
+        // 2. Nome de ferramenta errado e erro de argumentos em inglês, depois acerto.
+        let out = run_seq(
+            vec![
+                other_err(1, "slack_post", "unknown tool: slack_post"),
+                mcp_active(2, "slack_send_message"),
+                mcp_err(
+                    2,
+                    "slack_send_message",
+                    "invalid arguments: additional properties not allowed",
+                    false,
+                ),
+                mcp_active(3, "slack_send_message"),
+                mcp_ok(3, "slack_send_message", ok_body),
+            ],
+            1,
+        );
+        assert!(!out.unmarked && out.refused.is_none(), "{out:?}");
+        assert_eq!(
+            written(&out, None, "o enviador", "enviar", "a mensagem", "em #loja").unwrap(),
+            ok_body
+        );
+
+        // 3. Outra ferramenta negada pelo hook antes de acertar a escrita.
+        let out = run_seq(
+            vec![
+                other_err(
+                    1,
+                    "read_file",
+                    "tool call denied by pre-tool hook: portão do leme: «read_file» não roda aqui",
+                ),
+                mcp_active(2, "slack_send_message"),
+                mcp_ok(2, "slack_send_message", ok_body),
+            ],
+            1,
+        );
+        assert!(!out.unmarked && out.refused.is_none(), "{out:?}");
+        assert_eq!(
+            written(&out, None, "o enviador", "enviar", "a mensagem", "em #loja").unwrap(),
+            ok_body
+        );
+
+        // 4. Escrita chamada 2 vezes: a 1ª passou e voltou certa, a 2ª o portão bloqueou.
+        let out = run_seq(
+            vec![
+                mcp_active(1, "slack_send_message"),
+                mcp_ok(1, "slack_send_message", ok_body),
+                mcp_active(2, "slack_send_message"),
+                mcp_err(
+                    2,
+                    "slack_send_message",
+                    "tool call denied by pre-tool hook: portão do leme: esta ação já rodou uma vez",
+                    false,
+                ),
+            ],
+            1,
+        );
+        assert!(!out.unmarked && out.refused.is_none(), "{out:?}");
+        assert_eq!(
+            written(&out, None, "o enviador", "enviar", "a mensagem", "em #loja").unwrap(),
+            ok_body
+        );
+
+        // 5. Erro real do conector pós-portão (timeout/502) continua «incerta».
+        let out = run_seq(
+            vec![
+                other_err(1, "slack_post", "unknown tool: slack_post"),
+                mcp_active(2, "slack_send_message"),
+                mcp_err(
+                    2,
+                    "slack_send_message",
+                    "MCP error -32001: Request timed out",
+                    false,
+                ),
+            ],
+            1,
+        );
+        assert!(!out.unmarked, "{out:?}");
+        let err =
+            written(&out, None, "o enviador", "enviar", "a mensagem", "em #loja").unwrap_err();
+        assert!(
+            matches!(
+                err.downcast_ref::<crate::actions::Halt>(),
+                Some(crate::actions::Halt::Unsure(w)) if w.contains("Request timed out")
+            ),
+            "{err}"
+        );
+
+        // 6. Escrita executada sem marca do portão (hook falhou na escrita) continua «incerta».
+        let out = run_seq(
+            vec![
+                mcp_active(1, "slack_send_message"),
+                mcp_ok(1, "slack_send_message", ok_body),
+            ],
+            0,
+        );
+        assert!(out.unmarked, "{out:?}");
+        let err =
+            written(&out, None, "o enviador", "enviar", "a mensagem", "em #loja").unwrap_err();
+        assert!(
+            matches!(
+                err.downcast_ref::<crate::actions::Halt>(),
+                Some(crate::actions::Halt::Unsure(w)) if w.contains("pode ter sido enviada")
+            ),
+            "{err}"
+        );
+
+        // 7. Tropeço em inglês sem nunca passar pelo portão vira falha em português (não «incerta»).
+        for (raw_msg, expected_pt) in [
+            (
+                "invalid arguments: unknown field foo",
+                "parâmetros inválidos",
+            ),
+            ("unknown tool: slack_post", "não existe"),
+            ("permission check failed: denied", "permissão do agy"),
+        ] {
+            let out = run_seq(
+                vec![
+                    mcp_active(1, "slack_send_message"),
+                    mcp_err(1, "slack_send_message", raw_msg, false),
+                ],
+                0,
+            );
+            assert!(!out.unmarked, "{raw_msg}: {out:?}");
+            let err =
+                written(&out, None, "o enviador", "enviar", "a mensagem", "em #loja").unwrap_err();
+            assert!(
+                err.downcast_ref::<crate::actions::Halt>().is_none(),
+                "{raw_msg}: {err}"
+            );
+            let s = err.to_string();
+            assert!(s.contains(expected_pt), "{raw_msg}: {s}");
+            assert!(
+                !s.contains("invalid arguments") && !s.contains("unknown tool"),
+                "{s}"
+            );
+        }
+
+        // 8. Erro do conector ("Permission denied: missing_scope") com `output: null` e `allowed == 0`
+        // (hook falhou na escrita) NÃO remove o passo de `writes` -> `out.unmarked == true` -> `Halt::Unsure`.
+        let out = run_seq(
+            vec![
+                mcp_active(1, "slack_send_message"),
+                mcp_err(
+                    1,
+                    "slack_send_message",
+                    "Permission denied: missing_scope",
+                    false,
+                ),
+            ],
+            0,
+        );
+        assert!(out.unmarked, "{out:?}");
+        let err =
+            written(&out, None, "o enviador", "enviar", "a mensagem", "em #loja").unwrap_err();
+        assert!(
+            matches!(
+                err.downcast_ref::<crate::actions::Halt>(),
+                Some(crate::actions::Halt::Unsure(w)) if w.contains("pode ter sido enviada")
+            ),
+            "{err}"
+        );
+
+        // 9. O mesmo erro do conector com `allowed == 1` fica em `out.refused` e aparece na `Halt::Unsure`
+        // sem ser engolido como tropeço pré-execução.
+        let out = run_seq(
+            vec![
+                mcp_active(1, "slack_send_message"),
+                mcp_err(
+                    1,
+                    "slack_send_message",
+                    "Permission denied: missing_scope",
+                    false,
+                ),
+            ],
+            1,
+        );
+        assert!(!out.unmarked, "{out:?}");
+        assert_eq!(
+            out.refused.as_deref(),
+            Some("Permission denied: missing_scope")
+        );
+        let err =
+            written(&out, None, "o enviador", "enviar", "a mensagem", "em #loja").unwrap_err();
+        assert!(
+            matches!(
+                err.downcast_ref::<crate::actions::Halt>(),
+                Some(crate::actions::Halt::Unsure(w)) if w.contains("Permission denied: missing_scope")
+            ),
+            "{err}"
+        );
+
+        // 10. Erro do conector que apenas CONTÉM a frase de hook (não começa com ela) nunca remove `writes`.
+        let out = run_seq(
+            vec![
+                mcp_active(1, "slack_send_message"),
+                mcp_err(
+                    1,
+                    "slack_send_message",
+                    "MCP error: tool call denied by pre-tool hook",
+                    false,
+                ),
+            ],
+            0,
+        );
+        assert!(out.unmarked, "{out:?}");
+
+        // 11. `format_agy_result_error` só anexa `", e nada saiu"` em ação aprovada antes do portão.
+        assert_eq!(
+            format_agy_result_error("unknown tool: x".into(), false, 0),
+            "o modelo chamou uma ferramenta que não existe"
+        );
+        assert_eq!(
+            format_agy_result_error("unknown tool: x".into(), true, 1),
+            "o modelo chamou uma ferramenta que não existe"
+        );
+        assert_eq!(
+            format_agy_result_error("unknown tool: x".into(), true, 0),
+            "o modelo chamou uma ferramenta que não existe, e nada saiu"
+        );
+        assert_eq!(
+            format_agy_result_error("Permission denied: missing_scope".into(), true, 0),
+            "Permission denied: missing_scope"
+        );
+    }
+
+    /// `prove_hook` encerra o processo filho mesmo se a escrita no stdin falhar, e tanto o custo da
+    /// prova quanto o custo dos passos do trabalhador no `agy` entram em `out.cost`.
+    #[test]
+    fn prove_hook_kills_process_on_write_error_and_counts_cost() {
+        crate::brain::tests::use_fake_agy();
+        let tmp = std::env::temp_dir().join(format!("leme-prove-hook-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let piped = |mut c: Command| {
+            c.current_dir(&tmp)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null());
+            c
+        };
+        // 1. Custo da prova contabilizado quando a prova passa.
+        let (res, cost) = prove_hook(
+            piped(crate::agy::cli()),
+            "PROVA_OK",
+            Duration::from_secs(10),
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(res, Ok(()));
+        assert!(cost > 0.05, "custo da prova não contabilizado: {cost}");
+
+        // 2. Processo encerrado mesmo com stdin fechado/quebrado (sem travar nem vazar processo).
+        let big_nonce = "x".repeat(256 * 1024);
+        let mut exit_cmd = piped(crate::agy::cli());
+        exit_cmd.arg("--sai-ja");
+        let _ = prove_hook(exit_cmd, &big_nonce, Duration::from_secs(5), &|| false);
+
+        #[cfg(unix)]
+        {
+            let pid_file =
+                std::env::temp_dir().join(format!("leme-prove-kill-{}.pid", std::process::id()));
+            let _ = std::fs::remove_file(&pid_file);
+            let mut sh_cmd = piped(Command::new("sh"));
+            sh_cmd
+                .args(["-c", "echo $$ > \"$1\"; exec 0<&-; exec sleep 30", "_"])
+                .arg(&pid_file);
+            let t0 = Instant::now();
+            let err = prove_hook(sh_cmd, &big_nonce, Duration::from_secs(5), &|| false);
+            assert!(err.is_err(), "esperava erro de escrita no stdin: {err:?}");
+            assert!(t0.elapsed() < Duration::from_secs(4), "prove_hook travou");
+            let pid = std::fs::read_to_string(&pid_file).unwrap();
+            let pid = pid.trim();
+            let alive = Command::new("kill")
+                .args(["-0", pid])
+                .status()
+                .is_ok_and(|s| s.success());
+            let _ = std::fs::remove_file(&pid_file);
+            assert!(!alive, "processo {pid} ficou vivo após erro no stdin");
+        }
+
+        // 3. Custo da prova entra em `out.cost` no `run_watched_agy` (mesmo se a prova falhar), e
+        // o custo dos passos do trabalhador entra em `out.cost`.
+        let mut cfg = crate::fronts::tests::config("agy-cost");
+        cfg.backend = crate::config::Backend::Agy;
+        let kind = Kind {
+            model: "hydrogen",
+            effort: "high",
+            cap_usd: 1.0,
+            deadline: Duration::from_secs(15),
+            task: None,
+            connector: "",
+        };
+        let worker_rule = json!({"ferramentas": ["Read"], "pastas": ["/src/loja"], "repos": []});
+        let worker_out = run(&cfg, &kind, "CARO", &worker_rule).unwrap();
+        assert!(
+            worker_out.cost > 5.0,
+            "custo do trabalhador agy não entrou: {}",
+            worker_out.cost
+        );
+        // Com `entrada`, roda `prove_hook`; sem hook válido no binário de teste, a prova falha mas o
+        // custo dela ainda precisa somar em `out.cost`.
+        let action_rule = json!({
+            "ferramentas": ["mcp__claude_ai_Slack__slack_send_message"],
+            "entrada": {"channel_id": "C1", "message": "oi"}
+        });
+        let action_out = run(&cfg, &kind, "Você é o enviador do leme", &action_rule).unwrap();
+        assert!(
+            action_out.cost > 0.05,
+            "custo da prova não entrou em out.cost: {action_out:?}"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 }
