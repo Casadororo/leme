@@ -487,7 +487,8 @@ fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
                 out.push((true, grant(MERGE, pr.unwrap_or(repo.into()))));
             }
         }
-        if out[from..].iter().any(|(yes, g)| *yes && merges(g)) {
+        // Só a frase que não proíbe nada é citação: «faz o merge e para por aí com o #13» proíbe.
+        if !stops && !at_pr && out[from..].iter().any(|(yes, g)| *yes && merges(g)) {
             let cited = out[from..].iter_mut();
             for (_, g) in cited.filter(|(yes, g)| !yes && g.acao == MERGE) {
                 g.mais = ECHO.into();
@@ -2637,6 +2638,20 @@ mod tests {
             "faz o merge com bypass. Deixa o merge pra amanhã.",
         ] {
             assert!(!after(said), "{said}");
+        }
+        // Numa frase só, a ordem e a proibição convivem: o bypass dado ao PR proibido cai.
+        for said in [
+            "faz o merge, mas o do #13 não",
+            "faz o merge do #12, o do #13 não",
+            "faz o merge e para por aí com o #13",
+        ] {
+            let mut c = contract(&[grant(BYPASS, "acme/loja#13")]);
+            hear(&mut c, said);
+            assert!(
+                c.pode.iter().all(|g| g.acao != BYPASS),
+                "{said}: {:?}",
+                c.pode
+            );
         }
         assert!(!no_merge("o botão tem de aparecer. Não faz bypass"));
         assert!(!no_merge("não quero que o leme segure o bypass"));
