@@ -9,10 +9,14 @@ use serde_json::{Value, json};
 
 /// O `gh` (ou o de `LEME_GH`, nos testes e no demo), rodando na `run/` do leme.
 fn gh(cfg: &Config, args: &[&str]) -> Res<String> {
+    gh_in(&cfg.data_dir.join("run"), args)
+}
+
+fn gh_in(dir: &std::path::Path, args: &[&str]) -> Res<String> {
     let prog = std::env::var("LEME_GH").unwrap_or_else(|_| "gh".into());
     let out = crate::platform::program(&prog)
         .args(args)
-        .current_dir(cfg.data_dir.join("run"))
+        .current_dir(dir)
         .output()
         .map_err(|e| format!("não rodei o gh: {e}"))?;
     if !out.status.success() {
@@ -49,6 +53,15 @@ fn view(cfg: &Config, repo: &str, n: u64) -> Res<Value> {
         ],
     )?;
     Ok(serde_json::from_str(&out)?)
+}
+
+/// De qual PR é este merge, para o portão de um trabalho: o número, a branch e quando foi criado.
+pub fn head(dir: &std::path::Path, repo: &str, pr: &str) -> Res<Value> {
+    let what = "number,headRefName,createdAt";
+    Ok(serde_json::from_str(&gh_in(
+        dir,
+        &["pr", "view", pr, "--repo", repo, "--json", what],
+    )?)?)
 }
 
 /// O CI do PR pelo `statusCheckRollup`: `vermelho` se algum falhou, `rodando` se algum não acabou,

@@ -52,6 +52,11 @@ pub fn is(args: &Value) -> bool {
     args["melhoria"] == true
 }
 
+/// Ele vai até o merge?
+pub fn merges(args: &Value) -> bool {
+    args["pode"].as_array().is_some_and(|p| !p.is_empty())
+}
+
 /// O que a conversa diz do próprio leme. Sem o repositório dele entre as pastas, ele só anota.
 pub fn guide(cfg: &Config) -> String {
     let Some((name, _)) = repo(cfg) else {
@@ -97,8 +102,12 @@ pub fn fill(cfg: &Config, turn: &Value, quote: &str, args: &mut Value) -> Res<()
     if args["itens"].as_array().is_none_or(|i| i.len() < 2) {
         args["itens"] = Value::Null;
     }
-    // Só o PR que este trabalho abrir, neste repositório.
-    args["pode"] = json!([{"acao": "merge", "alvo": args["repo"]}]);
+    // Só o PR que este trabalho abrir, neste repositório, e se ele não disse que o merge é dele.
+    let said: Vec<&str> = crate::actions::messages(turn).into_iter().collect();
+    args["pode"] = match crate::outward::no_merge(&said.join("\n\n")) {
+        true => json!([]),
+        false => json!([{"acao": "merge", "alvo": args["repo"]}]),
+    };
     Ok(())
 }
 
@@ -174,7 +183,7 @@ pub fn brief(cfg: &Config, args: &Value, scene: &Path) -> String {
         })
         .collect();
     // Começado de outro jeito (`leme trabalho`), ele para no PR.
-    let far = match args["pode"].is_array() {
+    let far = match merges(args) {
         true => {
             "\n## Até onde ir\n\nO operador aprovou este pedido num cartão que diz que ele vai até o fim: abra o \
              PR, siga a revisão que este repositório pede e faça o merge do seu PR com o CI verde, sem \

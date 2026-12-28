@@ -108,7 +108,8 @@ núcleo, com teste.
   pânico, a morte por sinal, o executável sumido, uma saída que não é JSON ou o prazo estourado, a
   ferramenta roda como se não houvesse portão (medido em sessões reais, 2.1.355). Então, em toda sessão
   com portão (`worker::hook`):
-  - toda saída do hook que não é 0 vira 2 (`|| exit 2`);
+  - toda falha do hook recusa a ferramenta, também o prazo estourado (`"onFailure": "block"`); num Claude Code
+    anterior ao 2.1.295, que não o conhece, toda saída que não é 0 vira 2 (`|| exit 2`);
   - o portão responde «não» sozinho em 10 s, contados do começo dele, e também quando entra em pânico; o
     prazo do hook na configuração é de 60 s. No `agy`, o mesmo «não», em JSON, antes dos 30 s dele;
   - a sessão só abre se o portão recusar uma pergunta de teste;
@@ -227,6 +228,27 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
   com outro nome volta ao modelo uma vez, para ele dizer se é o que espera, e um «sim» com outro nome nunca
   começa o que está no cartão. Depois que o CLI começou, nenhuma falha do leme vira erro: ele diz que
   começou e o que não conseguiu gravar.
+
+## As travas de um trabalho (`src/outward.rs`)
+
+O que elas cobrem, as medidas e o que fica de fora estão em `docs/desenho.md`, «As travas de um trabalho».
+
+- **O trabalho não faz sozinho** merge, escrita na branch principal, release, tag, deploy nem escrita por
+  conector, e não lê segredo. Quem recusa é o portão, em toda chamada, também na dos subagentes e depois de acordar.
+- **A permissão nasce só das palavras do operador,** com a ação e o alvo, e quem a grava é o núcleo. O texto do
+  modelo (o briefing, os itens, a entrega), o que uma ferramenta devolve e o que o operador cita de outra pessoa não
+  liberam nada. A frase que cita o merge ou o deploy e não está na lista («não faz o merge», «o merge eu
+  faço») a tira.
+- **Só uma lista curta de frases exatas libera** o merge («leva até o merge», «faz o merge do #12») e o deploy («sobe em
+  homologação»). Não acrescente leitura de frase: o que não casa custa um clique. Mensagem, card, release, tag e
+  escrita na branch principal só saem do clique.
+- **«Até o merge» vale para o PR que o trabalho abriu:** criado depois do começo dele, de uma branch que ele
+  subiu. Outro PR, só com o número dito.
+- **A recusa não vira pergunta.** O trabalho segue e entrega; o leme mostra o que segurou, e um clique libera
+  aquilo e nada mais.
+- **O trabalho não escreve a própria permissão:** os arquivos da pasta `tarefas/` e o `travas.toml` são recusados,
+  e outra sessão do Claude Code só sobe com as mesmas travas.
+- **Isto segura o caminho normal do modelo,** e não um script escrito para contornar.
 
 ## Melhorar o leme (`src/improve.rs`)
 

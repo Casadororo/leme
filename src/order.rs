@@ -200,8 +200,8 @@ fn stops(said: &[(String, usize)]) -> bool {
                 || said.last().is_some_and(|w| w.0 == "depois"))
 }
 
-const NO: &[&str] = &["não", "nao", "nem", "nunca"];
-const WAIT: &[&str] = &["espera", "espere", "aguarda", "aguarde"];
+pub const NO: &[&str] = &["não", "nao", "nem", "nunca"];
+pub const WAIT: &[&str] = &["espera", "espere", "aguarda", "aguarde"];
 const DROP: &[&str] = &[
     "cancela", "cancele", "esquece", "esqueça", "esqueca", "deixa", "para", "pare",
 ];
@@ -826,6 +826,61 @@ mod tests {
         let warning = actions::warning(&actions::get(&c, 2).unwrap()).unwrap();
         assert!(warning.contains(said), "o que ele disse de fato: {warning}");
         assert_eq!(started(&repo), 0);
+        // Trocar a frase do cartão não tira o merge que ele diz.
+        actions::edit_text(&c, &cfg, 2, "A lista passa a recolher sozinha.").unwrap();
+        let p = actions::get(&c, 2).unwrap();
+        assert_eq!(actions::shown(&p), "A lista passa a recolher sozinha.");
+        // A não ser que a frase o proíba, e aí o cartão e o briefing não o prometem.
+        let mut own = p.clone();
+        for text in [
+            "A lista passa a recolher, sem merge.",
+            "A lista passa a recolher. O merge eu faço.",
+        ] {
+            let id = actions::propose(&c, &cfg, "trabalho", &p.args, "x", false).unwrap();
+            actions::edit_text(&c, &cfg, id, text).unwrap();
+            own = actions::get(&c, id).unwrap();
+            assert_eq!(own.args["pode"], json!([]), "{text}");
+        }
+        assert!(!improve::brief(&cfg, &own.args, &cfg.data_dir).contains("Até onde ir"));
+        assert!(improve::brief(&cfg, &p.args, &cfg.data_dir).contains("Até onde ir"));
+        actions::open_turn(&cfg, "geral", said).unwrap();
+        actions::also_at(&actions::turn_path(&cfg), "z", "não faz o merge").unwrap();
+        let mut args = p.args.clone();
+        improve::fill(&cfg, &actions::turn(&cfg).unwrap(), said, &mut args).unwrap();
+        assert_eq!(args["pode"], json!([]));
+        // O Enter dele é a permissão do merge, e só dele, com as duas travas também na sessão que o trabalho abrir.
+        agents::launch(&cfg, &p.args).unwrap();
+        let mut files = std::fs::read_dir(tasks::dir(&cfg)).unwrap().flatten();
+        let gate = files.find(|f| f.path().to_string_lossy().ends_with(".portao.json"));
+        let gate = gate.unwrap().path();
+        let read = |p: &std::path::Path| -> Value {
+            serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+        };
+        let rule = read(&gate);
+        let task = std::path::PathBuf::from(rule["trabalho"].as_str().unwrap());
+        assert_eq!(
+            json!(crate::contract::load(&task).unwrap().pode),
+            json!([{"acao": "merge", "alvo": "acme/remo"}])
+        );
+        for ext in ["ajustes.json", "trava.json"] {
+            let hooks = read(&task.with_extension(ext))["hooks"]["PreToolUse"].to_string();
+            assert!(
+                hooks.contains("portao") && hooks.contains("conferir"),
+                "{hooks}"
+            );
+        }
+        let run = |cmd: &str| {
+            let call = json!({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": repo});
+            crate::outward::gate(&gate, &rule, &call)
+        };
+        // O `gh` do leme na frente do verdadeiro se chama pelo nome.
+        for cmd in [
+            "gh pr view 12",
+            "gh pr create --title x --body-file corpo.md",
+        ] {
+            assert_eq!(run(cmd), Ok(()), "{cmd}");
+        }
+        assert!(run("kamal deploy").is_err());
         // Um cartão de antes desta versão não traz a marca, e o trabalho dele também sobe com a trava.
         let mut old = p.args.clone();
         for k in ["melhoria", "cena", "imagens", "pode", "disse"] {

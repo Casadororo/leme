@@ -205,7 +205,7 @@ fn fake_gh(args: &[String]) {
             // O 9 é um PR antigo, de outra pessoa.
             let year = if n == "9" { 2020 } else { 2026 };
             out(&format!(
-                "{{\"number\":{n},\"createdAt\":\"{year}-12-15T12:00:00Z\",\"state\":\"{state}\",\"headRefOid\":\"{head}\",\"title\":\"Dedup na importação em lote\",\"isDraft\":{draft},\"statusCheckRollup\":[{{\"status\":\"COMPLETED\",\"conclusion\":\"{ci}\"}}]}}"
+                "{{\"number\":{n},\"headRefName\":\"feat/frete\",\"createdAt\":\"{year}-12-15T12:00:00Z\",\"state\":\"{state}\",\"headRefOid\":\"{head}\",\"title\":\"Dedup na importação em lote\",\"isDraft\":{draft},\"statusCheckRollup\":[{{\"status\":\"COMPLETED\",\"conclusion\":\"{ci}\"}}]}}"
             ));
         }
         // Os PRs de uma branch: os que o teste pôs em `pr-list.json`.
