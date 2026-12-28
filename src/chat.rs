@@ -53,6 +53,8 @@ pub const OFFLINE_EVERY: Duration = Duration::from_secs(20);
 static OFFLINE: AtomicBool = AtomicBool::new(false);
 /// Parado, o motor olha o banco por eventos novos (os vigias gravam de outra thread).
 const EVENTS_EVERY: Duration = Duration::from_secs(1);
+/// Com a conversa de um trabalho aberta, de quanto em quanto tempo se lê o que ele disse de novo.
+const LISTEN_EVERY: Duration = Duration::from_millis(250);
 /// Depois de falar com um trabalho na conversa dele, por quanto tempo a resposta não vira também uma
 /// linha na conversa principal.
 const TALKING_MS: i64 = 2 * 60_000;
@@ -855,6 +857,10 @@ pub struct Chat<'a> {
     held: Vec<String>,
     /// A conversa de cada trabalho aberto (na principal e na ficha), como a tela já a tem.
     talked: HashMap<String, Vec<tasks::Told>>,
+    /// Até onde se leu o transcript dos trabalhos abertos (`agents::listen`).
+    ears: agents::Last,
+    /// Uma conversa aberta espera resposta: vale olhar o registro dela a cada `LISTEN_EVERY`.
+    hearing: bool,
     /// A tarefa aberta numa conversa própria (`/abrir`), e a frente para onde se volta.
     opened: Option<Opened>,
     /// A ficha aberta ao lado (`In::Open`), como a tela já a tem.
@@ -1185,6 +1191,7 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
         .c
         .query_row("SELECT coalesce(max(id), 0) FROM event", [], |r| r.get(0))?;
     let (mut retired, mut looked) = (Instant::now(), Instant::now());
+    let mut listened = Instant::now();
     let mut quitting = false;
     // Os trabalhos que o leme começou: o estado deles pelo CLI, numa thread ao lado do motor (o fim
     // chama um modelo para o resumo e não pode prender a conversa), no app e na TUI.
@@ -1234,6 +1241,10 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
                     Err(e) => chat.note(Level::Warn, format!("erro: {e}")),
                 },
                 Err(RecvTimeoutError::Timeout) => {
+                    if chat.hearing && listened.elapsed() >= LISTEN_EVERY {
+                        listened = Instant::now();
+                        chat.talk();
+                    }
                     if looked.elapsed() >= EVENTS_EVERY {
                         looked = Instant::now();
                         if let Err(e) = chat.retry() {
@@ -1369,6 +1380,8 @@ impl<'a> Chat<'a> {
             recorded: HashSet::new(),
             held: Vec::new(),
             talked: HashMap::new(),
+            ears: agents::Last::default(),
+            hearing: false,
             side: None,
             about: String::new(),
             opened: None,
@@ -2561,6 +2574,7 @@ impl<'a> Chat<'a> {
             .collect();
         ids.dedup();
         self.talked.retain(|id, _| ids.contains(id));
+        self.hearing = false;
         for id in ids {
             let Ok((path, s)) = tasks::by_id(self.cfg, &id) else {
                 continue;
@@ -2568,7 +2582,13 @@ impl<'a> Chat<'a> {
             if s.task.kind != "trabalho" {
                 continue;
             }
-            let items = tasks::talk(&path, &s);
+            let mut items = tasks::talk(&path, &s);
+            // O registro só se relê enquanto há o que esperar: ele roda, ou o operador falou por último.
+            if s.task.state == "rodando" || agents::awaits(&items, time::now_ms()) {
+                self.hearing = true;
+                agents::listen(self.cfg, &mut self.ears, &path, &s);
+                items = tasks::talk(&path, &s);
+            }
             if self.talked.get(&id) != Some(&items) {
                 self.talked.insert(id.clone(), items.clone());
                 self.out(Out::Talk { id, items });
@@ -3868,9 +3888,12 @@ impl<'a> Chat<'a> {
                     .told
                     .iter()
                     .filter(|m| m.from.is_none() && m.read.is_some());
-                let got = mine.map(|m| m.at).max();
+                // Pela hora, que a mensagem editada renova; o número desempata as do mesmo milissegundo.
+                let got = mine.map(|m| (m.at, m.n)).max();
                 t.told.retain(|m| {
-                    m.from.is_none() && m.read.is_none() && (m.error.is_none() || Some(m.at) > got)
+                    m.from.is_none()
+                        && m.read.is_none()
+                        && (m.error.is_none() || Some((m.at, m.n)) > got)
                 });
             }
             if t.state == "rodando"
@@ -8671,7 +8694,8 @@ pub mod tests {
     #[test]
     fn the_side_card_talks_without_touching_the_main_conversation() {
         brain::tests::use_fake_claude();
-        let (cfg, ids) = card_ready("ficha", &["Um\n\nA."]);
+        let (mut cfg, ids) = card_ready("ficha", &["Um\n\nA."]);
+        cfg.claude_dir = cfg.data_dir.join("conta");
         for name in ["pedidos", "fretes"] {
             let card = format!("# {name}\n\nA frente {name}.\n");
             std::fs::write(fronts::cards_dir(&cfg).join(format!("{name}.md")), card).unwrap();
@@ -8832,6 +8856,27 @@ pub mod tests {
         }
         r.input(to("trabalho:b", "e isto?")).unwrap();
         let outs = unbusy(&rx);
+        // O que ele escreve no transcript chega à conversa sem a passada do acompanhamento.
+        let projects = cfg.claude_dir.join("projects/loja");
+        std::fs::create_dir_all(&projects).unwrap();
+        let line = |kind: &str, id: &str, text: &str| {
+            serde_json::json!({"type": kind, "uuid": id, "sessionId": "s-b", "timestamp": "2026-12-28T12:00:00Z",
+                "message": {"role": kind, "content": [{"type": "text", "text": text}]}})
+            .to_string()
+        };
+        let lines = [
+            line("user", "u0", "o briefing"),
+            line("user", "u1", "e isto?"),
+            line("assistant", "a1", "Isto também."),
+        ];
+        std::fs::write(projects.join("s-b.jsonl"), lines.join("\n") + "\n").unwrap();
+        r.talk();
+        assert!(
+            unbusy(&rx)
+                .iter()
+                .any(|o| matches!(o, Out::Talk { id, items }
+            if id == "trabalho:b" && items.iter().any(|m| m.text == "Isto também.")))
+        );
         let of = |id: &str| {
             outs.iter().find_map(|o| match o {
                 Out::Note { text, ws, .. } if text.contains(id) => Some(ws.as_str()),
@@ -9255,12 +9300,29 @@ pub mod tests {
         };
         let [first, second] = ["e agora?", "e o lote?"].map(String::from);
         tasks::tell(&cfg, "trabalho:s", &second).unwrap();
+        // As duas no mesmo milissegundo, como numa máquina rápida: o número desempata.
+        let mut list = tasks::told(&path);
+        let at = list[list.len() - 2].at;
+        list.last_mut().unwrap().at = at;
+        let body = serde_json::to_string(&list).unwrap();
+        std::fs::write(tasks::told_path(&path), body).unwrap();
         let t = panel(&mut r, &rx).unwrap();
         assert_eq!(going(t), [(first, None), (second.clone(), None)]);
         tasks::mark_told(&path, &[2], time::now_ms(), None).unwrap();
         tasks::mark_told(&path, &[3], time::now_ms(), Some("caiu")).unwrap();
         let t = panel(&mut r, &rx).unwrap();
-        assert_eq!(going(t), [(second, Some("caiu".to_string()))]);
+        assert_eq!(going(t), [(second.clone(), Some("caiu".to_string()))]);
+        // A de número menor, editada depois, é posterior à lida: se não chega, também aparece.
+        let mut list = tasks::told(&path);
+        let old = list.len() - 3;
+        list[old].at = list[old + 1].at + 1;
+        (list[old].read, list[old].error) = (None, Some("caiu".into()));
+        let edited = list[old].text.clone();
+        let body = serde_json::to_string(&list).unwrap();
+        std::fs::write(tasks::told_path(&path), body).unwrap();
+        let t = panel(&mut r, &rx).unwrap();
+        let failed = Some("caiu".to_string());
+        assert_eq!(going(t), [(edited, failed.clone()), (second, failed)]);
 
         // Com um cartão esperando perto, as teclas são dele, e não do trabalho.
         actions::open_turn(&cfg, "geral", "avisa o time").unwrap();

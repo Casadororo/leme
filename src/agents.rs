@@ -3202,9 +3202,7 @@ pub fn deliver(cfg: &Config, last: &mut Last) -> bool {
         let path = tasks::path(cfg, &s.task.id);
         let told = tasks::told(&path);
         let now = time::now_ms();
-        waits |= told
-            .last()
-            .is_some_and(|m| m.from.is_none() && m.error.is_none() && now - m.at < LOST_MS);
+        waits |= awaits(&told, now);
         let unread = |m: &&Told| m.from.is_none() && m.read.is_none() && m.error.is_none();
         let mine: Vec<&Told> = told.iter().filter(unread).collect();
         let Some(conversa) = s.conversa.as_deref() else {
@@ -3291,6 +3289,38 @@ fn said(cfg: &Config, s: &Saved, list: &[Told]) -> String {
         words.join("\n\n"),
         about.join(" · ")
     )
+}
+
+/// A vez de um trabalho com a conversa aberta fechou: a passada de `refresh` é agora, e de 1 s em 1 s por um
+/// tempo, porque o CLI demora a dizer que ele parou e a resposta final só entra depois disso.
+static NOW: AtomicBool = AtomicBool::new(false);
+const HURRY: Duration = Duration::from_secs(5);
+
+/// A última palavra é do operador, e a resposta ainda pode vir.
+pub fn awaits(told: &[Told], now: i64) -> bool {
+    told.last()
+        .is_some_and(|m| m.from.is_none() && m.error.is_none() && now - m.at < LOST_MS)
+}
+
+/// O que o trabalho com a conversa aberta disse desde a última olhada entra nela, sem esperar a passada de
+/// `refresh`: lê só o pedaço novo do transcript. O fim de uma vez continua sendo de `follow`, que aqui só se
+/// chama mais cedo.
+pub fn listen(cfg: &Config, last: &mut Last, path: &Path, s: &Saved) {
+    let Some(conversa) = s.conversa.as_deref() else {
+        return;
+    };
+    if cfg.backend != crate::config::Backend::Claude {
+        return;
+    }
+    let pasta = s.pasta.as_deref().unwrap_or_default();
+    let ended = |h: &Heard| h.end.as_ref().filter(|(_, over)| *over).map(|(m, _)| m.at);
+    let before = last.heard.get(conversa).and_then(ended);
+    if let Some(h) = last.hear(&cfg.claude_dir, pasta, conversa) {
+        if ended(h) > before {
+            NOW.store(true, Ordering::SeqCst);
+        }
+        failed(&s.task.id, tasks::heard(path, &h.said));
+    }
 }
 
 /// Uma passada: relê a lista do CLI (no Claude Code) e acompanha os trabalhos que ainda não
@@ -3482,8 +3512,17 @@ pub fn watch(cfg: &Config, quit: &AtomicBool) {
         (None, None, None);
     let mut sweeping: Option<std::thread::JoinHandle<()>> = None;
     let mut waits = false;
+    let mut hurry: Option<Instant> = None;
     while !quit.load(Ordering::SeqCst) {
-        let every = if waits { Duration::from_secs(1) } else { EVERY };
+        if NOW.swap(false, Ordering::SeqCst) {
+            (at, hurry) = (None, Some(Instant::now()));
+        }
+        let hurried = waits || hurry.is_some_and(|t| t.elapsed() < HURRY);
+        let every = if hurried {
+            Duration::from_secs(1)
+        } else {
+            EVERY
+        };
         if at.is_none_or(|t| t.elapsed() >= every) {
             at = Some(Instant::now());
             let _ = refresh(cfg, &mut last);
