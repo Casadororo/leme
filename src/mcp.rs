@@ -124,7 +124,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
                 "briefing": {"type": "string", "description": "o que fazer: o pedido, o que entregar e em que formato, o que é proibido, o critério de parada. O trabalho não tem a memória nem a conversa: ponha aqui o que a memória e a conversa trouxeram."},
                 "itens": {"type": "array", "description": "tudo o que o operador pediu a este trabalho, um item por pedido, sem juntar nem deixar de fora: o leme confere cada um antes de a resposta chegar a ele. Só o que ele pediu, nunca ideia sua", "items": {"type": "object", "properties": {
                     "texto": {"type": "string", "description": "o pedido, curto, como ele entenderia"},
-                    "conferir": {"type": "string", "description": "como se vê que foi feito"}}, "required": ["texto"]}},
+                    "conferir": {"type": "string", "description": "como se vê o resultado pronto (o que passa a existir ou a valer). Nunca «ou o que falta»: um relatório do que ficou por fazer não é o trabalho feito"}}, "required": ["texto"]}},
                 "ordem": {"type": "string", "description": "as palavras do operador neste turno, literais, que pediram o trabalho ou aceitaram a sua oferta"},
                 "tipo": {"type": "string", "enum": ["entender", "planejar", "implementar", "revisar"], "description": "o tipo do trabalho, que escolhe o modelo e o esforço (padrão: implementar)"},
                 "complexo": {"type": "boolean", "description": COMPLEX},
@@ -159,11 +159,11 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "retirar_cartao",
-            "description": "Tira um cartão que espera a decisão do operador, sem fazer nada: ele desistiu do pedido, ou o corrigiu e você vai propor outro no lugar. Só com as palavras dele neste turno, literais, em ordem. Um cartão não expira: sem isto, o antigo continua esperando ao lado do novo. Num turno que leu mensagens de outras pessoas é recusado: diga qual cartão ele pode recusar.",
+            "description": "Tira um cartão que espera a decisão do operador e perdeu o sentido: ele desistiu do pedido, aquilo já foi feito por outro caminho, ou ficou repetido. Não executa nada, não precisa das palavras dele e nunca peça que ele recuse no seu lugar; ele pode trazer o cartão de volta. Para corrigir um cartão, não use esta: proponha o certo com substitui.",
             "inputSchema": {"type": "object", "properties": {
                 "id": {"type": "integer", "description": "o número da proposta, como a ferramenta que a criou devolveu"},
-                "ordem": {"type": "string", "description": "as palavras do operador, literais, que desistem do pedido ou o corrigem"}},
-                "required": ["id", "ordem"]},
+                "motivo": {"type": "string", "description": "por que ele perdeu o sentido, em poucas palavras: é o que a linha do cartão mostra (ex.: «já saiu pelo outro cartão»)"}},
+                "required": ["id", "motivo"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
         },
         {
@@ -394,7 +394,33 @@ pub(crate) fn tools(cfg: &Config) -> Value {
             "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true},
         }));
     }
+    for tool in list.as_array_mut().unwrap() {
+        if REPLACERS.contains(&tool["name"].as_str().unwrap_or_default()) {
+            tool["inputSchema"]["properties"][REPLACES] = json!({"type": "integer", "description":
+                "o número do cartão que ainda espera e que este corrige: o novo entra no lugar dele, e o antigo diz que foi trocado. Use sempre que o operador corrigiu um pedido já proposto; nunca peça que ele recuse o antigo"});
+        }
+    }
     list
+}
+
+/// As ferramentas cujo cartão pode entrar no lugar de outro.
+const REPLACERS: [&str; 4] = [
+    "propor_envio",
+    "propor_merge",
+    "propor_card",
+    "mexer_no_card",
+];
+const REPLACES: &str = "substitui";
+
+/// O cartão que este troca, se o modelo disse um.
+fn replaces(args: &Value) -> Res<Option<i64>> {
+    match args.get(REPLACES) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => Ok(Some(
+            v.as_i64()
+                .ok_or("substitui é o número do cartão que espera")?,
+        )),
+    }
 }
 
 pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
@@ -567,7 +593,7 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             }
             let c = db::open(&cfg.db_path())?;
             let rationale = args["motivo"].as_str().unwrap_or_default();
-            let id = actions::propose(&c, cfg, "merge", &a, rationale, true)?;
+            let id = actions::propose_over(&c, cfg, "merge", &a, rationale, true, replaces(args)?)?;
             return Ok(format!(
                 "Proposta {id} criada. Nada foi mergeado: o cartão espera o operador, que digita {} para \
                     aprovar.",
@@ -583,7 +609,7 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             let a = cards::proposal(cfg, args)?;
             let c = db::open(&cfg.db_path())?;
             let rationale = args["motivo"].as_str().unwrap_or_default();
-            let id = actions::propose(&c, cfg, "card", &a, rationale, true)?;
+            let id = actions::propose_over(&c, cfg, "card", &a, rationale, true, replaces(args)?)?;
             return Ok(format!(
                 "Proposta {id} criada. Nada foi criado ainda: o operador vê o cartão com o texto e o quadro \
                     e decide com Enter."
@@ -604,7 +630,15 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             let a = cards::change_proposal(cfg, args)?;
             let c = db::open(&cfg.db_path())?;
             let rationale = args["motivo"].as_str().unwrap_or_default();
-            let id = actions::propose(&c, cfg, cards::CHANGE, &a, rationale, true)?;
+            let id = actions::propose_over(
+                &c,
+                cfg,
+                cards::CHANGE,
+                &a,
+                rationale,
+                true,
+                replaces(args)?,
+            )?;
             return Ok(format!(
                 "Proposta {id} criada: {} ({}). Nada foi feito: o operador decide com Enter no cartão. \
                  Diga isso em uma frase.",
@@ -722,8 +756,8 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
         }
         "retirar_cartao" => {
             let id = args["id"].as_i64().ok_or("falta id")?;
-            let order = args["ordem"].as_str().unwrap_or_default();
-            return actions::withdraw(&db::open(&cfg.db_path())?, cfg, id, order);
+            let reason = args["motivo"].as_str().unwrap_or_default();
+            return actions::withdraw(&db::open(&cfg.db_path())?, cfg, id, reason);
         }
         "dizer_ao_trabalho" => {
             // O que vai à tarefa é do operador: as palavras dele neste turno, nunca as do leme.
@@ -806,7 +840,7 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             let rationale = a["motivo"].as_str().unwrap_or_default().to_string();
             a.as_object_mut()
                 .ok_or("argumentos inválidos")?
-                .remove("motivo");
+                .retain(|k, _| k != "motivo" && k != REPLACES);
             slack::approved(&a)?;
             // De quem é o id quem diz é o Slack, e não o nome que o modelo deu.
             let a = slack::checked(cfg, a);
@@ -815,7 +849,8 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 actions::contaminate(cfg)?;
             }
             let c = db::open(&cfg.db_path())?;
-            let id = actions::propose(&c, cfg, "envio", &a, &rationale, true)?;
+            let id =
+                actions::propose_over(&c, cfg, "envio", &a, &rationale, true, replaces(args)?)?;
             let note =
                 slack::warning(&a).map_or(String::new(), |w| format!(" O cartão avisa: {w}."));
             return Ok(format!(
@@ -1723,51 +1758,121 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
-    /// O cérebro tira um cartão que espera só com as palavras do operador neste turno, e o cartão guarda
-    /// que foi o leme, com a citação. Num turno que leu texto de outras pessoas, nenhum sai.
+    /// O cérebro tira o cartão que perdeu o sentido sem as palavras do operador, também num turno que leu
+    /// texto de outras pessoas, e o operador o traz de volta como estava. O que já se decidiu não sai.
     #[test]
-    fn a_card_is_withdrawn_only_with_the_operators_words() {
+    fn a_card_is_withdrawn_with_a_reason_and_comes_back() {
         let cfg = crate::fronts::tests::config("mcp-retirar");
         cfg.ensure_data_dir().unwrap();
         let c = db::open(&cfg.db_path()).unwrap();
         actions::open_turn(&cfg, "geral", "avisa o time no canal da loja").unwrap();
         let args = json!({"canal": "C1", "texto": "oi"});
         let id = actions::propose(&c, &cfg, "envio", &args, "avisar", true).unwrap();
+        let before = actions::get(&c, id).unwrap();
         actions::close_turn(&cfg);
-        actions::open_turn(&cfg, "geral", "esquece o aviso no canal da loja").unwrap();
-        let withdraw = |ordem: &str| {
-            let r = handle(
-                &cfg,
-                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-                "params":{"name":"retirar_cartao","arguments":{"id": id, "ordem": ordem}}}),
-            )
-            .unwrap();
-            let text = r["result"]["content"][0]["text"].as_str().unwrap();
-            (r["result"]["isError"] != true, text.to_string())
+        let withdraw = |id: i64, why: &str| {
+            call(&cfg, "retirar_cartao", &json!({"id": id, "motivo": why}))
+                .map_err(|e| e.to_string())
         };
-        assert!(!withdraw("o time disse para cancelar").0);
-        assert!(!withdraw("esquece").0, "um pedaço curto não basta");
+        assert!(withdraw(id, "já saiu").unwrap_err().contains("turno"));
+        actions::open_turn(&cfg, "geral", "e o resto?").unwrap();
         actions::contaminate(&cfg).unwrap();
-        let (ok, said) = withdraw("esquece o aviso");
-        assert!(!ok && said.contains("quem o recusa"), "{said}");
-        assert_eq!(actions::waiting(&c).unwrap(), [id]);
-        actions::close_turn(&cfg);
-        actions::open_turn(&cfg, "geral", "esquece o aviso no canal da loja").unwrap();
-        assert!(withdraw("esquece o aviso").0);
+        assert!(withdraw(id, "  ").is_err(), "sem motivo, não sai");
+        withdraw(id, "já saiu\npelo outro cartão").unwrap();
         let p = actions::get(&c, id).unwrap();
         assert_eq!(
-            (p.status.as_str(), p.result.as_str()),
-            (
-                "recusada",
-                "o leme tirou, porque você disse «esquece o aviso»"
-            )
+            (p.status.as_str(), p.result.as_str(), p.pulled),
+            ("recusada", "o leme tirou: já saiu pelo outro cartão", true)
         );
-        // Curta, mas a mensagem inteira: é ele quem desiste.
-        let again = actions::propose(&c, &cfg, "envio", &args, "avisar", true).unwrap();
-        actions::open_turn(&cfg, "geral", "Esquece!").unwrap();
-        let a = json!({"id": again, "ordem": "esquece"});
-        let said = call(&cfg, "retirar_cartao", &a);
-        assert!(said.is_ok(), "{said:?}");
+        actions::restore(&c, &cfg, id).unwrap();
+        let back = actions::get(&c, id).unwrap();
+        assert_eq!(
+            (back.status.as_str(), back.args_hash, back.result.as_str()),
+            ("pendente", before.args_hash, "")
+        );
+        assert_eq!(actions::waiting(&c).unwrap(), [id]);
+        // O que roda não sai, e o que o operador recusou não volta.
+        actions::decide(&c, &cfg, id, "aprovada").unwrap();
+        assert!(withdraw(id, "já saiu").is_err());
+        assert!(actions::restore(&c, &cfg, id).is_err());
+        let other = actions::propose(&c, &cfg, "envio", &args, "avisar", true).unwrap();
+        actions::decide(&c, &cfg, other, "recusada").unwrap();
+        assert!(actions::restore(&c, &cfg, other).is_err());
+        actions::close_turn(&cfg);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O cartão de versão é um só: o tirado não volta se já há outro esperando.
+    #[test]
+    fn a_version_card_does_not_come_back_beside_another() {
+        let cfg = crate::fronts::tests::config("mcp-versao-volta");
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        actions::open_turn(&cfg, "geral", "publica a versão").unwrap();
+        let card = || {
+            let a = json!({"texto": "notas"});
+            actions::propose(&c, &cfg, crate::release::KIND, &a, "", true).unwrap()
+        };
+        let old = card();
+        actions::withdraw(&c, &cfg, old, "vou publicar depois").unwrap();
+        let new = card();
+        let said = actions::restore(&c, &cfg, old).unwrap_err().to_string();
+        assert!(said.contains("já há um cartão de versão"), "{said}");
+        actions::decide(&c, &cfg, new, "recusada").unwrap();
+        actions::restore(&c, &cfg, old).unwrap();
+        actions::close_turn(&cfg);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O trabalho começou por outro caminho: o cartão tirado dele não volta.
+    #[test]
+    fn a_pulled_work_card_stays_out_once_the_job_started() {
+        let cfg = crate::fronts::tests::config("mcp-trabalho-volta");
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        actions::open_turn(&cfg, "geral", "arruma o lote").unwrap();
+        let args = json!({"frente": "geral", "repo": "acme/loja", "nome": "lote"});
+        let id = actions::propose(&c, &cfg, "trabalho", &args, "", true).unwrap();
+        actions::withdraw(&c, &cfg, id, "vai sair pela mensagem").unwrap();
+        actions::started(&c, &cfg, &args).unwrap();
+        assert!(actions::restore(&c, &cfg, id).is_err());
+        actions::close_turn(&cfg);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// `substitui`: o novo entra e o antigo sai na mesma gravação; se o antigo já se decidiu, nada é
+    /// proposto.
+    #[test]
+    fn a_new_card_takes_the_place_of_the_one_it_corrects() {
+        let cfg = crate::fronts::tests::config("mcp-trocar");
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        actions::open_turn(&cfg, "geral", "avisa o time no canal da loja").unwrap();
+        let args = json!({"canal": "C1", "texto": "oi"});
+        let old = actions::propose(&c, &cfg, "envio", &args, "avisar", true).unwrap();
+        actions::contaminate(&cfg).unwrap();
+        let send = |over: i64| {
+            let a = json!({"canal": "C1", "texto": "oi, time", "motivo": "corrigido", "substitui": over});
+            call(&cfg, "propor_envio", &a).map_err(|e| e.to_string())
+        };
+        send(old).unwrap();
+        let p = actions::get(&c, old).unwrap();
+        assert_eq!(
+            (p.status.as_str(), p.result.as_str(), p.pulled),
+            ("recusada", "trocado pelo de baixo", true)
+        );
+        let new = actions::waiting(&c).unwrap();
+        assert_eq!(new.len(), 1);
+        assert!(
+            actions::get(&c, new[0])
+                .unwrap()
+                .args
+                .get("substitui")
+                .is_none()
+        );
+        actions::decide(&c, &cfg, new[0], "aprovada").unwrap();
+        assert!(send(new[0]).unwrap_err().contains("não espera mais"));
+        assert_eq!(actions::last_id(&c).unwrap(), new[0], "nada ficou gravado");
         actions::close_turn(&cfg);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }

@@ -25,7 +25,7 @@
 
   /* o fundo e a lateral, a folha da conversa, o que fica sobre ela, o que se destaca nela e o balão de quem escreve */
   --bg: #f3f3f4; --bg2: #ffffff; --surface: #ffffff; --surface2: #f0f0f2; --mine: #f1f1f3;
-  --fg: #1a1b1e; --dim: #62646c; --line: #e6e6e9; --edge: #888a92;
+  --fg: #1a1b1e; --dim: #62646c; --leve: #6c6e76; --line: #e6e6e9; --edge: #888a92;
   --accent: #2860cf; --accent-fg: #ffffff; --accent-soft: #e9f0fd; --prim: #1a1b1e; --prim-fg: #ffffff; --code: #a3305e;
   --warn: #8a5200; --warn-soft: #fcf0df; --warn-line: #ecc88f; --warn-full: #eb9c1c; --warn-ink: #ffffff;
   --ok: #26733a; --ok-soft: #e4f2e7; --ok-full: #3c9a56; --fail: #b3261e; --fail-soft: #fbe9e7;
@@ -37,7 +37,7 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #0e0f10; --bg2: #151618; --surface: #18191b; --surface2: #242629; --mine: #242629;
-    --fg: #e7e7ea; --dim: #9b9da5; --line: #28292d; --edge: #6f727a;
+    --fg: #e7e7ea; --dim: #9b9da5; --leve: #83858d; --line: #28292d; --edge: #6f727a;
     --accent: #6f9cf5; --accent-fg: #101216; --accent-soft: #1c2742; --prim: #ececee; --prim-fg: #18191b; --code: #ec8eb0;
     --warn: #e7b065; --warn-soft: #2f2516; --warn-line: #5a4524; --warn-full: #eb9c1c; --warn-ink: #1c1408;
     --ok: #7cc68c; --ok-soft: #1e3123; --ok-full: #57ad6d; --fail: #f2847b; --fail-soft: #3b2321;

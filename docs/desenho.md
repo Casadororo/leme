@@ -684,7 +684,9 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   não leva o resultado direto: `agents::close` espera o que passa sozinho, confere com um revisor que só lê
   (o modelo da pesquisa, até US$ 0,40), devolve o que viu que falta (até 2 vezes, e antes se nada mudou) e
   só então leva ao operador a mensagem ou a decisão que é dele. A conferência não fala com ele: o que não
-  deu para conferir fica no registro, e o item não aparece como feito. Se o trabalho devolvido não volta, a
+  deu para conferir fica no registro, e o item não aparece como feito. O revisor pode baixar o que o trabalho
+  declarou, nunca subir: o item que ele diz «em parte» ou «não feito» falta, com o motivo que ele deu, e, com uma
+  decisão dele pendente, o trabalho fica em «precisa de você». Se o trabalho devolvido não volta, a
   conversa dele diz o que ficou sem fazer. Uma vez sem item nenhum não se confere. O item que já chegou a ele fecha (`Contract::close`): o pedido
   seguinte é conferido sozinho, e o que ficou de fora só volta se ele o citar numa mensagem que peça algo: só
   perguntar («por que não rodou?») não pede. Quem não escreve nada ao operador ganha a frase de que terminou sem
@@ -951,8 +953,9 @@ não é o prazo, são estas quatro coisas:
   tecla não vale, a tecla presa nunca passa, e com o texto em edição nenhuma tecla decide. Toda tecla que
   não valeu diz por quê, no rodapé da caixa (na TUI, numa nota).
 - **Uma correção não deixa dois:** cada mensagem diz ao cérebro quais cartões esperam (o número e o
-  tipo), e `retirar_cartao` tira o antigo, só com as palavras do operador naquele turno, que o cartão
-  cita. Num turno que leu texto de outras pessoas nenhum sai: o cérebro diz qual o operador pode recusar.
+  tipo). O cartão corrigido entra com `substitui` no lugar do antigo, na mesma gravação, e o antigo vira a
+  linha «trocado pelo de baixo»; o que perdeu o sentido sai com `retirar_cartao`, com o motivo na linha. Nos
+  dois casos a linha tem «trazer de volta», e o que já se decidiu não sai.
 
 **No app (fase 3):** uma tela só. À esquerda, a barra com o trabalho; ao lado, a folha da conversa; a ficha de uma
 tarefa abre à direita dela (numa janela estreita, por cima), e a memória, os PRs e as configurações abrem num painel por cima. O visual é
