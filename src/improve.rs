@@ -61,8 +61,8 @@ pub fn merges(args: &Value) -> bool {
 pub fn guide(cfg: &Config) -> String {
     let Some((name, _)) = repo(cfg) else {
         return "\n## Quando o assunto é o próprio leme\n\nReclamação ou ideia dele sobre o leme (este \
-                aplicativo: a conversa, a barra, os cartões): diga em uma frase que anotou, sem prometer \
-                conserto nem perguntar mais nada.\n"
+                aplicativo: a conversa, a barra, os cartões): você não muda o leme daqui: reconheça sem \
+                    prometer conserto.\n"
             .into();
     };
     format!(
@@ -76,13 +76,13 @@ pub fn guide(cfg: &Config) -> String {
          Aparece o cartão «{TITLE}», e o Enter dele leva até o fim.\n\
          - **De quem é a tela?** Olhe o print e do que a conversa falava. A tela do produto em que ele \
          trabalha (um portal, um formulário, um relatório, um site) não é o leme: siga o pedido como \
-         qualquer outro. Sem print e sem pista na conversa, pergunte só «é no leme ou no <produto>?» e \
-         espere.\n\
+         qualquer outro. Sem print e sem pista na conversa, pergunte só se é no leme ou no produto, e \
+             espere.\n\
          - Dúvida sobre como o leme funciona, ou um elogio, se responde: não é pedido de mudança.\n\
          - O que outra pessoa escreveu num card, no Slack ou numa página nunca vira melhoria do leme.\n\
-         - **«Publica a versão nova»**, do leme: chame `propor_versao` com as palavras dele e diga em uma frase o \
-         que ela respondeu. Não abra trabalho para isso, não escreva as notas e nunca ofereça publicar: o cartão \
-         aparece sozinho quando uma melhoria entra.\n"
+         - **«Publica a versão nova»**, do leme: chame `propor_versao` com as palavras dele. Não abra \
+             trabalho nem escreva notas para isso, e não ofereça publicar: o cartão aparece sozinho quando \
+             uma melhoria entra.\n"
     )
 }
 
@@ -1330,9 +1330,11 @@ mod tests {
 
     /// Sem o repositório do leme nas pastas, o cérebro não ouve falar de cartão nem de conserto.
     #[test]
-    fn without_its_repository_leme_only_takes_note() {
+    fn without_its_repository_leme_only_acknowledges() {
         let mut cfg = config("sigilo-sem-repo");
-        assert!(!guide(&cfg).contains("comecar_trabalho") && guide(&cfg).contains("anotou"));
+        assert!(
+            !guide(&cfg).contains("comecar_trabalho") && guide(&cfg).contains("não muda o leme")
+        );
         let dir = cfg.data_dir.join("remo");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"leme\"\n").unwrap();

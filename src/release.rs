@@ -310,30 +310,26 @@ pub fn ask(cfg: &Config, quote: &str) -> Res<String> {
     let (repo, _) = improve::repo(cfg).ok_or("o repositório do leme não está entre as pastas")?;
     if let Some(s) = going(cfg).first() {
         return Ok(format!(
-            "A {} ainda está saindo, e outra só depois dela: diga isso em uma frase, e que a barra mostra \
-             como ela vai.",
+            "A {} ainda está saindo, e outra só depois dela; a barra mostra como ela vai.",
             s.task.title.to_lowercase()
         ));
     }
     let news = News::read(cfg, repo)?;
     if news.changes.is_empty() {
         return Ok(format!(
-            "Não há nada novo: a última versão é a {}, e nada entrou depois dela. Diga isso em uma frase.",
+            "Não há nada novo: a última versão é a {}, e nada entrou depois dela.",
             name(news.last)
         ));
     }
     let c = db::open(&cfg.db_path())?;
     if pending(&c)?.is_some_and(|p| p.args["sha"] == news.sha) {
-        return Ok(
-            "O cartão «Publicar a versão» já espera na tela, em dia: diga isso em uma frase."
-                .into(),
-        );
+        return Ok("O cartão «Publicar a versão» já espera na tela, em dia.".into());
     }
     let state = ci(cfg, repo, &news.sha)?;
     if let Ci::Red(which) = &state {
         return Ok(format!(
-            "Não dá para publicar agora: na main, {which} não passou. Nada vai acontecer sozinho. Diga isso, e \
-             que ele peça de novo quando a main estiver verde."
+            "Não dá para publicar agora: na main, {which} não passou. Nada vai acontecer sozinho: é preciso \
+                pedir de novo quando a main estiver verde."
         ));
     }
     let said = Ask {
@@ -351,7 +347,7 @@ pub fn ask(cfg: &Config, quote: &str) -> Res<String> {
     };
     Ok(format!(
         "O leme está juntando o que entrou e escrevendo as notas: o cartão «Publicar a versão» aparece {when}. \
-         Diga só isso, em uma frase. Não escreva as notas, não diga o número e não diga que publicou."
+         Nada foi publicado, e o número e as notas quem escreve é o leme."
     ))
 }
 

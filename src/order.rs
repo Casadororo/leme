@@ -121,7 +121,7 @@ pub fn reminder(c: &rusqlite::Connection, ws: &str) -> Res<String> {
         " Destes, o pedido do operador que ainda não começou: {}. Se a mensagem diz que ele resolveu o \
          que faltava, ou manda começar, chame comecar_trabalho com as palavras dela, o mesmo repo e o \
          mesmo nome, sem perguntar de novo. Se ele desistiu ou vai fazer ele mesmo, tire o cartão com \
-         retirar_cartao e diga em uma frase que deixou de lado. Se é dúvida ou outro assunto, nem uma \
+         retirar_cartao. Se é dúvida ou outro assunto, nem uma \
          coisa nem outra.",
         list.join("; ")
     ))
@@ -340,8 +340,8 @@ pub fn way_out(t: &Value, quote: &str, way: &str) -> Res<()> {
     let (retry, give_up) = (way == agents::RETRY, way == agents::GIVE_UP);
     if retry && actions::third_party(t) || give_up && t["contaminado"] == true {
         return Err(format!(
-            "o leme leu texto de outras pessoas, e com ele isto só vale pelo clique: diga ao operador \
-             que os botões «{}» e «{}» estão no trabalho, na tela.",
+            "o leme leu texto de outras pessoas, e com ele isto só vale pelo clique, nos botões «{}» e «{}» \
+                do trabalho, na tela.",
             agents::RETRY,
             agents::GIVE_UP
         )
@@ -364,8 +364,8 @@ pub fn way_out(t: &Value, quote: &str, way: &str) -> Res<()> {
 
 // ── O começo de um trabalho ─────────────────────────────────────────────────
 
-const WAITS: &str = "Não diga que começou: diga em uma frase que o trabalho espera o Enter no cartão, \
-     sem pedir palavra nenhuma.";
+const WAITS: &str =
+    "Nada começou ainda: o trabalho espera o Enter no cartão, e não há palavra a pedir.";
 
 /// Uma pasta fechada que o leme pode liberar: o cartão é o de liberar. A que o operador liberou só para
 /// outro trabalho está fechada para este.
@@ -568,10 +568,7 @@ fn start(
             return Err(e);
         }
         not_started(cfg)?;
-        return Ok(
-            "Ele acabou de decidir esse cartão na tela: não comece outro e diga isso em uma frase."
-                .into(),
-        );
+        return Ok("Ele acabou de decidir esse cartão na tela: não comece outro.".into());
     }
     actions::decide(c, cfg, id, "aprovada")?;
     let ran = actions::execute(c, cfg, id, |p| {
@@ -607,8 +604,8 @@ fn start(
             ))
         }
         false => Err(format!(
-            "{error} O pedido continua valendo no cartão (proposta {id}), e Enter tenta de novo. Diga o \
-             que falta; quando ele disser que resolveu, chame de novo com o mesmo nome, sem pedir \
+            "{error} O pedido continua valendo no cartão (proposta {id}), e Enter tenta de novo. Quando ele \
+                disser que resolveu o que falta, chame de novo com o mesmo nome, sem pedir \
              confirmação nem palavra."
         )
         .into()),

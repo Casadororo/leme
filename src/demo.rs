@@ -1252,9 +1252,6 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
         let line = raw
             .split_once("[leme · fim das trocas")
             .map_or(raw.as_str(), |(_, after)| after);
-        let line = line
-            .split_once("[leme · formato")
-            .map_or(line, |(before, _)| before);
         // O que o leme conta dos cartões, dos trabalhos e dos outros pedidos cita o assunto deles
         // («envio no Slack»), e não é pedido.
         let line = &*re_told.replace_all(line, "");

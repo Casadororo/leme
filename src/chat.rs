@@ -82,14 +82,6 @@ const HALF_DONE: &str = "a rede caiu no meio, e o leme já tinha começado uma a
 /// O recibo dela.
 const CUT_OFF: &str = "a rede caiu no meio";
 
-/// No fim de cada mensagem ao cérebro: o formato do leme, perto da pergunta, vence o estilo de
-/// resposta que a conta do operador força no Claude Code (medido em `docs/medidas.md`, seção 8).
-const FORMATO: &str = "[leme · formato do texto da resposta: 1 a 3 frases, sem títulos nem listas \
-                       (só com pedido de análise ou relatório, ou do que você lembra) e sem contar o \
-                       que leu ou procurou; ele vence qualquer outro estilo de resposta. Vale para o \
-                       texto, não para o trabalho: antes de responder, leia, investigue e abra a \
-                       análise que o pedido pedir]";
-
 /// Na mensagem seguinte a um turno que pensou a fundo (`brain::THINK`): o turno começa no modelo da
 /// frente, e o cérebro decide se o fio continua difícil.
 const THOUGHT: &str = "[leme · o turno anterior desta frente pensou a fundo. Se esta mensagem segue \
@@ -2938,13 +2930,11 @@ impl<'a> Chat<'a> {
         // As marcas entram aqui, diferentes para a sessão que continua e para a nova.
         let at = prompt.len();
         let web = web || task.is_some_and(|t| t.web);
-        prompt += "\n";
         let after_thought = warm.as_ref().is_some_and(|b| b.thought);
         if after_thought {
-            prompt += THOUGHT;
             prompt += "\n";
+            prompt += THOUGHT;
         }
-        prompt += FORMATO;
         // Por último, o que mais pesa na resposta. A volta de uma análise não é mensagem nova: não se junta a nada.
         let asks = if back.is_some() { 0 } else { n };
         prompt += &requests::beside(&self.c, &others, &ahead, asks, sorting, cfg.tz_hours)?;
@@ -4357,9 +4347,7 @@ impl Chat<'_> {
             return Ok(String::new());
         }
         Ok(format!(
-            "[leme · cartões que esperam a decisão do operador: {}. Eles continuam esperando: não \
-             proponha de novo o mesmo. Se ele corrigir ou desistir de um, tire-o com retirar_cartao \
-             antes de propor o novo.{}]\n",
+            "[leme · cartões que esperam a decisão do operador, já propostos: {}.{}]\n",
             list.join("; "),
             order::reminder(&self.c, ws)?
         ))
@@ -5943,7 +5931,6 @@ pub mod tests {
         ));
         r.say("e agora?").unwrap();
         assert!(!r.last_prompt.contains(FUNDO), "{}", r.last_prompt);
-        assert!(r.last_prompt.ends_with(FORMATO), "{}", r.last_prompt);
         // Um evento gravado por outro (o vigia) vira uma linha, uma vez.
         let mut seen = 0;
         r.c.execute(
@@ -6121,7 +6108,7 @@ pub mod tests {
         );
         let made = call("acme/loja#12", "pode mergear o acme/loja#12");
         assert!(
-            made.starts_with("Proposta 1 criada. O operador digita acme/loja#12"),
+            made.starts_with("Proposta 1 criada.") && made.contains("digita acme/loja#12"),
             "{made}"
         );
         actions::close_turn(&cfg);
