@@ -15,6 +15,7 @@ use crate::worker::{self, Kind};
 use crate::{Res, actions, chat, platform, redact, research, time};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -90,6 +91,9 @@ pub struct Contract {
     /// confere de novo.
     pub antes: Vec<Step>,
     pub lidas: usize,
+    /// O maior número de item já usado: um número não volta, para a prova de um não colar em outro.
+    #[serde(default)]
+    pub ultimo: u32,
 }
 
 /// Até quando o leme espera antes de acordar o agente, e por quê. Fica no disco: fechar o app não a
@@ -131,7 +135,8 @@ impl Contract {
     }
 
     pub fn add(&mut self, texto: String, conferir: Option<String>) {
-        let id = self.itens.iter().map(|i| i.id).max().unwrap_or(0) + 1;
+        let id = self.itens.iter().map(|i| i.id).fold(self.ultimo, u32::max) + 1;
+        self.ultimo = id;
         self.itens.push(Item {
             id,
             texto,
@@ -184,8 +189,26 @@ impl Contract {
     /// Na hora de conferir: o que ficou de fora e o pedido novo cita volta a ser item, e o pedido que
     /// não trouxe item nenhum é o item.
     pub fn take_new(&mut self) {
+        if self.lidas >= self.palavras.len() {
+            return;
+        }
         let new = self.words().1.join("\n\n");
-        let cited = |s: &Step| s.state == "falhou" && new.contains(s.label.trim_end_matches('.'));
+        // ponytail: duas palavras longas em comum contam como falar dele; se errar muito, quem decide
+        // passa a ser o revisor.
+        let long = |t: &str| -> HashSet<String> {
+            let words = t.to_lowercase();
+            let words = words.split(|c: char| !c.is_alphanumeric());
+            words
+                .filter(|w| w.chars().count() >= 5)
+                .map(String::from)
+                .collect()
+        };
+        let asked = long(&new);
+        let cited = |s: &Step| {
+            s.state == "falhou"
+                && (new.contains(s.label.trim_end_matches('.'))
+                    || long(&s.label).intersection(&asked).count() >= 2)
+        };
         let back: Vec<Step> = self.antes.iter().filter(|s| cited(s)).cloned().collect();
         self.antes.retain(|s| !cited(s));
         for s in back {
@@ -1032,12 +1055,15 @@ pub fn hold(c: &mut Contract, why: &str, min: i64) -> Option<Next> {
     Some(Next::Wait)
 }
 
+const UNSEEN: &str = "O que você escreveu antes não chegou ao operador: escreva de novo a resposta \
+     inteira.";
+
 /// O que o leme diz ao agente quando a espera vence.
 pub fn again(h: &Hold) -> String {
     format!(
         "{WAITED} de tentar de novo. O que impedia, nas suas palavras: «{}». Tente \
-         de novo o que ficou parado, siga com o resto e registre de novo, com todos os itens. Isto não é \
-         autorização nova.",
+         de novo o que ficou parado, siga com o resto e registre de novo, com todos os itens. {UNSEEN} \
+         Isto não é autorização nova.",
         h.porque
     )
 }
@@ -1066,7 +1092,7 @@ pub fn next(c: &mut Contract, d: Option<&Delivery>, r: &Review, folder: &str) ->
     let signal = format!("{} · {folder}", ids.join(","));
     // O resultado já tinha chegado, e ele não entregou de novo: respondeu a uma pergunta do operador, e
     // uma pergunta não faz o trabalho recomeçar.
-    let talked = c.pronta && d.is_none();
+    let talked = c.pronta && d.is_none() && r.saida != "volta";
     if missing.is_empty() || talked || c.voltas >= RETURNS || c.sinal.as_ref() == Some(&signal) {
         return settled(c, r);
     }
@@ -1086,9 +1112,9 @@ pub fn next(c: &mut Contract, d: Option<&Delivery>, r: &Review, folder: &str) ->
     Next::Return(format!(
         "{RETURNED}, e falta o que está abaixo. São itens que o operador já pediu: isto não é \
          autorização nova, não aprova nada por ele e não muda o que você pode fazer.\n\n{list}\nFaça o \
-         que falta e registre de novo; o que depende de uma decisão dele vai em `decisao`. Ele não vê \
-         esta conferência: responda sobre o pedido dele e, se algo não der para fazer, diga isso na \
-         primeira frase."
+         que falta e registre de novo; o que depende de uma decisão dele vai em `decisao`. {UNSEEN} Ele \
+         não vê esta conferência: responda sobre o pedido dele e, se algo não der para fazer, diga \
+         isso na primeira frase."
     ))
 }
 
@@ -1249,12 +1275,20 @@ mod tests {
         assert_eq!(c.words().1, ["e o frete?"]);
         assert_eq!(c.words().0, ["revisa e roda"]);
         c.take_new();
-        assert_eq!(c.list(), "1. e o frete?\n");
+        assert_eq!(c.list(), "3. e o frete?\n");
         c.close(&[step("e o frete?", "feito")]);
         c.turn(Some("Complete o que faltou: Rodar a conferência"));
         c.take_new();
-        assert_eq!(c.list(), "1. Rodar a conferência.\n");
+        // O número não volta a 1, e um número não é reaproveitado.
+        assert_eq!(c.list(), "4. Rodar a conferência.\n");
         assert!(c.antes.iter().all(|i| i.label != "Rodar a conferência."));
+        // Com outras palavras, o que ficou de fora também volta; sem fala nova, nada vira item.
+        c.close(&[step("Rodar a conferência na base de homologação", "falhou")]);
+        c.take_new();
+        assert_eq!(c.list(), "");
+        c.turn(Some("a base liberou, pode rodar a conferência"));
+        c.take_new();
+        assert_eq!(c.list(), "5. Rodar a conferência na base de homologação\n");
     }
 
     /// O fim é segurado duas vezes e depois solto; com um comando ainda rodando ou com a entrega feita,

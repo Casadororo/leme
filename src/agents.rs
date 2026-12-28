@@ -211,9 +211,7 @@ impl Heard {
                 (self.end, self.waits, self.worked) = (None, false, false);
                 return;
             }
-            if let Some((end, true)) = &self.end
-                && !narration(&end.text)
-            {
+            if let Some((end, true)) = &self.end {
                 self.said.push(end.clone());
             }
             // A primeira é o briefing, que não é conversa.
@@ -258,8 +256,8 @@ fn narration(text: &str) -> bool {
         .iter()
         .find_map(|w| low.strip_prefix(w)?.strip_prefix(['.', ',', ':', '!']))
         .map_or(low.as_str(), str::trim_start);
-    "passo |plano|desvio|vou |agora |deixa eu|deixe|vamos |antes de|começo |começando|estou |primeiro|\
-     confiro|verifico|olho |leio |vejo |procuro|rodo |abro "
+    "passo |plano|desvio|vou |deixa eu|vamos |antes de|começo |começando|primeiro|confiro|verifico|olho |\
+     leio |procuro|rodo |abro "
         .split('|')
         .any(|s| low.starts_with(s))
 }
@@ -2031,7 +2029,15 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
             same
         })
     };
-    let wanted = contract::steps(&c, review.as_ref());
+    // A nota do que não deu para abrir é da conferência: fica no registro, não na lista da tela.
+    let wanted: Vec<Step> = (contract::steps(&c, review.as_ref()).into_iter())
+        .map(|mut s| {
+            if s.state != "falhou" {
+                s.note = None;
+            }
+            s
+        })
+        .collect();
     // O que entra na conversa fica no lugar da última fala dele nesta vez.
     let source = (a.heard.end.as_ref())
         .and_then(|(m, _)| m.from.clone())
@@ -2128,15 +2134,18 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
             unseen.join(" · ")
         );
     }
-    // O que ficou de fora de um pedido anterior continua à vista, sem ser cobrado de novo.
-    let left = c.antes.iter().filter(|i| i.state == "falhou").cloned();
-    let mut shown: Vec<Step> = left.chain(wanted.iter().cloned()).collect();
+    // A lista guarda o que já chegou a ele; a frase dele que virou item só aparece se ficou sem fazer.
+    let fresh: Vec<Step> = (wanted.iter())
+        .filter(|w| c.antes.is_empty() || w.state == "falhou" || !c.palavras.contains(&w.label))
+        .cloned()
+        .collect();
+    let mut shown: Vec<Step> = c.antes.iter().chain(&fresh).cloned().collect();
     let state = if missing.is_empty() && shown.iter().all(|i| i.state != "falhou") {
         "pronto"
     } else {
         tasks::OPEN
     };
-    c.close(&wanted);
+    c.close(&fresh);
     if !held.is_empty() {
         let what = outward::list(&held);
         shown.push(Step {
@@ -2162,7 +2171,6 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     Ok(())
 }
 
-/// Os itens que faltam, um por linha.
 /// Os outros trabalhos que a mesma mensagem do operador abriu, com os itens deles: o que foi para um não
 /// falta no outro.
 fn others(cfg: &Config, s: &Saved, c: &Contract) -> String {
@@ -2201,8 +2209,6 @@ fn snapshot(dir: &Path) -> String {
     format!("{:x}", h.finish())
 }
 
-/// O resumo com o que ninguém conferiu dito na frente dele: há lista que mostra só a primeira linha, cortada no
-/// fim. `n` de `all` itens; o trabalho sem itens a conferir é um só.
 /// O resumo de duas linhas: o modelo leve, sem ferramenta nenhuma, que só lê a última
 /// mensagem que vai no prompt. Sem ele (falhou, passou do teto), as duas primeiras frases do texto.
 fn summarize(cfg: &Config, path: &Path, title: &str, state: &str, text: Option<&str>) -> String {
