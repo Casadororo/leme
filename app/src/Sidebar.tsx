@@ -1,6 +1,7 @@
 // A barra ao lado da conversa: o que espera você, o que anda e o que saiu hoje. Uma linha por coisa, e o detalhe na
 // ficha. Até dois trabalhos rodando, a linha deles fica aberta, com os passos; larga (Ctrl+B), cada linha diz o que
 // faz agora ou como terminou. Embaixo, as portas dos painéis. O núcleo decide o estado; aqui só a ordem e quanto cabe.
+// A barra da janela (`Bar`), no alto, leva o nome, a frente e o botão que alarga a lateral.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Now, Sources, Steps } from './details'
 import { Icon } from './icons'
@@ -25,18 +26,13 @@ type Props = {
   prs: number
   /** Há algum PR para ver. */
   pulls: boolean
-  front: string
-  links: Linked[]
   /** O que dizer com nada em andamento. */
   idle: string
-  /** O leme pensa, responde ou faz o que se aprovou: o timão da marca gira. */
-  thinking: boolean
   /** O botão da atualização do app, quando há versão nova. */
   update: ReactNode
   opened: string | null
   wide: boolean
   panel: Side | null
-  widen: () => void
   show: (p: Side) => void
   open: (t: Task) => void
   go: (to: Goto) => void
@@ -57,7 +53,7 @@ function useHeight() {
   return h
 }
 
-export default function Sidebar({ tasks, needs, agenda, analyses, prs, pulls, front, links, idle, thinking, update, opened, wide, panel, widen, show, open, go, send, dismiss }: Props) {
+export default function Sidebar({ tasks, needs, agenda, analyses, prs, pulls, idle, update, opened, wide, panel, show, open, go, send, dismiss }: Props) {
   const height = useHeight()
   const [all, setAll] = useState<Record<string, boolean>>({})
   const now = Date.now()
@@ -85,16 +81,6 @@ export default function Sidebar({ tasks, needs, agenda, analyses, prs, pulls, fr
   const row = (t: Task, rest: { more?: 'agora' | 'tudo'; sum?: boolean }) => <Row key={t.id} t={t} from={born(t)} on={opened === t.id} now={now} open={open} send={send} {...rest} />
   return (
     <nav className={`lateral ${wide ? 'larga' : ''}`} aria-label="o seu trabalho" data-testid="lateral">
-      <header>
-        <span className="marca-leme">
-          <Helm size={19} on={thinking} />
-          <span>leme</span>
-        </span>
-        <Front front={front} links={links} send={send} />
-        <button className="icone" data-m="alargar" aria-label={wide ? 'estreitar a barra' : 'alargar a barra'} aria-pressed={wide} title={`${wide ? 'Estreitar' : 'Alargar'} (Ctrl+B)`} onClick={widen}>
-          <Icon n="painel" size={16} />
-        </button>
-      </header>
       <div className="rola" data-rola>
         {needs.length > 0 && (
           <section className="precisa" data-testid="grupo-precisa">
@@ -172,6 +158,32 @@ export default function Sidebar({ tasks, needs, agenda, analyses, prs, pulls, fr
         </button>
       </footer>
     </nav>
+  )
+}
+
+type BarProps = {
+  front: string
+  links: Linked[]
+  /** O leme pensa, responde ou faz o que se aprovou: o timão da marca gira. */
+  thinking: boolean
+  wide: boolean
+  widen: () => void
+  send: (line: string) => void
+}
+
+/** A barra da janela, no lugar da do sistema: arrasta a janela, e à direita ficam os botões dele. */
+export function Bar({ front, links, thinking, wide, widen, send }: BarProps) {
+  return (
+    <header className="barra" data-testid="barra">
+      <span className="marca-leme">
+        <Helm size={19} on={thinking} />
+        <span>leme</span>
+      </span>
+      <Front front={front} links={links} send={send} />
+      <button className="icone" aria-label={wide ? 'estreitar a barra' : 'alargar a barra'} aria-pressed={wide} title={`${wide ? 'Estreitar' : 'Alargar'} (Ctrl+B)`} onClick={widen}>
+        <Icon n="painel" size={16} />
+      </button>
+    </header>
   )
 }
 

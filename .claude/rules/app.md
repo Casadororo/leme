@@ -98,6 +98,13 @@ if (devUrl) {
 - O CDP só abre quando a flag `--remote-debugging-port` é passada, nunca por padrão.
 - Interface com CSP, num esquema próprio (`.claude/rules/seguranca.md`), sem `nodeIntegration`, e o preload expõe só o necessário (`contextBridge`).
 
+## A janela sem a barra do sistema
+
+`titleBarStyle: 'hidden'` com `titleBarOverlay`: os botões são do sistema, sobre a barra do leme (`--bar`), e o que cobre
+a janela começa abaixo dela. Com `--ozone-platform=headless`, pedir o `titleBarOverlay` derruba o Electron (segfault):
+sem tela ele não vai. Os botões só se provam num display virtual (`LEME_TELA`, o `xvfb-run` do CI), e as fotos deles
+saem no artefato `janela` do job `app-part (1)`.
+
 ## Testar o app de verdade
 
 - **Testes automáticos:** `@playwright/test` liga o app (em desenvolvimento, ou o empacotado com

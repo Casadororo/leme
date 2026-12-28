@@ -10,6 +10,9 @@ body { background: var(--bg); color: var(--fg); letter-spacing: -.006em; -webkit
 button, input, textarea, select { font: inherit; color: inherit; letter-spacing: inherit; }
 .ic { display: block; flex: none; }
 
+/* Um menu ou um diálogo que passe por cima da barra continua clicável, sem arrastar a janela. */
+[popover], dialog { app-region: no-drag; }
+
 button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 0 13px; border: 1px solid var(--line); border-radius: var(--r-b); background: var(--surface);
   font-size: var(--t-s); line-height: 1.3; cursor: pointer; white-space: nowrap; transition: background-color var(--d-toque), border-color var(--d-toque), color var(--d-toque), opacity var(--d-toque); }
 button:hover { background: var(--surface2); }
