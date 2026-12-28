@@ -313,6 +313,7 @@ fn demo_tell(demo_dir: &Path, jobs: &Path, id: &str, msg: &str) {
     let at = time::iso(time::now_ms());
     let conversation = format!("{id}-0000-4000-8000-000000000000");
     let uuid = std::fs::metadata(&conv).map_or(0, |m| m.len());
+    let mut done = None;
     let line = if let Some(said) = msg.strip_prefix("SAID:") {
         json!({"type":"user","timestamp":at,"uuid":format!("{id}-{uuid}"),"sessionId":conversation,"message":{"role":"user","content":said}})
     } else if let Some(tid) = msg.strip_prefix("TOOL:") {
@@ -320,12 +321,27 @@ fn demo_tell(demo_dir: &Path, jobs: &Path, id: &str, msg: &str) {
     } else if let Some(tid) = msg.strip_prefix("BACK:") {
         json!({"type":"user","sessionId":id,"message":{"content":[{"type":"tool_result","tool_use_id":tid,"content":"ok"}]}})
     } else {
-        // Só a fala que fecha a vez é resposta; a do meio («MEIO:») é narração.
+        // Só a fala que fecha a vez é resposta; a do plano e a do meio («MEIO:») são narração.
         let (stop, msg) = match msg.strip_prefix("MEIO:") {
             Some(m) => ("tool_use", m),
+            None if msg.starts_with("Plano:") => ("tool_use", msg),
             None => ("end_turn", msg),
         };
-        json!({"type":"assistant","timestamp":at,"uuid":format!("{id}-{uuid}"),"sessionId":conversation,"message":{"stop_reason":stop,"content":[{"type":"text","text":msg}]}})
+        let mut content = vec![json!({"type":"text","text":msg})];
+        if stop == "tool_use" {
+            // O passo da narração, com a frase que a linha ao vivo mostra.
+            let said = msg.lines().rev().find(|l| !l.is_empty()).unwrap_or(msg);
+            let said = said
+                .split_once(": ")
+                .filter(|(a, _)| a.starts_with("Passo "))
+                .map_or(said, |(_, b)| b);
+            let tid = format!("{id}-{uuid}");
+            content.push(json!({"type":"tool_use","id":tid,"name":"Bash","input":{"command":"ls","description":said}}));
+            done = Some(
+                json!({"type":"user","sessionId":conversation,"message":{"content":[{"type":"tool_result","tool_use_id":tid,"content":"ok"}]}}),
+            );
+        }
+        json!({"type":"assistant","timestamp":at,"uuid":format!("{id}-{uuid}"),"sessionId":conversation,"message":{"stop_reason":stop,"content":content}})
     };
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
@@ -333,6 +349,9 @@ fn demo_tell(demo_dir: &Path, jobs: &Path, id: &str, msg: &str) {
         .open(conv)
     {
         let _ = writeln!(f, "{line}");
+        if let Some(done) = done {
+            let _ = writeln!(f, "{done}");
+        }
     }
 }
 

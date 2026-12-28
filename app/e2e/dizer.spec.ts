@@ -34,7 +34,7 @@ test('a conversa com o trabalho: direta, em qualquer estado, e inteira ao reabri
     await expect(side.locator('.fotos')).toHaveCount(0)
     await expect(page.getByTestId('na-caixa').locator('img')).toHaveCount(1)
     await expect(page.getByRole('button', { name: 'A fundo' })).toHaveAttribute('aria-pressed', 'true')
-    await expect(page.getByTestId('escrevendo')).toHaveText('escrevendo…')
+    await expect(page.getByTestId('escrevendo').locator('.timao')).toHaveClass(/gira/)
 
     // Antes de ele receber, edita-se e tira-se.
     await page.getByTestId('dito-2').getByRole('button', { name: 'editar' }).click()
