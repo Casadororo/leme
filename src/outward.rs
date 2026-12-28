@@ -2474,8 +2474,8 @@ mod tests {
         assert_eq!(bash(&dir, &c, &nested), Ok(()));
         let own = dir.join("tarefas/t.contrato.json");
         assert!(bash(&dir, &c, &format!("cat '{}'", own.display())).is_err());
-        // No Windows a trava ainda não reconhece `~` nem `$HOME`: a pasta pessoal vem com `\` e o resto do caminho
-        // com `/`, e nada bate com a pasta guardada.
+        // No Windows a trava compara o caminho como texto, com `\`: escrito com `/` (`~/…`, `$HOME/…`, `C:/…`), o Bash
+        // alcança a pasta guardada.
         if cfg!(unix) {
             let home = std::env::home_dir().unwrap();
             let mut kept = rule_in(&dir);
