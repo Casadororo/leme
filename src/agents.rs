@@ -2169,7 +2169,17 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
             ran: &ran,
             others: &others(cfg, &s, &c),
         };
-        let checked = contract::review(cfg, &case).map_err(|e| e.to_string());
+        // Sem item, a conferência cobraria das falas antigas o que já chegou ao operador.
+        let checked = match c.itens.is_empty() {
+            true => Ok((
+                contract::Review {
+                    saida: "operador".into(),
+                    ..Default::default()
+                },
+                0.0,
+            )),
+            false => contract::review(cfg, &case).map_err(|e| e.to_string()),
+        };
         let wait = match &checked {
             // O do próprio trabalho é do `wait_limit`; este pegou só a conferência.
             Err(e) if worker::account_limit(e) => {
@@ -2211,15 +2221,7 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
             same
         })
     };
-    // A nota do que não deu para abrir é da conferência: fica no registro, não na lista da tela.
-    let wanted: Vec<Step> = (contract::steps(&c, review.as_ref()).into_iter())
-        .map(|mut s| {
-            if s.state != "falhou" {
-                s.note = None;
-            }
-            s
-        })
-        .collect();
+    let mut wanted = contract::steps(&c, review.as_ref());
     // O que entra na conversa fica no lugar da última fala dele nesta vez.
     let source = (a.heard.end.as_ref())
         .and_then(|(m, _)| m.from.clone())
@@ -2241,6 +2243,8 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     let answer = said.trim();
     let back;
     let mut seen = seen;
+    // Devolvido ao trabalho, e ele não voltou.
+    let mut lost = false;
     let (missing, unseen) = match next {
         Next::Wait => {
             if keep(&c)? {
@@ -2270,7 +2274,9 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
             }
             seen = &back;
             eprintln!("leme: o trabalho {} não voltou: {e}", s.task.id);
+            lost = true;
             let r = review.unwrap_or_else(|| contract::unreviewed(&c, d, "ele não voltou"));
+            wanted = contract::steps(&c, Some(&r));
             match contract::settled(&c, &r) {
                 Next::Done {
                     falta,
@@ -2318,6 +2324,13 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         && !answer.contains('?')
     {
         text += &format!("\n\n**Ficou uma pergunta:**\n\n{}", q.text());
+    }
+    let left: Vec<&str> = (wanted.iter())
+        .filter(|w| lost && w.state == "falhou")
+        .map(|w| w.label.trim_end_matches('.'))
+        .collect();
+    if !left.is_empty() {
+        text += &format!("\n\n**Ficou sem fazer:** {}.", left.join("; "));
     }
     // O que não deu para conferir não é defeito do trabalho: fica no registro, fora da conversa.
     if !unseen.is_empty() {
@@ -4758,6 +4771,8 @@ mod tests {
         assert_eq!((s.task.state.as_str(), resumes(&repo)), (tasks::OPEN, 1));
         let said = tasks::told(&path).last().unwrap().text.clone();
         assert!(said.starts_with("Porque a base estava ocupada."), "{said}");
+        // Sem devolução que falhou, a conversa não repete o que ficou de fora.
+        assert!(!said.contains("Ficou sem fazer"), "{said}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
 
         // O processo morreu com a espera gravada e o CLI em `working`: ela continua, e volta na hora. O
@@ -4790,6 +4805,71 @@ mod tests {
         let _held = tasks::try_lock(&path, "fim").unwrap().unwrap();
         let s = stop(&cfg, &path, ended(&repo, "Entreguei."));
         assert_eq!(s.task.state, ASKS);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A vez do trabalho acaba, com a última mensagem, e o leme faz o que tiver de fazer com ela.
+    fn finish_turn(cfg: &Config, path: &Path, a: Agent) -> Saved {
+        for end in follow(cfg, &[a], &mut Last::default(), time::now_ms() + 1) {
+            end.join().unwrap();
+        }
+        tasks::load(path).unwrap()
+    }
+
+    fn hand_in(path: &Path, two: Value) {
+        let turn = contract::load(path).unwrap().vez;
+        let d = json!({"itens": [{"id": 1, "estado": "feito", "prova": "src/export.rs"}, two]});
+        contract::deliver(path, turn, &d).unwrap();
+    }
+
+    /// O item que o leme não conseguiu conferir guarda a nota que diz isso.
+    #[test]
+    fn an_unchecked_item_keeps_its_note_on_record() {
+        let (cfg, repo, path) = contract_job("nota-guardada");
+        hand_in(
+            &path,
+            json!({"id": 2, "estado": "feito", "prova": "a saída"}),
+        );
+        let s = finish_turn(&cfg, &path, ended(&repo, "REVISOR_SEM_PROVA"));
+        let note = s.task.wanted[1].note.as_deref();
+        assert_eq!(note, Some("não conferi: nenhum comando dela"));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A conferência devolve o trabalho e ele não volta: a conversa dele diz o que ficou sem fazer.
+    #[test]
+    fn a_job_that_does_not_come_back_says_what_was_left() {
+        let (cfg, repo, path) = contract_job("nao-voltou");
+        hand_in(
+            &path,
+            json!({"id": 2, "estado": "nao_feito", "falta": "a base está ocupada"}),
+        );
+        std::fs::write(repo.join("fechada"), "").unwrap();
+        let s = finish_turn(&cfg, &path, ended(&repo, "Revisei o export."));
+        assert_eq!(s.task.state, tasks::OPEN);
+        let said = tasks::told(&path).last().unwrap().text.clone();
+        assert_eq!(
+            said,
+            "Revisei o export.\n\n**Ficou sem fazer:** Rodar a conferência."
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A vez sem item nenhum (nada novo do operador, e o que havia já chegou a ele) não se confere: a
+    /// conferência cobraria das falas antigas o que já foi entregue.
+    #[test]
+    fn a_turn_without_items_is_not_checked() {
+        let (cfg, repo, path) = contract_job("sem-item");
+        contract::edit(&path, |c| {
+            let done = contract::steps(c, None);
+            c.close(&done);
+            c.turn(None);
+        })
+        .unwrap();
+        let s = finish_turn(&cfg, &path, ended(&repo, "O CI acabou, está verde."));
+        assert_eq!(s.task.state, "pronto");
+        assert_eq!(s.task.text.as_deref(), Some("O CI acabou, está verde."));
+        assert!(!cfg.data_dir.join("cerebro/revisor.txt").exists());
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

@@ -687,7 +687,8 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   não leva o resultado direto: `agents::close` espera o que passa sozinho, confere com um revisor que só lê
   (o modelo da pesquisa, até US$ 0,40), devolve o que viu que falta (até 2 vezes, e antes se nada mudou) e
   só então leva ao operador a mensagem ou a decisão que é dele. A conferência não fala com ele: o que não
-  deu para conferir fica no registro. O item que já chegou a ele fecha (`Contract::close`): o pedido
+  deu para conferir fica no registro, e o item não aparece como feito. Se o trabalho devolvido não volta, a
+  conversa dele diz o que ficou sem fazer. Uma vez sem item nenhum não se confere. O item que já chegou a ele fecha (`Contract::close`): o pedido
   seguinte é conferido sozinho, e o que ficou de fora só volta se ele o citar. Alternativa vista e
   recusada: um teto de palavras cobrado pelo núcleo, com campos separados na entrega. Deixava o texto
   curto e o modelo com cara de formulário; o briefing diz como falar. Enquanto isso a tarefa segue `rodando`, com a linha do que o leme faz. O que
