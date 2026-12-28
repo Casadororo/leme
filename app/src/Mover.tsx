@@ -94,7 +94,6 @@ export default class Mover extends Component<Props, { nudges: number }> {
       }
     }
     for (const col of Array.from(root.querySelectorAll('.column'))) for (const a of col.getAnimations()) if (a.id === 'm') a.cancel()
-    root.querySelector('.folha')?.classList.remove('sobra')
     this.props.settle()
     const zero = root.getBoundingClientRect()
     const now = els.map((el) => [el, el.getBoundingClientRect()] as const)
@@ -107,6 +106,8 @@ export default class Mover extends Component<Props, { nudges: number }> {
       old.delete(era)
       old.set(m, was)
     }
+    // O quanto cada peça que desliza leva consigo o que está dentro dela: a de dentro anda só a diferença.
+    const rides = new Map<Element, [number, number]>()
     // Quem já ia para onde ficou segue o caminho dele, sem recomeçar.
     const going = new Set<HTMLElement>()
     for (const [el, r] of now) {
@@ -115,15 +116,16 @@ export default class Mover extends Component<Props, { nudges: number }> {
       run.a.play()
       run.a.currentTime = run.t
       going.add(el)
+      const at = el.getBoundingClientRect()
+      rides.set(el, [at.left - r.left, at.top - r.top])
     }
+    if (!Array.from(going).some((el) => el.dataset.m === 'folha')) root.querySelector('.folha')?.classList.remove('sobra')
     const kept = new Set(Array.from(going, (el) => el.dataset.m!))
     for (const [m, voo] of this.flying) {
       if (kept.has(m)) continue
       voo.remove()
       this.flying.delete(m)
     }
-    // O quanto cada peça que desliza leva consigo o que está dentro dela: a de dentro anda só a diferença.
-    const rides = new Map<Element, [number, number]>()
     const carried = (el: HTMLElement) => {
       for (let p = el.parentElement?.closest('[data-m]'); p; p = p.parentElement?.closest('[data-m]')) {
         const by = rides.get(p)
@@ -174,7 +176,7 @@ export default class Mover extends Component<Props, { nudges: number }> {
       if (m === 'folha' && dx < 0) {
         el.style.setProperty('--sobra', `${-dx}px`)
         el.classList.add('sobra')
-        run.finished.then(() => el.classList.remove('sobra'), () => {})
+        run.onfinish = () => el.classList.remove('sobra')
       }
     }
     // Quem saiu da tela some no lugar em que estava; da lateral, some sem deixar rastro sob as linhas que sobem.

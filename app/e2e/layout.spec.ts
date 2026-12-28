@@ -37,6 +37,31 @@ test('abrir e fechar a barra, uma dobra e um painel não anima nada que refaça 
     const animated = await page.evaluate(() => [...(window as unknown as { animated: Set<string> }).animated])
     expect(animated).toContain('transform')
     expect(animated.filter((k) => LAYOUT.test(k))).toEqual([])
+
+    // Uma mensagem que chega no meio do deslize não faz a caixa dar um salto.
+    // Nesta largura a caixa vai de carona na folha: sem animação própria, é onde o caminho se somava duas vezes.
+    await page.setViewportSize({ width: 1050, height: 800 })
+    await page.waitForTimeout(500)
+    const left = () => page.evaluate(() => document.querySelector('[data-m="pe"]')!.getBoundingClientRect().left)
+    const before = await left()
+    await page.evaluate(() => {
+      const w = window as unknown as { seen: number[] }
+      w.seen = []
+      const look = () => {
+        w.seen.push(document.querySelector('[data-m="pe"]')!.getBoundingClientRect().left)
+        if (w.seen.length < 60) requestAnimationFrame(look)
+      }
+      look()
+    })
+    await page.keyboard.press('Control+b')
+    await page.waitForTimeout(60)
+    await main(`require('electron').BrowserWindow.getAllWindows()[0].webContents.send('leme:out', { t: 'mine', text: 'e o webhook?', id: 'a0000000-0000-4000-8000-000000000002', images: [], ws: '' })`)
+    await page.waitForTimeout(1000)
+    const [seen, after] = [await page.evaluate(() => (window as unknown as { seen: number[] }).seen), await left()]
+    expect(Math.abs(after - before)).toBeGreaterThan(20)
+    // Sempre em frente: nenhum quadro volta para trás.
+    const sign = Math.sign(after - before)
+    expect(Math.max(...seen.slice(1).map((x, i) => (seen[i] - x) * sign))).toBeLessThan(2)
   } finally {
     await close()
     await removeDir(demo)
