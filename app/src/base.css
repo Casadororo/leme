@@ -11,7 +11,7 @@ button, input, textarea, select { font: inherit; color: inherit; letter-spacing:
 .ic { display: block; flex: none; }
 
 button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 0 13px; border: 1px solid var(--line); border-radius: var(--r-b); background: var(--surface);
-  font-size: var(--t-s); line-height: 1.3; cursor: pointer; white-space: nowrap; transition: background-color .12s, border-color .12s, color .12s, opacity .12s; }
+  font-size: var(--t-s); line-height: 1.3; cursor: pointer; white-space: nowrap; transition: background-color var(--d-toque), border-color var(--d-toque), color var(--d-toque), opacity var(--d-toque); }
 button:hover { background: var(--surface2); }
 button:disabled { opacity: .45; cursor: default; }
 button.primary { background: var(--prim); border-color: var(--prim); color: var(--prim-fg); font-weight: var(--medium); position: relative; overflow: hidden; }
@@ -37,15 +37,15 @@ h3 span { font-weight: 400; margin-left: 3px; }
 /* O botão que cobre a peça inteira, por baixo do que ela tem de clicável. */
 button.cobre { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; padding: 0; border: 0; background: none; border-radius: inherit; }
 /* A peça a que um clique na lateral leva: o contorno acende e apaga. */
-[data-m] { outline: 2px solid transparent; outline-offset: 4px; transition: outline-color .3s; }
+[data-m] { outline: 2px solid transparent; outline-offset: 4px; transition: outline-color var(--d-anda); }
 [data-m][data-achei] { outline-color: var(--accent); }
 
 @keyframes entra { from { opacity: 0; transform: translateY(4px); } }
-.entra { animation: entra .24s var(--ease); }
+.entra { animation: entra var(--d-entra) var(--ease); }
 /* A altura troca de uma vez, e quem a mostra crescendo e move o resto é o `Mover`, sem refazer a tela a cada quadro. */
 /* Fechada, não tem altura, mas segue no lugar: o espaço em volta dela não muda. */
 .dobra:not(.on) { height: 0; overflow: hidden; visibility: hidden; }
-.dobra.on { animation: aparece .22s var(--ease); }
+.dobra.on { animation: aparece var(--d-entra) var(--ease); }
 @keyframes aparece { from { opacity: 0; } }
 [data-hidden] * { animation: none !important; transition: none !important; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
@@ -89,8 +89,8 @@ button.parar { position: relative; min-height: 26px; padding: 0 7px; border-colo
 button.parar:hover { color: var(--fail); background: var(--fail-soft); }
 .acoes { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .passos { display: grid; gap: 5px; }
-.passos li { display: flex; flex-wrap: wrap; align-content: flex-start; align-items: baseline; gap: 1px 9px; color: var(--dim); font-size: var(--t-s); transition: color .3s; }
-.passos i { width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--edge); flex: none; display: grid; place-items: center; align-self: center; transition: background-color .3s, border-color .3s; }
+.passos li { display: flex; flex-wrap: wrap; align-content: flex-start; align-items: baseline; gap: 1px 9px; color: var(--dim); font-size: var(--t-s); transition: color var(--d-anda); }
+.passos i { width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--edge); flex: none; display: grid; place-items: center; align-self: center; transition: background-color var(--d-anda), border-color var(--d-anda); }
 .passos .p-feito i { background: var(--ok-soft); border-color: var(--ok-soft); color: var(--ok); }
 .passos .p-agora { color: var(--fg); font-weight: var(--medium); }
 .passos .p-agora i { border: 5px solid var(--accent); }
@@ -127,8 +127,8 @@ button.resto { justify-self: start; align-self: flex-start; min-height: 28px; ma
 .vazio { font-size: var(--t-s); color: var(--dim); }
 
 /* A chave que liga e desliga. */
-.switch { appearance: none; width: 34px; height: 20px; margin: 0; border-radius: 10px; background: var(--edge); position: relative; cursor: pointer; transition: background-color .15s; flex: none; }
-.switch::before { content: ''; position: absolute; width: 16px; height: 16px; border-radius: 50%; background: #fff; top: 2px; left: 2px; transition: transform .15s; }
+.switch { appearance: none; width: 34px; height: 20px; margin: 0; border-radius: 10px; background: var(--edge); position: relative; cursor: pointer; transition: background-color var(--d-toque); flex: none; }
+.switch::before { content: ''; position: absolute; width: 16px; height: 16px; border-radius: 50%; background: #fff; top: 2px; left: 2px; transition: transform var(--d-toque); }
 .switch:checked { background: var(--prim); }
 .switch:checked::before { transform: translateX(14px); background: var(--prim-fg); }
 
