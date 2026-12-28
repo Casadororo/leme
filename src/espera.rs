@@ -30,6 +30,10 @@ const CLOSE: i64 = 19 * 60;
 /// As ferramentas com que a espera lê. Só entra nome inteiro (`mcp__<conector>__<ferramenta>`): o nome
 /// de um conector só, ou um `*`, liberaria as de escrever. As de escrever do `cards.toml` não entram.
 pub fn tools(cfg: &Config) -> Vec<String> {
+    // ponytail: no `agy` não se sabe se o conector leu nem se o login venceu; entra quando alguém usar.
+    if cfg.backend == crate::config::Backend::Agy {
+        return Vec::new();
+    }
     let extra = crate::config::read_toml(&cfg.conf_dir.join("esperas.toml")).unwrap_or_default();
     let extra = extra.get("leitura").and_then(|v| v.as_array());
     let c = &cfg.cards;
@@ -122,20 +126,63 @@ pub fn check(cfg: &Config, o: &Order, cap: f64) -> Seen {
          que já aconteceu; na dúvida, false. «link» é o endereço da coisa, se a ferramenta o devolveu.",
         o.target, o.text
     );
-    let rule = json!({"ferramentas": tools, "avulsa": true, "locais": true, "esquema": {
+    let mut rule = json!({"ferramentas": [], "avulsa": true, "locais": true, "esquema": {
         "type": "object", "additionalProperties": false,
         "properties": {"viu": {"type": "boolean"}, "aconteceu": {"type": "boolean"},
             "link": {"type": "string"}},
         "required": ["viu", "aconteceu"]}});
-    match worker::run(cfg, &kind, &prompt, &rule) {
-        Ok(out) => Seen {
-            cost: out.cost,
-            answer: answer(o.own_link.then_some(o.target.as_str()), out),
-        },
-        Err(e) => Seen {
-            cost: 0.0,
-            answer: Answer::Failed(e.to_string()),
-        },
+    let server = |t: &str| connectors::servers_of(&[t]).concat();
+    let (mut tools, mut left) = (tools, None);
+    // O conector que saiu da conta derrubaria a olhada inteira: fica de fora.
+    let listed =
+        |names: &[String], t: &str| names.iter().any(|n| connectors::normalize(n) == server(t));
+    let names = match connectors::cached(cfg) {
+        Some(names) if tools.iter().all(|t| listed(&names, t)) => Some(names),
+        before => connectors::refresh(cfg).ok().or(before),
+    };
+    if let Some(names) = names {
+        tools.retain(|t| {
+            let there = listed(&names, t);
+            if !there {
+                left = Some((server(t), connectors::ABSENT.to_string()));
+            }
+            there
+        });
+    }
+    let mut cost = 0.0;
+    loop {
+        if tools.is_empty() {
+            let (name, status) = left.unwrap_or_default();
+            let answer = Answer::Offline(name, status);
+            return Seen { cost, answer };
+        }
+        rule["ferramentas"] = json!(tools);
+        let out = match worker::run(cfg, &kind, &prompt, &rule) {
+            Ok(out) => out,
+            Err(e) => {
+                let answer = Answer::Failed(e.to_string());
+                return Seen { cost, answer };
+            }
+        };
+        cost += out.cost;
+        // Um conector fora não para quem não precisa dele: olha de novo sem ele.
+        if let Some((name, status)) = out.offline.clone() {
+            let before = tools.len();
+            tools.retain(|t| server(t) != connectors::normalize(&name));
+            if tools.len() < before {
+                left = Some((name, status));
+                continue;
+            }
+        }
+        let answer = match answer(o.own_link.then_some(o.target.as_str()), out) {
+            // Não achou, e um ficou de fora: pode ser o que mostra a coisa.
+            Answer::Blind if left.is_some() => {
+                let (name, status) = left.unwrap_or_default();
+                Answer::Offline(name, status)
+            }
+            answer => answer,
+        };
+        return Seen { cost, answer };
     }
 }
 
@@ -178,8 +225,8 @@ fn answer(own: Option<&str>, out: WorkerOut) -> Answer {
     };
     match (saw, done) {
         (false, _) => Answer::Blind,
-        // Sem leitura nenhuma, o «sim» é palpite.
-        (true, _) if out.results.is_empty() => Answer::Blind,
+        // Sem leitura que tenha dado certo, o «sim» e o «ainda não» são palpite.
+        (true, _) if !out.read => Answer::Blind,
         (true, false) => Answer::NotYet,
         (true, true) => Answer::Found(link(own, said["link"].as_str(), &out.results)),
     }
@@ -231,6 +278,10 @@ pub fn settle(cfg: &Config, c: &Connection, o: &mut Order, answer: Answer, now: 
         o.next = None;
         o.ended_at = Some(now);
     };
+    // Passou da conexão: a falta dela recomeça do zero.
+    if !matches!(answer, Answer::Offline(..)) {
+        (o.down, o.warned) = (0, false);
+    }
     match answer {
         Answer::Found(url) => {
             o.last_said = Some("aconteceu".into());
@@ -242,7 +293,7 @@ pub fn settle(cfg: &Config, c: &Connection, o: &mut Order, answer: Answer, now: 
             say(cfg, c, o, "achou", now, p)?;
         }
         Answer::NotYet => {
-            (o.fails, o.limits, o.warned) = (0, 0, false);
+            (o.fails, o.limits) = (0, 0);
             o.last = Some("ainda não".into());
             o.last_said = Some("ainda não".into());
         }
@@ -262,7 +313,7 @@ pub fn settle(cfg: &Config, c: &Connection, o: &mut Order, answer: Answer, now: 
             o.last_said = Some("não achei".into());
         }
         Answer::Offline(name, status) => {
-            o.fails += 1;
+            o.down += 1;
             let login = status == "needs-auth";
             o.last_said = Some(
                 if login {
@@ -274,7 +325,8 @@ pub fn settle(cfg: &Config, c: &Connection, o: &mut Order, answer: Answer, now: 
             );
             // Segue na agenda: a olhada sem conector não chama o modelo e não custa nada.
             let sure = login || status == "disabled" || status == connectors::ABSENT;
-            if !o.warned && (sure || o.fails >= FAILS) {
+            // Nunca olhou: diz na hora, e não daqui a três vezes.
+            if !o.warned && (sure || o.last.is_none() || o.down >= FAILS) {
                 o.warned = true;
                 let todo = if login {
                     format!(
@@ -312,6 +364,12 @@ pub fn settle(cfg: &Config, c: &Connection, o: &mut Order, answer: Answer, now: 
                     "parei de olhar «{title}» depois de {FAILS} vezes sem conseguir: {why}"
                 );
                 say(cfg, c, o, "parou", now, json!({"linha": line}))?;
+            } else if o.fails == 1 && o.last.is_none() {
+                let line = format!(
+                    "ainda não consegui olhar «{title}»: {why}. Vou tentar de novo; se preferir um \
+                     lembrete com hora, peça."
+                );
+                say(cfg, c, o, "tentando", now, json!({"linha": line}))?;
             }
         }
     }
@@ -406,6 +464,11 @@ mod tests {
         );
         let o = look(&cfg, &db, &o.id);
         assert_eq!((o.state.as_str(), o.next), ("acabou", None));
+        let (context, ..) = crate::context::results(&db, "pedidos", 0).unwrap();
+        assert!(
+            context.contains("aconteceu o que você esperava"),
+            "{context}"
+        );
         let found = &said(&db)[1];
         assert_eq!(
             found["linha"],
@@ -505,7 +568,7 @@ mod tests {
         cfg.claude_dir = cfg.data_dir.join("conta");
         std::fs::create_dir_all(&cfg.claude_dir).unwrap();
         let file = cfg.claude_dir.join(".claude.json");
-        std::fs::write(&file, "{}").unwrap();
+        std::fs::write(&file, r#"{"mcpServers":{"cartoes":{"command":"x"}}}"#).unwrap();
         answers(&cfg, r#"{"viu":true,"aconteceu":false}"#, "{}");
         let id = ask(&cfg, json!({})).unwrap().id;
         look(&cfg, &db, &id);
@@ -515,6 +578,55 @@ mod tests {
             args.contains(&format!("--mcp-config {}", file.display())),
             "{args}"
         );
+        // Sem servidor no arquivo, o CLI o recusaria: não vai.
+        std::fs::write(&file, "{}").unwrap();
+        std::fs::remove_file(dir.join("args-worker.txt")).unwrap();
+        look(&cfg, &db, &id);
+        let args = std::fs::read_to_string(dir.join("args-worker.txt")).unwrap();
+        assert!(!args.contains("--mcp-config"), "{args}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A resposta em formato fechado também volta como resultado de ferramenta: sem leitura de conector,
+    /// o «sim» não vale.
+    #[test]
+    fn a_yes_without_any_read_is_not_believed() {
+        let (cfg, db) = setup("espera-sem-ler");
+        let dir = crate::brain::work_dir(&cfg).unwrap();
+        std::fs::write(dir.join("espera.json"), r#"{"viu":true,"aconteceu":true}"#).unwrap();
+        let id = ask(&cfg, json!({})).unwrap().id;
+        let o = look(&cfg, &db, &id);
+        assert_eq!(o.last_said.as_deref(), Some("não achei"));
+        let line = said(&db)[0]["linha"].as_str().unwrap().to_string();
+        assert!(line.contains("não consegui ver"), "{line}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Um conector fora não para a espera que não precisa dele; e o erro da primeira olhada se diz na
+    /// hora, uma vez, e a espera tenta de novo.
+    #[test]
+    fn a_connector_that_is_down_or_a_first_failure_does_not_stop_the_rest() {
+        let (cfg, db) = setup("espera-um-fora");
+        std::fs::create_dir_all(&cfg.conf_dir).unwrap();
+        std::fs::write(
+            cfg.conf_dir.join("esperas.toml"),
+            "leitura = [\"mcp__sumido__ver\"]",
+        )
+        .unwrap();
+        answers(&cfg, r#"{"viu":true,"aconteceu":false}"#, "{}");
+        let id = ask(&cfg, json!({})).unwrap().id;
+        let o = look(&cfg, &db, &id);
+        assert_eq!(o.last_said.as_deref(), Some("ainda não"));
+        assert!(said(&db).is_empty());
+
+        answers(&cfg, "sem formato", "{}");
+        let id = ask(&cfg, json!({"alvo": "card 13"})).unwrap().id;
+        look(&cfg, &db, &id);
+        let o = look(&cfg, &db, &id);
+        assert_eq!(o.state, agenda::ACTIVE);
+        assert_eq!(said(&db).len(), 1);
+        let line = said(&db)[0]["linha"].as_str().unwrap().to_string();
+        assert!(line.contains("ainda não consegui olhar"), "{line}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

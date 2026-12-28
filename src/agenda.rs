@@ -52,8 +52,9 @@ pub struct Order {
     pub target: String,
     /// Na espera: o `target` é um endereço que o operador escreveu (`espera::own_link`).
     pub own_link: bool,
-    /// Na espera: já avisou que o conector está fora.
+    /// Na espera: já avisou que o conector está fora, e há quantas olhadas seguidas ele está.
     pub warned: bool,
+    pub down: u32,
     /// O nome curto, como o painel o mostra e o operador o chama («a do deploy»).
     pub title: String,
     /// O texto do lembrete, ou o que a pesquisa confere e quando é novidade.

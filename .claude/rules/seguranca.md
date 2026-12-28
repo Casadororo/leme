@@ -654,6 +654,8 @@ volta ao modelo:
   leitura que a conta declarou (`leitura` do `cards.toml` e do `esperas.toml`), negadas as demais. Só
   entra nome inteiro (`mcp__<conector>__<ferramenta>`), nunca o conector, um `*` nem as de escrever do
   `cards.toml`. Que as declaradas só leiam, quem garante é o operador.
+- O «sim» e o «ainda não» só valem depois de uma leitura de conector que voltou sem erro (a resposta em
+  formato fechado não conta). No `agy` a espera não é oferecida.
 - O que ele lê é texto de outras pessoas, e **ela só avisa**: do que o modelo responde saem o sim ou não
   e um link que veio num campo de link do resultado de uma ferramenta. O endereço do `alvo` só vira link
   quando o operador o escreveu na mensagem que pediu a espera (`espera::own_link`, conferido no `agendar`):
@@ -662,7 +664,8 @@ volta ao modelo:
 - Vale em qualquer conversa, sem cartão: ela não manda nada para fora. A ordem nasce das palavras do
   operador, como as outras.
 - O `--restricted` só carrega os conectores do claude.ai. Para um servidor da própria conta, a espera
-  passa ao CLI o `.claude.json` dela em `--mcp-config`: o leme não o lê, e os servidores que a regra não
+  passa ao CLI o `.claude.json` dela em `--mcp-config` (só confere que ele tem `mcpServers`; nada dele vai
+  na linha de comando), e os servidores que a regra não
   usa seguem em `deniedMcpServers` e não sobem (medido por `mcp_status`). Só a espera faz isso. Um
   servidor local recém-criado, ainda fora da lista de conectores do leme, sobe na primeira olhada, sem
   ferramenta liberada: aceito, porque o operador o instalou e ele já sobe em toda sessão dele.

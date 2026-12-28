@@ -933,7 +933,7 @@ npm --prefix app run dev:window             # a janela de verdade, só quando vo
   em 7 dias se você não disser outro fim. Achou: uma linha na conversa, com o link, o som e a
   notificação de «precisa de você». Ela só avisa, nunca age. O que os conectores não alcançam o leme
   diz na hora e oferece um lembrete com hora; login vencido ele avisa uma vez e volta a olhar sozinho
-  quando você entra de novo.
+  quando você entra de novo. Com o `agy`, não há espera.
 - **Ver e cancelar:** «o que está agendado?» e «cancela a do deploy» na conversa; na barra, em «Em
   andamento», a ordem com quando roda e «cancelar». Na TUI,
   `/agenda` e `/cancelar <id>`.

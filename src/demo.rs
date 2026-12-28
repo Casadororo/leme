@@ -884,7 +884,11 @@ fn demo_worker(demo_dir: &Path, loja: &Path, args: &[String]) -> Res<()> {
     if line.contains("Você vigia uma coisa") {
         let card = r#"{"id":12,"url":"https://itens.example.test/c/12"}"#;
         demo_out(
-            &json!({"type":"user","message":{"content":[{"type":"tool_result","content":card}]}})
+            &json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"mcp__cartoes__ler_card","input":{}}]}})
+                .to_string(),
+        );
+        demo_out(
+            &json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":card}]}})
                 .to_string(),
         );
         let said = r#"{"viu":true,"aconteceu":true,"link":"https://itens.example.test/c/12"}"#;
