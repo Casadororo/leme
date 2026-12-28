@@ -27,6 +27,7 @@ import Sidebar, { type Side } from './Sidebar'
 import { listener } from './sound'
 import { Answering, Asked, Mine, Rows, useRows, type Does } from './Talk'
 import { asked } from './tasks'
+import UpdateDialog, { stopping, updateButton } from './Update'
 import { useVoice } from './useVoice'
 import VoiceCard from './VoiceCard'
 import WaitingPanel from './WaitingPanel'
@@ -56,6 +57,7 @@ export default function App() {
   const panelNow = useRef(panel)
   panelNow.current = panel
   const [setting, setSetting] = useState(false)
+  const [updating, setUpdating] = useState(false)
   /** Quantas pastas a pessoa escolheu no primeiro uso, nesta janela: valem quando o núcleo volta com elas. O que ele recusa não
    * o religa. */
   const [began, setBegan] = useState(0)
@@ -415,7 +417,7 @@ export default function App() {
         links={chat.links}
         idle={chat.busy ? 'Respondendo na conversa.' : acting ? 'Fazendo o que você aprovou.' : 'Nenhum trabalho em andamento.'}
         thinking={chat.busy || acting}
-        update={app?.ready && <p className="vazio" data-testid="versao-nova">Versão {app.ready} pronta: entra quando você fechar o leme</p>}
+        update={updateButton(app?.update, () => setUpdating(true))}
         opened={sheet}
         wide={wide}
         panel={panel}
@@ -523,7 +525,18 @@ export default function App() {
           change={change}
           rules={chat.rules}
           changeRule={(c) => core.current?.send({ t: 'rule', change: c })}
+          openUpdate={() => setUpdating(true)}
           close={() => setSetting(false)}
+        />
+      )}
+      {updating && chat.settings && (
+        <UpdateDialog
+          app={app}
+          auto={chat.settings.auto_update}
+          flip={(auto_update) => chat.settings && change({ ...chat.settings, auto_update })}
+          act={(a) => core.current?.update(a)}
+          stops={stopping(chat.busy, Object.values(chat.tasks), chat.analyses)}
+          close={() => setUpdating(false)}
         />
       )}
     </Mover>

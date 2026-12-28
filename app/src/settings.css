@@ -2,14 +2,21 @@
  * linha por configuração com o controle no fim. */
 .settings { width: min(880px, 92vw); height: min(620px, 86vh); padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--bg2); color: var(--fg); box-shadow: var(--shadow-pop); overflow: hidden; }
 .settings[open] { display: grid; grid-template-columns: 200px minmax(0, 1fr); }
-.settings::backdrop { background: var(--scrim); }
+.settings::backdrop, .atualizacao::backdrop { background: var(--scrim); }
+/* A janelinha de atualização: o mesmo diálogo, menor, numa coluna. */
+.atualizacao { width: min(520px, 92vw); max-height: 86vh; padding: 16px 24px 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg2); color: var(--fg); box-shadow: var(--shadow-pop); }
+.atualizacao[open] { display: flex; flex-direction: column; gap: 12px; }
+.atualizacao .notas { min-height: 60px; overflow-y: auto; scrollbar-width: thin; border-top: 1px solid var(--line); padding-top: 12px; font-size: var(--t-s); }
+.atualizacao .mal { color: var(--fail); }
+.atualizacao .aviso { font-size: var(--t-s); color: var(--dim); display: grid; gap: 2px; }
+.atualizacao > .acoes { display: flex; justify-content: flex-end; }
 .settings nav { background: var(--bg); padding: 16px 8px; display: flex; flex-direction: column; gap: 1px; overflow-y: auto; }
 .settings nav .s-title { font-weight: var(--strong); padding: 0 10px 10px; }
 .settings nav button { justify-content: flex-start; min-height: 30px; padding: 0 10px; border: 0; background: none; color: var(--dim); }
 .settings nav button:is(:hover, [aria-current='page']) { background: color-mix(in srgb, var(--fg) 6%, transparent); color: var(--fg); }
 .settings nav button[aria-current='page'] { font-weight: var(--medium); }
 .s-body { overflow-y: auto; scrollbar-width: thin; padding: 16px 24px 24px; }
-.s-body > header { display: flex; align-items: center; justify-content: space-between; margin: 0 -8px 4px 0; }
+.s-body > header, .atualizacao > header { display: flex; align-items: center; justify-content: space-between; margin: 0 -8px 4px 0; }
 
 .setting { display: flex; align-items: center; gap: 24px; padding: 13px 0; border-top: 1px solid var(--line); }
 .s-body > header + .setting { border-top: 0; }

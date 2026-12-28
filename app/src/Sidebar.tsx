@@ -31,7 +31,7 @@ type Props = {
   idle: string
   /** O leme pensa, responde ou faz o que se aprovou: o timão da marca gira. */
   thinking: boolean
-  /** A linha da atualização do app, quando há uma pronta. */
+  /** O botão da atualização do app, quando há versão nova. */
   update: ReactNode
   opened: string | null
   wide: boolean

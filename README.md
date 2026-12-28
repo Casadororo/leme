@@ -596,7 +596,7 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
     (a análise na pasta, acima);
   - **Atalho:** a tecla do sistema que abre o leme (abaixo) e, quando o leme não a ouve, como ligá-la
     pelo sistema;
-  - **Sobre:** a versão e como está a atualização.
+  - **Sobre:** a versão, como está a atualização e o botão que abre a janelinha dela.
 - Quem guarda é o núcleo, em `~/.config/leme/app.toml` (0600): o app pede cada troca pelo protocolo
   e mostra o que o núcleo devolve. O arquivo se edita à mão, e um campo que falta vale o padrão.
 - **Sons**, gerados na hora pelo Web Audio, sem arquivo de som, curtos e baixos: quando uma resposta
@@ -922,9 +922,14 @@ Cada release (uma tag `v*`) traz o `.deb` e o AppImage na página de Releases do
   instalado.
 - **`.deb`:** `sudo apt install ./leme_*_amd64.deb`. O app fica no menu como «leme» e no terminal
   como `leme-app`, para não tomar o nome do `leme` da linha de comando.
-- **A atualização é sozinha:** ao abrir e a cada 4 horas, o app procura uma release nova com o token
-  do `gh auth token` (o repositório é privado), baixa e avisa; ela entra quando você fecha o app. O
-  AppImage se troca sozinho; o `.deb` pede a senha. Sem o `gh` logado, o app só não se atualiza.
+- **A atualização é sozinha, se você quiser:** ao abrir e a cada 4 horas, o app procura uma release nova
+  no GitHub, sem precisar de login. Com «Atualizar sozinho» ligado (o padrão), baixa e avisa, e ela entra
+  quando você fecha o app. Desligado, só avisa: nada baixa nem entra sem o clique. O AppImage se troca
+  sozinho; o `.deb` pede a senha.
+- **A janelinha de atualização** abre pelo botão «Versão X» da barra lateral, quando há versão nova, ou
+  em Configurações › Sobre. Ela mostra a versão instalada e a nova, o que mudou, a última procura e o
+  botão da vez: «Procurar agora», «Baixar a X», o andamento do download e «Reiniciar e atualizar». Se há
+  algo em andamento, ela diz antes do clique o que acontece com ele.
 - O perfil do Chromium (cache, cookies) fica em `~/.config/leme-app`, fora da configuração do leme.
 
 ```sh

@@ -33,6 +33,9 @@ pub struct Settings {
     /// Abrir o dia com o resumo do que mudou no GitHub (`watch.rs`). Desligado, a conversa abre sem ele, e o
     /// painel mostra os PRs como sempre.
     pub day_summary: bool,
+    /// O app baixa a versão nova sozinho e a instala ao fechar. Desligado, só procura e avisa: nada baixa
+    /// nem entra sem o clique na janelinha de atualização (`app/update.cjs`).
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -49,6 +52,7 @@ impl Default for Settings {
             agenda: Agenda::default(),
             sessions: SessionLimits::default(),
             day_summary: true,
+            auto_update: true,
         }
     }
 }
@@ -459,6 +463,8 @@ mod tests {
             "/srv/kb".into(),
         ];
         s.day_summary = false;
+        assert!(d.auto_update, "a atualização sozinha nasce ligada");
+        s.auto_update = false;
         let saved = save(&dir, s).unwrap();
         assert_eq!(
             saved.folders,

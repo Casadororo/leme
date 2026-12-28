@@ -45,6 +45,7 @@
       "icon.png",
       "main.cjs",
       "preload.cjs",
+      "update.cjs",
       "dist/**"
     ],
     "directories": {
