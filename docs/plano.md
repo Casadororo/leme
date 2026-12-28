@@ -237,7 +237,7 @@ Achadas na segunda revisão do #92 e deixadas para depois:
   `agy`; o portão as nega, e sem autorização o `agy` também.
 - Um FIFO dentro do repositório prende o `ler_arquivo`; `gh pr checks --watch` para nos 60 s.
 - O config do repositório ainda pode fazer o `historico` rodar um programa por `filter.*`,
-  `core.sshCommand` ou `core.gitProxy`; e `log -S`/`-G` diz se um segredo versionado tem um trecho.
+  `core.sshCommand` ou `core.gitProxy`.
 
 Achadas na terceira:
 

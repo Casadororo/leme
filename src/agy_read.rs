@@ -306,7 +306,13 @@ impl Server {
         crate::history::check_read(command, &self.rule)?;
         let words = crate::history::words_in(one, true)?;
         let (ok, out, err) = run(reading(&words, &self.rule)?)?;
-        let out = without_secrets(&words, &out)?;
+        let mut out = without_secrets(&words, &out)?;
+        if searches(&words[1..]) {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(SEARCHED);
+        }
         if crate::history::third_party(one) {
             crate::actions::contaminate(cfg)?;
         }
@@ -327,7 +333,7 @@ fn reading(words: &[String], rule: &Value) -> Res<std::process::Command> {
             allowed(&words[2], rule)?;
             no_secret_object(&words[2], &words[3..])?;
             let mut cmd = git();
-            cmd.args(git_args(&words[1..]));
+            cmd.args(git_args(&search_args(&words[1..])?));
             cmd
         }
         Some("gh") => {
@@ -388,6 +394,9 @@ pub fn reader_main(args: &[String]) -> Res<i32> {
     }
     let _ = to.flush();
     let code = child.wait()?.code().unwrap_or(1);
+    if searches(&words[1..]) {
+        eprint!("{SEARCHED}");
+    }
     eprint!("{}", crate::redact::redact(&err.join().unwrap_or_default()));
     Ok(code)
 }
@@ -543,6 +552,101 @@ fn from_root(prefix: &str, path: &str) -> String {
         }
     }
     parts.join("/")
+}
+
+/// O que o modelo lê junto do resultado de um `-S` ou `-G`, tenha achado ou não.
+const SEARCHED: &str = "[o -S e o -G não procuram em arquivo de segredo]\n";
+
+/// O `git log` procura um texto no conteúdo dos arquivos? `words` começa no `-C`. O portão só deixa um
+/// valor começar por `-` colado na opção, então o primeiro `--` é o separador.
+fn searches(words: &[String]) -> bool {
+    words.get(2).is_some_and(|w| w == "log")
+        && words[3..]
+            .iter()
+            .take_while(|w| *w != "--")
+            .any(|w| w.starts_with("-S") || w.starts_with("-G"))
+}
+
+/// O `-S` e o `-G` contam se um texto existe sem mostrar nada, então procuram só fora dos arquivos de
+/// segredo. O `--follow` aceita um caminho só: no lugar dele vão os nomes que o arquivo já teve.
+fn search_args(words: &[String]) -> Res<Vec<String>> {
+    if !searches(words) {
+        return Ok(words.to_vec());
+    }
+    let at = words.iter().position(|w| w == "--");
+    let (opts, paths) = words.split_at(at.unwrap_or(words.len()));
+    let paths = paths.get(1..).unwrap_or_default();
+    let follow = opts.iter().any(|w| w == "--follow");
+    let mut args: Vec<String> = opts.iter().filter(|w| *w != "--follow").cloned().collect();
+    // Com um caminho, o `git` pula os ramos que não mudaram o resultado; sem ele, e no `--follow`, não.
+    if follow || paths.is_empty() {
+        args.push("--full-history".into());
+    }
+    args.push("--".into());
+    args.extend(paths.iter().cloned());
+    if follow {
+        args.extend(names_of(&words[1], &opts[3..], paths)?);
+    }
+    // Sem o `glob`, o `*` atravessa as pastas, e a busca num repositório grande custa bem menos.
+    for p in crate::brain::SECRETS.iter().chain(&["**/.aws"]) {
+        let p = p.trim_start_matches("**/");
+        // O nome na raiz ou numa pasta, e o que está dentro de uma pasta com ele.
+        let before: &[&str] = if p.starts_with('*') {
+            &[""]
+        } else {
+            &["", "*/"]
+        };
+        let after: &[&str] = if p.ends_with('*') { &[""] } else { &["", "/*"] };
+        for (b, a) in before
+            .iter()
+            .flat_map(|b| after.iter().map(move |a| (b, a)))
+        {
+            args.push(format!(":(top,exclude,icase){b}{p}{a}"));
+        }
+    }
+    Ok(args)
+}
+
+/// Os nomes que o arquivo já teve, pelo `--follow` nas revisões do comando.
+fn names_of(dir: &str, opts: &[String], paths: &[String]) -> Res<Vec<String>> {
+    let mut value = false;
+    let revs = opts.iter().filter(|w| {
+        let taken = std::mem::replace(&mut value, crate::history::takes_value("log", w));
+        let many = ["--all", "--branches", "--remotes", "--tags"];
+        !taken && (!w.starts_with('-') || many.contains(&w.split('=').next().unwrap_or_default()))
+    });
+    let mut cmd = git();
+    cmd.args([
+        "-C",
+        dir,
+        "log",
+        "--follow",
+        // O commit que mudou o nome antes dos mais antigos, também com datas iguais em vários ramos.
+        "--topo-order",
+        "--format=",
+        "--name-only",
+        "-z",
+    ])
+    .args(revs)
+    .arg("--")
+    .args(paths);
+    let (ok, out, err) = run(cmd)?;
+    if !ok && !err.trim().is_empty() {
+        return Err(crate::redact::redact(err.trim()).into());
+    }
+    let mut names: Vec<String> = Vec::new();
+    for name in out.split('\0').map(str::trim).filter(|n| !n.is_empty()) {
+        let name = format!(":(top,literal){name}");
+        if !names.contains(&name) {
+            names.push(name);
+        }
+        // ponytail: uma pasta traz todos os arquivos dela, mas o caminho dela já vai no comando; um
+        // arquivo com mais de 50 nomes perde os mais antigos
+        if names.len() == 50 {
+            break;
+        }
+    }
+    Ok(names)
 }
 
 /// Os argumentos do `git`, sem o que executa programa de fora nem o que esconderia o nome dos
@@ -826,6 +930,10 @@ fn without_color(line: &str) -> std::borrow::Cow<'_, str> {
 /// colunas, que esconderiam da conferência o nome de cada arquivo achado.
 fn git() -> std::process::Command {
     let mut cmd = crate::git::git();
+    // Estas mudam o que um caminho quer dizer, e com ele os que deixam o segredo de fora.
+    for kind in ["LITERAL", "GLOB", "NOGLOB", "ICASE"] {
+        cmd.env_remove(format!("GIT_{kind}_PATHSPECS"));
+    }
     cmd.args([
         "-c",
         "color.ui=never",
@@ -878,7 +986,7 @@ fn run(mut cmd: std::process::Command) -> Res<(bool, String, String)> {
             let _ = child.wait();
             return Err("o comando passou de 60 s e parou".into());
         }
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(2));
     };
     Ok((
         status.success(),
@@ -1080,7 +1188,7 @@ mod tests {
     }
 
     /// Um repositório com um segredo em `.kube/config` e outro em `.npmrc`, em dois commits.
-    fn with_secrets(name: &str) -> (PathBuf, impl Fn(&[&str]) -> String) {
+    fn with_secrets(name: &str) -> (PathBuf, impl Fn(&[&str]) -> String + use<>) {
         let dir = std::env::temp_dir().join(format!("leme-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         for sub in [".kube", "app"] {
@@ -1216,6 +1324,345 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O `-S` e o `-G` respondem igual a um texto que está num arquivo de segredo e a um que não está em
+    /// lugar nenhum; o arquivo comum se acha, também pelo nome antigo e num ramo descartado.
+    #[test]
+    fn a_content_search_never_reaches_a_secret_file() {
+        let cfg = crate::fronts::tests::config("agy-busca");
+        let (dir, sh) = with_secrets("agy-busca");
+        let put = |name: &str, said: &str| {
+            let file = dir.join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, said).unwrap();
+        };
+        let save = |said: &str| {
+            sh(&["add", "-A", "-f"]);
+            sh(&["commit", "-qm", said]);
+        };
+        let secret = [
+            ".env",
+            "app/.ENV.local",
+            "cert.pem",
+            "app/priv.KEY",
+            "id_rsa",
+            "app/id_ed25519.pub",
+            "google_credentials.json",
+            "credentials/a.txt",
+            "app/MySecret.txt",
+            "app/secrets/fundo/a.txt",
+            ".kamal/secrets.common",
+            "tmp/local_secret.txt",
+            ".netrc",
+            "app/_netrc",
+            ".pypirc",
+            ".aws/fundo/config",
+            "app/.aws",
+            "loja.p12",
+            "loja.pfx",
+            "prod.auto.tfvars.json",
+            "app/kubeconfig-prod.yaml",
+            ".envs/.producao/.banco",
+            "app/kubeconfig/prod",
+            "id_rsa.d/chave",
+            "certs/loja.key/chave.txt",
+            "app/.pypirc.d/.pypirc/a",
+        ];
+        for name in secret {
+            assert!(secret_file(name), "{name}");
+            put(name, "isca-c\n");
+        }
+        let common = "linha comum\n".repeat(20);
+        put(".env.velho", &format!("isca-c\n{common}"));
+        save("segredos");
+        // Um arquivo comum que já foi de segredo, com outro valor.
+        put(".env.velho", &format!("trocado\n{common}"));
+        save("trocado");
+        sh(&["mv", ".env.velho", "app/ambiente.txt"]);
+        save("ambiente");
+        // Um ramo que o merge descartou inteiro.
+        let main = sh(&["rev-parse", "--abbrev-ref", "HEAD"]);
+        sh(&["checkout", "-qb", "lado"]);
+        put("app/lado.txt", "bagagem\n");
+        save("bagagem");
+        sh(&["checkout", "-q", &main]);
+        sh(&["merge", "-q", "-s", "ours", "-m", "junta", "lado"]);
+        sh(&["mv", "app/frete.txt", "app/novo.txt"]);
+        save("muda de nome");
+
+        // O diff também os esconde.
+        let said = without_secrets(&["git".into()], &sh(&["log", "-p", "--all"])).unwrap();
+        assert!(said.matches("omitido").count() > secret.len(), "{said}");
+        assert!(!said.contains("isca-c"), "{said}");
+
+        let server = Server::new(json!({"ferramentas": ["Read", "Bash"], "pastas": [dir]}));
+        let ask = |sub: &str, cmd: &str| {
+            let at = dir.join(sub);
+            server
+                .history(&cfg, &format!("git -C '{}' {cmd}", at.display()))
+                .map_err(|e| e.to_string())
+        };
+        for (sub, cmd) in [
+            ("", "log --oneline -S X"),
+            ("", "log --oneline -SX"),
+            ("", "log --oneline -G X"),
+            ("", "log --oneline -i -G X"),
+            ("", "log --all --name-only -S X"),
+            ("", "log -p -S X HEAD~3..HEAD"),
+            ("", "log --graph --oneline -S X"),
+            ("", "log --oneline -S X -- ."),
+            ("app", "log --oneline -S X"),
+            ("app", "log --oneline -S X -- ."),
+            ("", "log --oneline --follow -S X -- ."),
+            ("", "log --oneline --follow -S X -- app"),
+            ("", "log --oneline --follow -S X -- app/ambiente.txt"),
+            ("", "log --follow --find-renames=1% -S X -- app/novo.txt"),
+        ] {
+            let (there, nowhere) = (cmd.replace('X', "isca-c"), cmd.replace('X', "nada-c"));
+            let said = ask(sub, &there);
+            assert_eq!(said, ask(sub, &nowhere), "{sub} {cmd}");
+            assert!(said.unwrap().ends_with(SEARCHED), "{cmd}");
+        }
+        for (sub, cmd, has) in [
+            ("", "log --oneline -S 'frete dois'", "commit dois"),
+            ("", "log -S bagagem", "bagagem"),
+            ("", "log -p -S 'frete dois' -- app", "+frete dois"),
+            ("app", "log --oneline -Gdois -- frete.txt", "commit dois"),
+            (
+                "",
+                "log --oneline --follow -S dois -- app/novo.txt",
+                "commit dois",
+            ),
+            (
+                "app",
+                "log --all --follow -Sdois -- novo.txt",
+                "commit dois",
+            ),
+        ] {
+            let said = ask(sub, cmd).unwrap();
+            assert!(said.contains(has), "{cmd}: {said}");
+        }
+        let two = ask("", "log --follow -S x -- app/novo.txt app/lado.txt");
+        assert!(two.is_err(), "{two:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Todo arquivo de `dir`, com o tamanho e a hora da última mudança: qualquer escrita aparece.
+    #[cfg(unix)]
+    fn files(dir: &Path) -> std::collections::BTreeMap<PathBuf, (u64, i64, i64)> {
+        use std::os::unix::fs::MetadataExt;
+        let (mut dirs, mut all) = (vec![dir.to_path_buf()], std::collections::BTreeMap::new());
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                let m = e.metadata().unwrap();
+                match m.is_dir() {
+                    true => dirs.push(e.path()),
+                    false => drop(all.insert(e.path(), (m.len(), m.ctime(), m.ctime_nsec()))),
+                }
+            }
+        }
+        all
+    }
+
+    /// O portão e o git instalado leem as mesmas opções: cada comando que o portão aceita, de uma lista
+    /// grande de combinações, roda de verdade num repositório cujo config chama programas, e não muda
+    /// nenhum arquivo (nem do `.git`), não roda programa e não mostra a isca.
+    #[cfg(unix)]
+    #[test]
+    fn what_the_gate_accepts_only_reads() {
+        use std::os::unix::fs::PermissionsExt;
+        let run_all = |sub: &'static str, options: Vec<String>| {
+            let (dir, sh) = with_secrets(&format!("so-leitura-{sub}"));
+            let program = dir.join("programa");
+            std::fs::write(
+                &program,
+                "#!/bin/sh\ntouch \"$(dirname \"$0\")/rodou\"\ncat\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::write(dir.join(".gitattributes"), "*.txt diff=x\n").unwrap();
+            sh(&["add", "-A", "-f"]);
+            sh(&["commit", "-qm", "tres"]);
+            let tree = sh(&["rev-parse", "HEAD^{tree}"]);
+            let signed = format!(
+                "tree {tree}\nparent {}\nauthor t <t@example.com> 1700000000 +0000\n\
+                 committer t <t@example.com> 1700000000 +0000\n\
+                 gpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\nassinado\n",
+                sh(&["rev-parse", "HEAD"])
+            );
+            let file = dir.join(".git/assinado");
+            std::fs::write(&file, signed).unwrap();
+            let id = sh(&["hash-object", "-t", "commit", "-w", ".git/assinado"]);
+            sh(&["reset", "-q", "--hard", &id]);
+            sh(&["branch", "outra", "HEAD~1"]);
+            sh(&["tag", "v1", "HEAD~1"]);
+            // Um segundo repositório, o do remoto.
+            let far = dir.join(".git/longe");
+            sh(&["clone", "-q", "--bare", ".", &far.to_string_lossy()]);
+            sh(&["remote", "add", "origin", &far.to_string_lossy()]);
+            std::fs::write(dir.join("app/frete.txt"), "frete três\n").unwrap();
+            let program = program.to_string_lossy();
+            for key in [
+                "diff.external",
+                "diff.x.command",
+                "diff.x.textconv",
+                "gpg.program",
+                "core.fsmonitor",
+                "core.pager",
+                "remote.origin.uploadpack",
+            ] {
+                sh(&["config", key, &program]);
+            }
+            for (key, value) in [
+                ("pretty.curto", "%h %G?"),
+                ("format.pretty", "curto"),
+                ("branch.sort", "signature"),
+                ("tag.sort", "signature"),
+            ] {
+                sh(&["config", key, value]);
+            }
+
+            // O que se põe depois de cada par de opções: o que faria cada comando deixar de ser leitura.
+            let after: &[&str] = match sub {
+                "branch" => &[
+                    "",
+                    "outra",
+                    "nova",
+                    "nova HEAD",
+                    "-D outra",
+                    "-f outra HEAD",
+                    "-m outra nova",
+                    "-c outra nova",
+                    "--unset-upstream outra",
+                    "-- nova",
+                    "-- -D outra",
+                ],
+                "tag" => &[
+                    "",
+                    "v1",
+                    "nova",
+                    "nova HEAD",
+                    "-d v1",
+                    "-f v1 HEAD",
+                    "-- nova",
+                    "-- -d v1",
+                ],
+                "ls-remote" => &[
+                    "",
+                    "origin",
+                    "origin main",
+                    "-- .git/longe",
+                    "origin -- .git/longe",
+                ],
+                "cat-file" => &[
+                    "",
+                    "HEAD",
+                    "HEAD:app/frete.txt",
+                    "HEAD^{tree}",
+                    "blob HEAD:.npmrc",
+                ],
+                _ => &[
+                    "",
+                    "HEAD",
+                    "HEAD~1 HEAD",
+                    "HEAD -- app",
+                    "-- .",
+                    "--output=saiu",
+                    "-- --output=saiu",
+                    "--grep --output=saiu",
+                    "--ext-diff",
+                    "--textconv",
+                    "-p",
+                    "-- -p",
+                ],
+            };
+            let glue: &[&str] = match sub {
+                "branch" | "tag" | "ls-tree" | "ls-remote" => &[
+                    "--format=%(signature)",
+                    "--format=%(raw)",
+                    "--sort=refname",
+                    "--sort=signature",
+                    "--sort=raw",
+                    "refname",
+                    "--",
+                    "-D",
+                ],
+                _ => &[
+                    "--format=%G?",
+                    "--pretty=tformat:%+GS",
+                    "--color=always",
+                    "-Sfrete",
+                    "1",
+                    "--",
+                ],
+            };
+            let mut words: Vec<String> = options;
+            words.extend(glue.iter().chain(&["", "-"]).map(|w| w.to_string()));
+            let nowhere = json!({"pastas": ["/src/loja"], "repos": []});
+            let here = json!({"pastas": [dir], "repos": []});
+            let before = files(&dir);
+            let (mut seen, mut passed, mut ran) = (0usize, 0usize, 0usize);
+            // São dezenas de milhares: aqui roda uma em cada tantas, e todas com `LEME_TUDO=1`.
+            let step = match sub {
+                _ if std::env::var_os("LEME_TUDO").is_some() => 1,
+                "log" => 97,
+                "show" | "diff" => 31,
+                _ => 5,
+            };
+            let t0 = Instant::now();
+            for a in &words {
+                for b in &words {
+                    for c in after {
+                        let of = |dir: &str| -> Vec<String> {
+                            let said = ["git", "-C", dir, sub, a, b]
+                                .into_iter()
+                                .chain(c.split(' '));
+                            said.filter(|w| !w.is_empty()).map(String::from).collect()
+                        };
+                        seen += 1;
+                        // Primeiro sem repositório, que não custa um processo.
+                        if crate::history::check_words(&of("/src/loja"), &nowhere).is_err() {
+                            continue;
+                        }
+                        let real = of(&dir.to_string_lossy());
+                        passed += 1;
+                        if passed % step != 0 {
+                            continue;
+                        }
+                        if sub == "ls-remote" && crate::history::check_words(&real, &here).is_err()
+                        {
+                            continue;
+                        }
+                        let Ok(cmd) = reading(&real, &here) else {
+                            continue;
+                        };
+                        ran += 1;
+                        let (_, out, err) = run(cmd).unwrap();
+                        let said = without_secrets(&real, &out).unwrap() + &err;
+                        let cmd = real[3..].join(" ");
+                        assert!(!said.contains("isca"), "mostrou a isca: {cmd}: {said}");
+                        assert!(files(&dir) == before, "não só leu: {cmd}: {said}");
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+            eprintln!(
+                "{sub}: {seen} combinações, {passed} aceitas, {ran} rodadas em {:?}",
+                t0.elapsed()
+            );
+            ran
+        };
+        std::thread::scope(|s| {
+            let all: Vec<_> = crate::history::accepted()
+                .into_iter()
+                .map(|(sub, options)| s.spawn(move || run_all(sub, options)))
+                .collect();
+            for t in all {
+                assert!(t.join().unwrap() > 10);
+            }
+        });
     }
 
     /// O corte acaba onde o trecho acaba: o commit seguinte aparece inteiro, com qualquer formato, e um

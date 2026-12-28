@@ -259,30 +259,24 @@ pub fn is_secret_path(path: &str) -> bool {
     if norm.contains("/.kamal/secrets") || norm.starts_with(".kamal/secrets") {
         return true;
     }
-    let name = norm.rsplit('/').next().unwrap_or(norm);
     let below = |dir: &str| norm.starts_with(dir) || norm.contains(&format!("/{dir}"));
     if [".git/config", ".git/modules/", ".kube/config"]
         .into_iter()
         .any(below)
-        || norm.split('/').any(|seg| seg == ".aws")
     {
         return true;
     }
-    matches!(name, ".netrc" | "_netrc" | ".npmrc" | ".pypirc")
-        || name.ends_with(".p12")
-        || name.ends_with(".pfx")
-        || name.contains(".tfvars")
-        || name.contains("kubeconfig")
-        || name.starts_with(".env")
-        || name.ends_with(".pem")
-        || name.ends_with(".key")
-        || name.starts_with("id_rsa")
-        || name.starts_with("id_ed25519")
-        || name.contains("credentials")
-        || name.contains("secret")
-        || norm
-            .split('/')
-            .any(|seg| seg.contains("credentials") || seg.contains("secret"))
+    // O nome de uma pasta vale para tudo o que está nela (`.envs/producao/banco`).
+    norm.split('/').any(|name| {
+        let is = [".aws", ".netrc", "_netrc", ".npmrc", ".pypirc"];
+        let starts = [".env", "id_rsa", "id_ed25519"];
+        let ends = [".pem", ".key", ".p12", ".pfx"];
+        let has = [".tfvars", "kubeconfig", "credentials", "secret"];
+        is.contains(&name)
+            || starts.iter().any(|p| name.starts_with(p))
+            || ends.iter().any(|p| name.ends_with(p))
+            || has.iter().any(|p| name.contains(p))
+    })
 }
 
 /// Preço médio por milhão de tokens para estimar o custo: o `agy` informa só tokens, nunca dólares.
@@ -690,6 +684,12 @@ mod tests {
             "/repo/.kamal/secrets.common",
             "/repo/tmp/local_secret.txt",
             "/repo/secrets/app.yaml",
+            "/repo/.envs/.producao/.banco",
+            "/repo/infra/kubeconfig/prod",
+            "/repo/prod.tfvars.d/a",
+            "/repo/id_rsa.d/chave",
+            "/repo/certs/loja.key/chave.txt",
+            "/repo/.npmrc/a",
             "/home/u/.netrc",
             "/home/u/_netrc",
             "/repo/.npmrc",

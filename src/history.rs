@@ -7,8 +7,9 @@
 //!   começo, barra invertida). Assim as palavras que o portão confere são as que o programa recebe.
 //! - **git:** `git -C <uma pasta da regra> <log|show|diff|branch|tag|rev-parse|merge-base|ls-tree|
 //!   cat-file|ls-remote>`, cada um com uma lista fechada de opções pelo nome inteiro (o git aceita
-//!   abreviação: `--out` seria `--output`, que escreve arquivo). Nada de caminho absoluto, `..`, `~`
-//!   nem arquivo de segredo nos argumentos; `branch` e `tag` só listam; `ls-remote` só com o nome
+//!   abreviação: `--out` seria `--output`, que escreve arquivo). O valor de uma opção que começa por
+//!   `-` só colado nela, para o portão e o git lerem as mesmas opções. Nada de caminho absoluto, `..`,
+//!   `~` nem arquivo de segredo nos argumentos; `branch` e `tag` só listam; `ls-remote` só com o nome
 //!   do remoto. Nada de `fetch`, `checkout`, `reset` nem `push`: o estado remoto vem do `gh`.
 //!   O repositório de outra pessoa, dentro de uma das pastas, passa ainda por `git::check`.
 //! - **gh:** `pr view|list|diff|checks`, `run list|view` e `issue view` com `-R <um repositório da
@@ -383,6 +384,48 @@ fn plain(arg: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// As opções aceitas que tomam a palavra seguinte como valor, como o git as lê. O teste
+/// `what_the_gate_accepts_only_reads` compara as duas leituras.
+pub(crate) fn takes_value(sub: &str, opt: &str) -> bool {
+    match sub {
+        "log" | "show" | "diff" => matches!(
+            opt,
+            "-n" | "-S"
+                | "-G"
+                | "--max-count"
+                | "--skip"
+                | "--since"
+                | "--after"
+                | "--until"
+                | "--before"
+                | "--author"
+                | "--committer"
+                | "--grep"
+                | "--date"
+                | "--diff-filter"
+        ),
+        "branch" | "tag" | "ls-tree" | "ls-remote" => {
+            matches!(opt, "--sort" | "--format") || defaults_to_head(opt)
+        }
+        _ => false,
+    }
+}
+
+/// As que, no fim do comando, valem para o `HEAD`: `branch --merged`.
+fn defaults_to_head(opt: &str) -> bool {
+    opt.strip_prefix("--")
+        .is_some_and(|o| o != "list" && LISTING.contains(&o))
+}
+
+/// Estes campos de um formato ou de uma ordem conferem a assinatura, e quem confere é outro programa
+/// (o `gpg`).
+fn checks_signature(opt: &str) -> bool {
+    let given = |names: &[&str]| names.iter().any(|n| opt.starts_with(n));
+    given(&["--format", "--sort"]) && opt.to_ascii_lowercase().contains("signature")
+        || given(&["--format", "--pretty"])
+            && ["%G", "%+G", "%-G", "% G"].iter().any(|f| opt.contains(f))
+}
+
 fn git(w: &[String], rule: &Value) -> Result<(), String> {
     let use_ = "use git -C <pasta> <subcomando> …";
     if w.len() < 4 || w[1] != "-C" {
@@ -433,15 +476,34 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
     }
     let (mut listing, mut paths, mut stays_out) = (false, false, false);
     let (mut graph, mut patch) = (false, false);
+    let (mut searches, mut full_diff) = (false, false);
     let mut loose: Option<&str> = None;
+    // A opção que ainda espera o valor dela.
+    let mut open: Option<&str> = None;
+    let joined = |opt: &str| {
+        let sign = if opt.starts_with("--") { "=" } else { "" };
+        format!(
+            "{opt} toma a palavra seguinte como valor: escreva o valor junto, {opt}{sign}<valor>"
+        )
+    };
+    let signature =
+        |a: &str| format!("{a} roda outro programa para conferir a assinatura: tire esse campo");
     for a in &w[4..] {
-        if paths {
+        if let Some(opt) = open.take() {
+            if a.starts_with('-') {
+                return Err(joined(opt));
+            }
+            if checks_signature(&format!("{opt}={a}")) {
+                return Err(signature(a));
+            }
             plain(a)?;
             continue;
         }
-        if a == "--" {
+        if !paths && a == "--" {
             paths = true;
-        } else if let Some(long) = a.strip_prefix("--") {
+            continue;
+        }
+        if let Some(long) = a.strip_prefix("--").filter(|_| !paths) {
             let name = long.split('=').next().unwrap_or_default();
             if !sub.long.iter().any(|l| l.contains(&name)) {
                 return Err(format!(
@@ -455,11 +517,15 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
             {
                 return Err(format!("{a}: aqui, só {}", crate::git::STAY_OUT));
             }
+            if checks_signature(a) {
+                return Err(signature(a));
+            }
             stays_out |= name == "ignore-submodules";
+            full_diff |= name == "full-diff";
             graph |= name == "graph";
             patch |= matches!(name, "patch" | "unified");
             listing |= LISTING.contains(&name);
-        } else if let Some(short) = a.strip_prefix('-').filter(|s| !s.is_empty()) {
+        } else if let Some(short) = a.strip_prefix('-').filter(|s| !paths && !s.is_empty()) {
             let digits = short.chars().all(|c| c.is_ascii_digit());
             let glued = short
                 .chars()
@@ -470,6 +536,7 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
             }
             listing |= short == "l";
             patch |= short == "p";
+            searches |= short.starts_with(['S', 'G']);
         } else {
             plain(a)?;
             if sub.sub == "ls-remote" && a.contains(':') {
@@ -479,6 +546,14 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
             }
             loose = loose.or(Some(a));
         }
+        open = (!paths && takes_value(sub.sub, a)).then_some(a.as_str());
+    }
+    if let Some(opt) = open.filter(|o| !defaults_to_head(o)) {
+        return Err(joined(opt));
+    }
+    // Os caminhos deixam de fora os arquivos de segredo, e o `--full-diff` procuraria além deles.
+    if searches && full_diff {
+        return Err("--full-diff com -S ou -G não vale: tire o --full-diff".into());
     }
     // O desenho vem antes de cada linha do diff, e o corte do arquivo de segredo não saberia o que é
     // cabeçalho e o que é conteúdo.
@@ -1218,6 +1293,17 @@ fn third_party_gh(w: &[String]) -> bool {
     }
 }
 
+/// Cada subcomando do git que o portão aceita, com as opções dele.
+#[cfg(test)]
+pub(crate) fn accepted() -> Vec<(&'static str, Vec<String>)> {
+    let options = |g: &Git| {
+        let long = g.long.iter().copied().flatten().map(|o| format!("--{o}"));
+        long.chain(g.short.iter().map(|o| format!("-{o}")))
+            .collect()
+    };
+    GIT.iter().map(|g| (g.sub, options(g))).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1240,7 +1326,11 @@ mod tests {
             "git -C /src/loja branch -a --contains ba8dfc3",
             "git -C /src/loja branch --list 'feat/*'",
             "git -C /src/loja branch -vv",
+            "git -C /src/loja branch -a --merged",
+            "git -C /src/loja branch -a --format '%(refname:short)'",
+            "git -C /src/loja branch --sort=-committerdate",
             "git -C /src/loja tag --contains ba8dfc3",
+            "git -C /src/loja tag -l --sort=-version:refname 'v*'",
             "git -C /src/loja rev-parse --abbrev-ref HEAD",
             "git -C /src/loja merge-base --is-ancestor ba8dfc3 origin/release",
             "git -C /src/loja ls-tree -r --name-only HEAD app",
@@ -1393,8 +1483,67 @@ mod tests {
                 "git -C /src/loja ls-remote https://x.example/r",
                 "pelo nome",
             ),
+            // O valor que começa por - só colado na opção, e a opção sem valor não passa.
+            (
+                "git -C /src/loja branch --sort -- -D main",
+                "--sort=<valor>",
+            ),
+            (
+                "git -C /src/loja branch --format --list nova",
+                "--format=<valor>",
+            ),
+            ("git -C /src/loja tag --format -l nova", "--format=<valor>"),
+            (
+                "git -C /src/loja branch --merged -- nova",
+                "--merged=<valor>",
+            ),
+            (
+                "git -C /src/loja ls-remote --sort -- origin",
+                "--sort=<valor>",
+            ),
+            ("git -C /src/loja ls-remote --sort origin", "pelo nome"),
+            (
+                "git -C /src/loja log --grep --source HEAD",
+                "--grep=<valor>",
+            ),
+            ("git -C /src/loja log --since -- app", "--since=<valor>"),
+            ("git -C /src/loja log -p -S", "-S<valor>"),
+            (
+                "git -C /src/loja diff --diff-filter",
+                "--diff-filter=<valor>",
+            ),
+            // Quem confere a assinatura é outro programa.
+            ("git -C /src/loja log --format='%G?'", "assinatura"),
+            (
+                "git -C /src/loja show --pretty='tformat:%h %+GS'",
+                "assinatura",
+            ),
+            (
+                "git -C /src/loja branch --format '%(signature:key)'",
+                "assinatura",
+            ),
+            ("git -C /src/loja tag --sort=-signature:grade", "assinatura"),
+            (
+                "git -C /src/loja ls-remote --sort=signature origin",
+                "assinatura",
+            ),
+            // A busca no conteúdo só vale nos arquivos que os caminhos deixam.
+            (
+                "git -C /src/loja log -S frete --full-diff -- app",
+                "--full-diff",
+            ),
+            (
+                "git -C /src/loja log --full-diff -Gfrete -- app",
+                "--full-diff",
+            ),
             // branch e tag só listam.
             ("git -C /src/loja branch nova", "cria"),
+            ("git -C /src/loja branch -a -- nova", "cria"),
+            ("git -C /src/loja tag -- nova", "cria"),
+            (
+                "git -C /src/loja ls-remote -- https://x.example/r",
+                "pelo nome",
+            ),
             ("git -C /src/loja branch -D main", "-D"),
             ("git -C /src/loja branch -m main velha", "-m"),
             (
