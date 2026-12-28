@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { launch, say } from './app'
+import { launch, say, sender } from './app'
 import { WORDS } from '../src/words'
 
 // O turno difícil: o leme pensa a fundo no meio do turno e responde ele mesmo. Na tela, só o passo
@@ -40,9 +40,9 @@ test('enquanto pensa, o timão gira e a palavra troca; ao acabar, os dois param'
     await expect(word).toBeVisible()
     await expect(logo).toHaveClass(/gira/)
     await expect(page.getByTestId('live').locator('.timao')).toHaveClass(/gira/)
-    // O passo de verdade vem antes, e um passo novo não troca a palavra.
+    // A palavra vem antes do passo de verdade, e um passo novo não a troca.
     const first = await word.textContent()
-    await expect(page.getByTestId('live')).toHaveText(`consultou a memória${first}`)
+    await expect(page.getByTestId('live')).toHaveText(`${first}consultou a memória`)
     await expect(word).not.toHaveText(first!, { timeout: 6_000 })
     for (const w of [first, await word.textContent()]) expect(WORDS).toContain(w!.replace('…', ''))
     await expect(page.getByTestId('rodape')).toHaveCount(1, { timeout: 30_000 })
@@ -82,6 +82,32 @@ test('com a janela minimizada no meio do turno, a palavra para, e o timão não 
     await expect(word).toHaveText(first!, { timeout: 500 })
     await expect(page.getByTestId('rodape')).toHaveCount(1, { timeout: 30_000 })
     await expect(page.locator('.timao.gira')).toHaveCount(0)
+  } finally {
+    await close()
+  }
+})
+
+test('a frase em cima e o passo embaixo dela, sem a linha mudar de altura', async () => {
+  const { page, main, close } = await launch({ inspect: true })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const emit = sender(main)
+    const steps = (...tools: string[]) => emit({ t: 'steps', ws: 'geral', tools, line: '' })
+    await emit({ t: 'clear' }, { t: 'mine', text: 'a tabela_pedidos voltou a duplicar?', id: 'a0000000-0000-4000-8000-000000000001', images: [], ws: '' }, { t: 'busy', busy: true })
+    await steps()
+    const [line, word, now] = [page.getByTestId('live'), page.getByTestId('palavra'), page.getByTestId('passo-de-agora')]
+    const box = async (of: typeof line) => (await of.boundingBox())!
+    await expect(word).toBeVisible()
+    const before = await box(line)
+    for (const step of ['consultou a memória', `leu ${'um arquivo de nome comprido, '.repeat(12)}`]) {
+      await steps(step)
+      await expect(now).toHaveText(step.trim())
+      const [w, s] = [await box(word), await box(now)]
+      expect(s.y).toBeGreaterThanOrEqual(w.y + w.height)
+      expect(s.x).toBeCloseTo(w.x, 0)
+      expect((await box(line)).height).toBe(before.height)
+    }
+    expect(await now.evaluate((el) => [el.scrollWidth > el.clientWidth, getComputedStyle(el).textOverflow])).toEqual([true, 'ellipsis'])
   } finally {
     await close()
   }

@@ -133,7 +133,7 @@ function writing(chat: Chat, only?: string): string[] {
   return all.filter((ws) => (only ? ws === only : !ofTask(ws)) && (chat.partial[ws] || !analyzing.has(ws))).sort()
 }
 
-/** Um turno em andamento: o que ele faz agora, numa linha, até o texto começar e tomar o lugar dela. */
+/** Um turno em andamento: o que ele faz agora, até o texto começar e tomar o lugar disso. */
 function Going({ chat, ws, named, halt, live = true }: { chat: Chat; ws: string; /** Não se sabe a que mensagem ela responde: diz de que frente é. */ named: boolean; /** Há outra em andamento: esta se para sozinha. */ halt?: Does['halt']; /** Só marca a frente como escrita nesta tela quando o turno corre ao vivo. */ live?: boolean }) {
   const step = chat.live[ws]
   // A cada desenho, sem lista de dependências: cada resposta que nasce apaga a marca, e o turno segue depois de uma frase
@@ -154,27 +154,27 @@ function Going({ chat, ws, named, halt, live = true }: { chat: Chat; ws: string;
   )
 }
 
-/** O que o cérebro ou um trabalho faz agora, numa linha, igual nas duas conversas: o último passo de verdade e uma palavra
- * à toa, que troca de tempo em tempo e é a que encolhe quando falta espaço. O timão anda um raio a cada passo. Quem usa
- * leitor de tela ouve só «pensando» e os passos; com o movimento reduzido, a palavra fica. `still`: ele espera algo de
- * fora, então o timão para e não há palavra. */
+/** O que o cérebro ou um trabalho faz agora, igual nas duas conversas: ao lado do timão, uma palavra à toa, que troca de
+ * tempo em tempo; embaixo dela, o último passo de verdade. O timão anda um raio a cada passo. Quem usa leitor de tela ouve
+ * só «pensando» e os passos; com o movimento reduzido, a palavra fica. `still`: ele espera algo de fora, então o timão
+ * para, não há palavra e o passo fica ao lado dele. */
 function Thinking({ tools = [], still, testid = 'live' }: { tools?: string[]; still?: boolean; testid?: string }) {
   const [first] = useState(() => Math.floor(Math.random() * WORDS.length))
   const word = WORDS[(first + 7 * useTick(!calm.matches && !still, 4000)) % WORDS.length]
   return (
     <p className="passo" data-testid={testid} role="status">
       <Helm n={tools.length + 1} on={!still} />
-      {tools.length ? (
-        <span key={`${tools.length} ${tools.at(-1)}`} className="entra">
-          {tools.at(-1)}
-        </span>
-      ) : (
-        <span className="sr-only">pensando</span>
-      )}
       {!still && (
         <span key={word} className="entra palavra" data-testid="palavra" aria-hidden>
           {word}…
         </span>
+      )}
+      {tools.length ? (
+        <span key={`${tools.length} ${tools.at(-1)}`} className="entra" data-testid="passo-de-agora">
+          {tools.at(-1)}
+        </span>
+      ) : (
+        <span className="sr-only">pensando</span>
       )}
     </p>
   )
