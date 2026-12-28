@@ -166,8 +166,10 @@ núcleo, com teste.
   - **A etapa seguinte de um pedido** (`agents::next_stage`) abre um trabalho sem turno novo, com o que o
     operador já pediu: os itens dela foram gravados quando o primeiro trabalho começou, o briefing leva o
     pedido dele e nada que o trabalho anterior escreveu, a permissão é a que o pedido deu e ele não tirou
-    depois, e a pasta se confere de novo. Com uma pergunta, um «não» ou um «espera» dele, ou numa melhoria do
-    leme, ela não começa sozinha.
+    depois, e a pasta se confere de novo. Com uma pergunta, um «não» ou um «espera» dele na conversa do
+    trabalho, ou numa melhoria do leme, ela não começa sozinha. Cada etapa, a que começou e a que não, vai ao
+    log de ações. Fica aberto: um «não» dito na conversa principal, que o modelo não repassar ao trabalho com
+    `dizer_ao_trabalho`, não a segura.
 - **Turno contaminado:** se entrou texto de terceiros no turno (Slack, a web que o aprofundar leu,
   card alheio), qualquer saída para fora no mesmo turno pede Enter, mesmo a que rodaria direto. Quem
   muda o turno o trava antes (`actions::edit_turn`): o núcleo, o portão e o `leme mcp` o gravam ao mesmo

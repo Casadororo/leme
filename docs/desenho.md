@@ -686,7 +686,9 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   só então leva ao operador a mensagem ou a decisão que é dele. A conferência não fala com ele: o que não
   deu para conferir fica no registro, e o item não aparece como feito. O revisor pode baixar o que o trabalho
   declarou, nunca subir: o item que ele diz «em parte» ou «não feito» falta, com o motivo que ele deu, e, com uma
-  decisão dele pendente, o trabalho fica em «precisa de você». Um pedido de várias etapas vai inteiro nos\n  itens; a etapa marcada para depois (outro PR, no mesmo repositório) fica no pedido do primeiro trabalho, à\n  vista, e `agents::next_stage` abre o trabalho dela quando tudo o que veio antes está feito. Ela não começa\n  sozinha com uma pergunta pendente, uma liberação segurada, um «não» ou um «espera» dito na conversa do\n  trabalho, nem numa melhoria do leme: aí fica como o que falta, com «Pedir o que falta». Se o trabalho devolvido não volta, a
+  decisão dele pendente, o trabalho fica em «precisa de você». Um pedido de várias etapas vai inteiro nos\n  itens; a etapa marcada para depois (outro PR, no mesmo repositório) fica no pedido do primeiro trabalho, à\n  vista, e `agents::next_stage` abre o trabalho dela quando tudo o que veio antes está feito. Ela não começa\n  sozinha com uma pergunta pendente, uma liberação segurada, um «não» ou um «espera» dito na conversa do\n  trabalho, nem numa melhoria do leme: aí fica como o que falta, com «Pedir o que falta». A abertura vai ao
+  log de ações, e a marca gravada antes dela (`Contract::abrindo`) impede que um leme que fechou no meio
+  abra dois ou perca a etapa. Um «não» na conversa principal só a segura se o modelo o repassar ao trabalho. Se o trabalho devolvido não volta, a
   conversa dele diz o que ficou sem fazer. Uma vez sem item nenhum não se confere. O item que já chegou a ele fecha (`Contract::close`): o pedido
   seguinte é conferido sozinho, e o que ficou de fora só volta se ele o citar numa mensagem que peça algo: só
   perguntar («por que não rodou?») não pede. Quem não escreve nada ao operador ganha a frase de que terminou sem

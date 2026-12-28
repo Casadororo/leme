@@ -2338,42 +2338,55 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         .filter(|w| c.antes.is_empty() || w.state == "falhou" || !c.palavras.contains(&w.label))
         .cloned()
         .collect();
-    // A etapa seguinte do pedido só começa com tudo o que veio antes dela feito. Sem pergunta, o leme a
-    // começa; com uma, ela fica como o que falta, à vista, com a pergunta.
+    // A etapa seguinte do pedido só começa com tudo o que veio antes dela feito. O leme a começa; com uma
+    // pergunta, ou sem conseguir, ela fica como o que falta, à vista.
     let done = missing.is_empty() && c.antes.iter().chain(&fresh).all(|i| i.state != "falhou");
-    let mut following = None;
-    if done && !c.depois.is_empty() {
-        let asks = (c.depois[0]["pergunta"].as_str())
-            .or(d
-                .and_then(|d| d.decisao.as_ref())
-                .map(|q| q.pergunta.as_str()))
-            .map(str::to_string);
+    let left = c.later();
+    if done && let Some(first) = left.first() {
+        let asks = (c.depois[0]["pergunta"].as_str()).or(d
+            .and_then(|d| d.decisao.as_ref())
+            .map(|q| q.pergunta.as_str()));
         // Um «não» dele no meio do caminho pode ser sobre as etapas de depois.
         let back = c
             .palavras
             .iter()
             .skip(1)
             .any(|w| crate::order::holds_back(w));
-        if asks.is_none() && !back && held.is_empty() && !crate::improve::is(&c.seguir) {
-            following = Some((next_stage(&c), c.later()));
+        let args = next_stage(&c);
+        let stays = if c.abrindo {
+            Some(" O leme fechou enquanto a começava: veja na barra se ela já está rodando.".into())
+        } else if let Some(q) = asks {
+            Some(format!(" Antes, preciso de você: {}", q.trim()))
+        } else if back || !held.is_empty() || crate::improve::is(&c.seguir) {
+            Some(String::new())
         } else {
-            let waits = c.later().into_iter().map(|w| Step {
-                state: "falhou".into(),
-                note: Some("fica para a próxima etapa".into()),
-                ..w
-            });
-            fresh.extend(waits);
-            if let Some(w) = c.later().first() {
-                text += &format!(
-                    "\n\n**Falta a próxima etapa:** {}.",
-                    w.label.trim_end_matches('.')
-                );
-                if let Some(q) = c.depois[0]["pergunta"].as_str() {
-                    text += &format!(" Antes, preciso de você: {}", q.trim());
-                }
+            // Marcado antes de abrir: o leme que fecha no meio não abre dois nem perde a etapa.
+            c.abrindo = true;
+            if !keep(&c)? {
+                return Ok(());
+            }
+            launch(cfg, &args)
+                .err()
+                .map(|e| format!(" Não consegui começar: {e}"))
+        };
+        let name = first.label.trim_end_matches('.').to_string();
+        crate::actions::log_action(
+            cfg,
+            json!({"t": "etapa", "at": time::now_ms(), "de": s.task.id, "repo": c.repo, "etapa": name,
+                "pode": args["pode"], "comecou": stays.is_none(), "motivo": stays}),
+        )?;
+        match stays {
+            None => text += &format!("\n\n**Comecei a próxima etapa:** {name}."),
+            Some(why) => {
+                text += &format!("\n\n**Falta a próxima etapa:** {name}.{why}");
+                fresh.extend(left.into_iter().map(|w| Step {
+                    state: "falhou".into(),
+                    note: Some("não começou".into()),
+                    ..w
+                }));
             }
         }
-        c.depois.clear();
+        (c.depois, c.abrindo) = (vec![], false);
     }
     let mut shown: Vec<Step> = c.antes.iter().chain(&fresh).cloned().collect();
     shown.extend(c.later());
@@ -2400,7 +2413,7 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         text += &format!("\n\n{line}");
         summary += &format!(" · {line}");
     }
-    tell(source.clone(), text.clone())?;
+    tell(source, text.clone())?;
     finish(cfg, path, seen, &s, state, summary, |t| {
         t.done_at = a.heard.end.as_ref().map(|(m, _)| m.at);
         t.text = Some(text);
@@ -2408,29 +2421,7 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     })?;
     let merge = held.iter().find(|g| outward::merges(g)).cloned();
     (c.fechada, c.pronta, c.seguro) = (turn, true, held);
-    // Gravado antes de abrir o seguinte: o leme que fecha no meio não abre dois.
-    if keep(&c)?
-        && let Some((args, left)) = following
-    {
-        let name = args["nome"].as_str().unwrap_or_default().to_string();
-        let said = match launch(cfg, &args) {
-            Ok(_) => format!("Comecei a próxima etapa: «{name}»."),
-            Err(e) => {
-                tasks::edit(path, |s| {
-                    s.task.state = tasks::OPEN.into();
-                    let left = left.iter().map(|w| Step {
-                        state: "falhou".into(),
-                        note: Some("não começou".into()),
-                        ..w.clone()
-                    });
-                    s.task.wanted.extend(left);
-                    Ok(())
-                })?;
-                format!("Não consegui começar a próxima etapa, «{name}»: {e}")
-            }
-        };
-        tell(format!("{source}-seguinte"), said)?;
-    }
+    keep(&c)?;
     if let Some(g) = merge {
         failed(&s.task.id, offer_merge(cfg, path, &g));
     }
@@ -4709,9 +4700,11 @@ mod tests {
                 first.task.wanted[1].state, "depois",
                 "à vista desde o começo"
             );
+            let list = tasks::lines(&cfg, "", time::now_ms()).join("\n");
+            assert!(list.contains("depois: Publicar a vitrine"), "{list}");
             let path = tasks::path(&cfg, &first.task.id);
             contract::edit(&path, |c| {
-                c.voltas = 99;
+                (c.voltas, c.abrindo) = (99, then == "ABRINDO");
                 c.palavras
                     .extend([then.to_string()].into_iter().filter(|w| !w.is_empty()));
             })
@@ -4728,9 +4721,11 @@ mod tests {
         };
 
         let (cfg, _, done, next, said) = run("etapa-segue", Value::Null, "feito", "");
+        let log = std::fs::read_to_string(cfg.data_dir.join("log/acoes.jsonl")).unwrap();
+        assert!(log.contains("\"comecou\":true"), "{log}");
         assert_eq!(done.task.state, "pronto", "{said}");
         assert!(
-            said.contains("Comecei a próxima etapa: «Publicar a vitrine»."),
+            said.contains("**Comecei a próxima etapa:** Publicar a vitrine."),
             "{said}"
         );
         let theirs = contract::load(&tasks::path(&cfg, &next[0].task.id)).unwrap();
@@ -4749,6 +4744,13 @@ mod tests {
         assert_eq!((done.task.state.as_str(), next.len()), (tasks::OPEN, 0));
         assert_eq!(done.task.wanted[1].state, "depois");
         assert_eq!(contract::load(&path).unwrap().depois.len(), 1);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+
+        // O leme que fechou no meio da abertura não abre outro: diz que não sabe, e a etapa fica à vista.
+        let (cfg, _, done, next, said) = run("etapa-queda", Value::Null, "feito", "ABRINDO");
+        assert_eq!((done.task.state.as_str(), next.len()), (tasks::OPEN, 0));
+        assert_eq!(done.task.wanted[1].note.as_deref(), Some("não começou"));
+        assert!(said.contains("veja na barra"), "{said}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
 
         let not = "a vitrine não precisa mais";

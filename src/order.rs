@@ -193,7 +193,10 @@ pub fn negated(message: &str, quote: &str) -> bool {
 /// ponytail: não lê o sentido; o pior caso é um clique a mais.
 pub fn holds_back(message: &str) -> bool {
     let said = words(message);
-    said.iter().any(|w| stop(&w.0)) || drops(&said)
+    const OUT: [&str; 7] = [
+        "tira", "tire", "pula", "pule", "desisto", "desiste", "desista",
+    ];
+    said.iter().any(|w| stop(&w.0) || OUT.contains(&&*w.0)) || drops(&said)
 }
 
 fn stop(w: &str) -> bool {

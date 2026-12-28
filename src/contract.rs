@@ -70,6 +70,8 @@ pub struct Contract {
     /// foi aberto: acabado este, o leme abre o da próxima (`agents::next_stage`).
     pub depois: Vec<Value>,
     pub seguir: Value,
+    /// Gravada antes de abrir esse trabalho: achada de pé, o leme fechou no meio, e não abre outro.
+    pub abrindo: bool,
     /// A vez de agora: sobe a cada vez que o leme acorda o agente. A entrega de uma vez que já fechou
     /// fica no registro e não conta.
     pub vez: u32,
