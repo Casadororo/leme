@@ -198,7 +198,7 @@ export function Ask({ e, t, open, answer, go }: { e: Event; t?: Task; open: bool
     <div className="minha respondida" data-testid={`pergunta-${e.id}`} data-m={`r:${e.id}`} data-home="conversa">
       <div className="balao">
         <button className="cita" aria-expanded={shown} title={shown ? 'Recolher a pergunta' : 'Ver a pergunta'} onClick={() => (setShown(!shown), moves())}>
-          <span>{shown ? title : `${title}: ${question}`}</span>
+          <span>{shown ? title : `${title}: ${question.replace(/\*\*|`/g, '')}`}</span>
           <Icon n="baixo" size={13} className="abre" />
         </button>
         {shown && <Summary className="cita" text={question} />}

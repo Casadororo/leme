@@ -106,6 +106,12 @@ test('a pergunta no fim de uma mensagem longa aparece inteira, e o que a branch 
     await expect(side.getByTestId('arquivos')).toHaveCount(0)
     await expect(side.getByTestId('passos').locator('li')).toHaveCount(4)
     await expect(side.getByTestId('passos').locator('.p-feito')).toHaveCount(3)
+    // Respondida, a linha recolhida mostra o texto sem as marcas do markdown.
+    await side.getByRole('button', { name: 'Fechar' }).click()
+    await page.locator('[data-testid^="pergunta-"]').getByRole('button', { name: 'Criar o índice já' }).click()
+    const line = page.locator('.respondida button.cita')
+    await expect(line).toContainText('eu faço primeiro: criar o índice único em tabela_pedidos já')
+    await expect(line).not.toContainText(/[*`]/)
   } finally {
     await close()
     await removeDir(demo)
