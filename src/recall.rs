@@ -325,12 +325,15 @@ pub fn kept(c: &Connection, text: &str, limit: usize) -> Res<Vec<Kept>> {
     Ok(found.into_iter().take(limit).map(|(_, k)| k).collect())
 }
 
+/// O começo da fonte de um fato que saiu de uma conversa com texto de terceiros (`mcp::remember`).
+pub const FROM: &str = "a partir de ";
+
 /// De onde veio um fato guardado, como o `recall` e o contexto o mostram: «operador · fonte: …», ou
 /// «operador, a partir de …, não conferido» quando a conversa que o guardou tinha texto de terceiros e
 /// as palavras não são as do operador.
 pub fn kept_origin(origin: &str, source: Option<&str>) -> String {
     match source {
-        Some(s) if s.starts_with("a partir de ") => format!("{origin}, {s}, não conferido"),
+        Some(s) if s.starts_with(FROM) => format!("{origin}, {s}, não conferido"),
         Some(s) => format!("{origin} · fonte: {s}"),
         None => origin.into(),
     }
@@ -564,7 +567,7 @@ pub fn entity_text(cfg: &Config, found: &Found) -> String {
                 facts.push_str("fatos:\n");
                 for (f, seal) in &e.facts {
                     let source = f.source_ref.as_deref();
-                    let source = source.filter(|s| s.starts_with("a partir de "));
+                    let source = source.filter(|s| s.starts_with(FROM));
                     facts.push_str(&format!(
                         "  {} · {} · {} · {}\n",
                         time::date(f.valid_from, cfg.tz_hours),

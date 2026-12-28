@@ -6,9 +6,9 @@ use crate::config::Config;
 use crate::fronts::{self, slug};
 use crate::time::{self, DAY_MS};
 use crate::{Res, actions, check, db, recall};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::Path;
 
 /// No máximo tantos fatos e entidades por lista; o resto se acha pela busca.
@@ -493,18 +493,55 @@ pub fn used(cfg: &Config, items: &[Memo]) -> Res<()> {
 
 /// As lembranças no turno do arquivo dado, sem repetir e até o teto.
 pub fn used_at(path: &Path, items: &[Memo]) -> Res<()> {
-    let Some(mut t) = actions::read_at(path) else {
-        return Ok(());
-    };
-    let mut list = of_turn(&t);
-    for m in items {
-        if list.len() < USED_MAX && !list.contains(m) {
-            list.push(m.clone());
+    actions::edit_turn(path, |t| {
+        let mut list = of_turn(t);
+        for m in items {
+            if list.len() < USED_MAX && !list.contains(m) {
+                list.push(m.clone());
+            }
         }
+        t["lembrou"] = json!(list);
+    })
+}
+
+/// O que estas lembranças trazem de texto de outras pessoas. Limpo é só o que se sabe que é: a palavra do
+/// operador (os pedidos do histórico, o fato que ele mandou guardar), o que o `gh` e o `git` confirmam e a
+/// troca de uma conversa do leme sem marca. O resto conta como texto deles.
+// ponytail: o trecho de uma sessão de trabalho marca sempre. Dá para ler no transcript que ferramentas ela
+// usou, mas de 17 buscas reais em conversa limpa isso só livraria uma: quase toda sessão leu um PR, um conector
+// ou a saída de um comando.
+pub fn mark(c: &Connection, cfg: &Config, items: &[Memo]) -> Res<actions::Kept> {
+    use actions::Kept::{Clean, Others};
+    let run = cfg.data_dir.join("run");
+    let mut most = Clean;
+    for m in items {
+        let sql = match m.kind.as_str() {
+            "fato" => "SELECT origin, coalesce(source_ref, ''), '' FROM fact WHERE id = ?1",
+            _ => "SELECT origin, src, coalesce(session, '') FROM round WHERE id = ?1",
+        };
+        let row = c
+            .prepare_cached(sql)?
+            .query_row([&m.id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .optional()?;
+        // A que não existe não trouxe nada.
+        let Some((origin, src, session)) = row else {
+            continue;
+        };
+        most = most.max(match (m.kind.as_str(), origin.as_str()) {
+            ("fato", "operador") if !src.starts_with(recall::FROM) => Clean,
+            ("fato", "gh" | "git") => Clean,
+            ("trecho", "operador") if src.starts_with("history.jsonl:") => Clean,
+            ("trecho", "leme") => actions::kept(&run, &session),
+            _ => Others,
+        });
     }
-    t["lembrou"] = serde_json::to_value(&list)?;
-    std::fs::write(path, t.to_string())?;
-    Ok(())
+    Ok(most)
 }
 
 /// As lembranças de um turno fechado.
@@ -860,6 +897,118 @@ mod tests {
         assert!(invalid(&c, &cfg, &memo("fato", "7"), true).unwrap());
         let (text, _) = ask();
         assert!(text.contains("não usa UNION"), "{text}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O que a memória traz leva a marca de onde veio: a palavra do operador e a conversa limpa do leme não
+    /// marcam a de agora; o trecho de uma sessão de trabalho, o de uma conversa marcada e o de que não se
+    /// sabe marcam. Vale na busca, na ficha da entidade e ao abrir a lembrança.
+    #[test]
+    fn what_memory_brings_keeps_its_mark() {
+        use actions::Kept::{Checks, Clean, Others};
+        let cfg = config("memoria-marca");
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        let run = cfg.data_dir.join("run");
+        for (session, kept) in [("limpa", Clean), ("conferiu", Checks), ("leu", Others)] {
+            actions::keep(&run, session, kept).unwrap();
+        }
+        // A palavra só dela, a origem, a fonte, a conversa e a marca que ela traz.
+        let rounds = [
+            ("abacate", "operador", "history.jsonl:7", "s1", Clean),
+            ("bergamota", "leme", "leme/geral#1", "limpa", Clean),
+            ("caqui", "leme", "leme/geral#2", "conferiu", Checks),
+            ("damasco", "leme", "leme/geral#3", "leu", Others),
+            ("embaúba", "leme", "leme/geral#4", "de-antes", Others),
+            ("figo", "leme", "leme/proposta#5", "", Others),
+            ("goiaba", "operador", "leme/proposta#6", "", Others),
+            ("hibisco", "sessão", "projects/a/s.jsonl:1-9", "s2", Others),
+        ];
+        for (i, (word, origin, src, session, _)) in rounds.iter().enumerate() {
+            let r = db::Round {
+                id: format!("r-{word}"),
+                at: time::now_ms() - DAY_MS,
+                ws: String::new(),
+                origin,
+                session: session.to_string(),
+                project: "/src/loja".into(),
+                src: src.to_string(),
+                text: format!("{word} em https://github.com/acme/loja/pull/{}", i + 1),
+            };
+            let ents = cfg.extractor.extract(&r.text);
+            db::insert(&c, &r, &ents, &cfg.extractor).unwrap();
+        }
+        let facts = [
+            ("jabuticaba", "operador", "mensagem do operador", Clean),
+            ("laranja", "operador", "a partir de um fio", Others),
+            ("manga", "gh", "https://github.com/acme/loja/pull/91", Clean),
+            ("nêspera", "cards", "quadro", Others),
+        ];
+        for (i, (word, origin, src, _)) in facts.iter().enumerate() {
+            let f = db::Fact {
+                id: i as i64 + 1,
+                kind: "estado".into(),
+                text: format!("A caixa de {word} fecha cedo."),
+                valid_from: time::now_ms() - DAY_MS,
+                recorded_at: time::now_ms(),
+                origin: origin.to_string(),
+                source_ref: Some(src.to_string()),
+                source_hash: None,
+            };
+            let key = format!("pr:acme/loja#{}", i + 90);
+            db::insert_fact(&c, &f, &[key], &cfg.extractor).unwrap();
+        }
+        // Cada chamada numa conversa nova e limpa: o que o turno e a conversa guardam depois dela.
+        let mut n = 0;
+        let mut after = |tool: &str, args: Value| {
+            n += 1;
+            let session = format!("agora-{n}");
+            let path = actions::turn_path(&cfg);
+            actions::keep(&run, &session, Clean).unwrap();
+            actions::open_at(&path, "geral", "o que você lembra?", &session, Clean).unwrap();
+            let r = crate::mcp::handle(
+                &cfg,
+                &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": tool, "arguments": args}}),
+            )
+            .unwrap()
+            .to_string();
+            let turn = actions::close_at(&path).unwrap();
+            let kept = actions::kept(&run, &session);
+            assert_eq!(actions::Kept::in_turn(&turn), kept, "{r}");
+            (r, kept)
+        };
+        for (i, (word, _, _, _, want)) in rounds.iter().enumerate() {
+            let key = format!("pr:acme/loja#{}", i + 1);
+            for (tool, args) in [
+                ("recall", json!({"texto": word})),
+                ("entity", json!({"entidade": key})),
+                ("abrir_memoria", json!({"id": format!("r-{word}")})),
+            ] {
+                let (said, kept) = after(tool, args);
+                assert!(said.contains(&format!("{word} em")), "{said}");
+                assert_eq!(kept, *want, "{tool} {word}");
+            }
+        }
+        for (i, (word, origin, _, want)) in facts.iter().enumerate() {
+            let key = format!("pr:acme/loja#{}", i + 90);
+            let (said, kept) = after("entity", json!({"entidade": key}));
+            assert!(said.contains(word), "{said}");
+            assert_eq!(kept, *want, "entity {word}");
+            if *origin == "operador" {
+                let (said, kept) = after("recall", json!({"texto": format!("caixa de {word}")}));
+                assert!(said.contains(word), "{said}");
+                assert_eq!(kept, *want, "recall {word}");
+            }
+        }
+        // Uma só marcada entre as que voltaram já marca; nada achado não marca.
+        assert_eq!(after("recall", json!({"texto": "abacate"})).1, Clean);
+        assert_eq!(
+            after("recall", json!({"texto": "abacate hibisco"})).1,
+            Others
+        );
+        assert_eq!(after("recall", json!({"texto": "zinco"})).1, Clean);
+        assert_eq!(after("abrir_memoria", json!({"id": "r-zinco"})).1, Clean);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

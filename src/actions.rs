@@ -863,6 +863,15 @@ pub fn contaminate_by_check(cfg: &Config) -> Res<()> {
     }
 }
 
+/// O que entrou no turno já trazia `what` de outro lugar (a memória): a marca vai junto.
+pub fn contaminate_as(cfg: &Config, what: Kept) -> Res<()> {
+    match what {
+        Kept::Clean => Ok(()),
+        Kept::Checks => contaminate_by_check(cfg),
+        Kept::Others => contaminate(cfg),
+    }
+}
+
 /// A conferência pede o Enter quando entrou na conversa texto de terceiros (Slack, card, web, conversa
 /// antiga): ele pode ter escrito a consulta. O que só as próprias conferências trouxeram não conta,
 /// senão corrigir a consulta e conferir de novo pararia a cada vez.
