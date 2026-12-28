@@ -279,6 +279,15 @@ O que elas cobrem, as medidas e o que fica de fora estão em `docs/desenho.md`, 
   repositório.
 - **«Até o merge» vale para o PR que o trabalho abriu:** criado depois do começo dele, de uma branch que ele
   subiu. Outro PR, só com o número dito.
+- **O que o leme não sabe conferir vai a um clique, no comando exato.** Mudar a configuração, uma variável ou a
+  existência de um repositório (`gh repo`, `gh variable`, `gh secret delete`), e uma escrita pela API que o leme
+  não classifica eram recusas sem saída, mesmo sendo ações do operador. Agora o botão mostra o comando inteiro, e
+  o clique libera aquele, escrito igual, naquele repositório, uma vez, até a próxima mensagem dele. Ele aprova o
+  que lê, então só vai a botão **um `gh` só, numa linha, com o repositório escrito**: nada que o shell troque
+  (variável, `$(…)`, glob, `~`, `\`), outro comando, redirecionamento, arquivo (`@`, `--input`, `-f` das
+  variáveis, `--source`), segredo, caractere invisível ou mais de mil letras. Gravar o valor de um segredo
+  (`gh secret set`) é do terminal dele, e a escrita no Slack é pelo conector, que tem o botão dele.
+  Continuam sem clique ler segredo e escrever nos arquivos em que o leme guarda o que foi liberado.
 - **A recusa não vira pergunta.** O trabalho segue e entrega; o leme mostra o que segurou, e um clique libera
   aquilo e nada mais.
 - **O trabalho não escreve a própria permissão:** os arquivos da pasta `tarefas/` e o `travas.toml` são recusados,

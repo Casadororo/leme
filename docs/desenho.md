@@ -878,6 +878,13 @@ o que se pula (a aprovação, o check que falhou, o CI rodando), e a linha final
 obrigatória». Um «não faz bypass» na mensagem vence qualquer outra frase dela, e uma frase com «disse», «falou» ou
 parecido não libera bypass.
 
+**O que o leme não sabe conferir** (a configuração ou uma variável do repositório, a existência dele, uma escrita
+desconhecida pela API) não tem frase que libere: vira o botão «Libero: rodar uma vez, em
+acme/loja, o comando `…`». O clique vale para aquele comando, escrito igual, naquele repositório, uma vez, até
+a próxima mensagem dele, e o portão o gasta antes de rodar. Só vai a botão um `gh` só, numa linha, com o
+repositório escrito e sem nada que o shell troque ou leia de arquivo; o resto continua recusado, com a instrução
+de como escrever.
+
 **A recusa não para o trabalho.** Ela diz ao modelo, numa frase, para seguir com o resto, entregar e pôr em
 `falta` o que espera o operador. O portão guarda o que recusou, com o alvo. No fim, se algo do pedido ficou
 faltando, o leme mostra o que segurou, e «Pedir o que falta» leva a frase do próprio leme («Libero: o merge de

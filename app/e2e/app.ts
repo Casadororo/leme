@@ -386,3 +386,9 @@ export function holdBypass(demo: string, log: string) {
   const falta = { acao: 'bypass', alvo: 'acme/loja#12', mais: 'sem a aprovação obrigatória' }
   fs.appendFileSync(log, JSON.stringify({ vez: 1, tool: 'Bash', falta, erro: '' }) + '\n')
 }
+
+/** A recusa de um comando que o leme não sabe conferir. */
+export function holdCommand(demo: string, log: string) {
+  const falta = { acao: 'comando', alvo: 'gh variable set AMBIENTE --body homologacao -R acme/loja', mais: 'acme/loja' }
+  fs.appendFileSync(log, JSON.stringify({ vez: 1, tool: 'Bash', falta, erro: '' }) + '\n')
+}

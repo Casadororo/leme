@@ -26,6 +26,10 @@ const WRITE: &str = "conector";
 const ERASE: &str = "apagar";
 /// O merge que passa por cima das regras do repositório (`gh pr merge --admin`). Quem o libera libera o merge.
 const BYPASS: &str = "bypass";
+/// Um comando que o leme não sabe conferir: o operador libera aquele, escrito igual, uma vez.
+const COMMAND: &str = "comando";
+/// Acima disso ele não confere o comando num clique.
+const LONG: usize = 1_000;
 
 /// O que o operador liberou para um trabalho: a ação e o alvo dela. No merge, `dono/repo#12` é aquele PR, e
 /// `dono/repo`, só o que o trabalho abrir. Depois de um `@`, o ambiente do deploy ou a versão da release.
@@ -33,7 +37,8 @@ const BYPASS: &str = "bypass";
 pub struct Grant {
     pub acao: String,
     pub alvo: String,
-    /// No bypass, o que ele pula («sem a aprovação obrigatória»), só para o operador ler.
+    /// No bypass, o que ele pula («sem a aprovação obrigatória»), só para o operador ler; no comando, o
+    /// repositório em que ele roda, que faz parte do que foi liberado.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mais: String,
 }
@@ -48,7 +53,7 @@ fn grant(acao: &str, alvo: impl Into<String>) -> Grant {
 
 /// A liberação de um já vale para o outro. O que o bypass pula muda com o PR e não conta.
 fn same(a: &Grant, b: &Grant) -> bool {
-    a.acao == b.acao && a.alvo == b.alvo
+    a.acao == b.acao && a.alvo == b.alvo && (a.acao != COMMAND || a.mais == b.mais)
 }
 
 /// Merge, com ou sem bypass.
@@ -69,6 +74,15 @@ impl Grant {
         match (&*self.acao, more) {
             (BYPASS, _) if to.contains('#') => format!("o merge com bypass de {to}{skips}"),
             (BYPASS, _) => format!("o merge com bypass do PR que ele abrir em {to}{skips}"),
+            (COMMAND, _) => {
+                // Sem repositório no comando, o botão não diz lugar nenhum: ele aprova o que lê.
+                let at = match self.mais.is_empty() {
+                    true => String::new(),
+                    false => format!(", em {},", self.mais),
+                };
+                let erases = if erases(to) { " que apaga" } else { "" };
+                format!("rodar uma vez{at} o comando{erases} `{to}`")
+            }
             (MERGE, _) if to.contains('#') => format!("o merge de {to}"),
             (MERGE, _) => format!("o merge do PR que ele abrir em {to}"),
             (MAIN, _) => format!("a escrita na branch principal de {to}"),
@@ -98,10 +112,11 @@ pub fn line(held: &[Grant]) -> Option<String> {
     }
 }
 
-/// O botão do trabalho que terminou diz o que o clique faz quando ele libera um bypass; no resto, é o «Pedir o
-/// que falta».
+/// O botão do trabalho que terminou diz o que o clique faz quando ele libera um bypass ou um comando; no resto,
+/// é o «Pedir o que falta».
 pub fn button(held: &[Grant]) -> Option<String> {
-    line(held).filter(|_| held.iter().any(|g| g.acao == BYPASS))
+    let says = |g: &Grant| g.acao == BYPASS || g.acao == COMMAND;
+    line(held).filter(|_| held.iter().any(says))
 }
 
 /// Uma frase de [`line`]. Um parágrafo assim nunca se lê como ordem dele; o que ele escreve parecido, sim.
@@ -538,6 +553,8 @@ pub fn granted(words: &str, repo: &str) -> Vec<Grant> {
 /// O operador falou com o trabalho: o que ele disse libera, proíbe ou aceita o que o portão segurou. O
 /// «Complete o que faltou» lista itens que o modelo escreveu, então dele só vale a frase do núcleo.
 pub fn hear(c: &mut Contract, words: &str) {
+    // O comando liberado e ainda não rodado vale até a próxima mensagem dele: «não roda isso» o tira.
+    c.pode.retain(|g| g.acao != COMMAND);
     let mut words = words.to_string();
     if let Some(l) = line(&c.seguro)
         && words.contains(&l)
@@ -612,6 +629,18 @@ pub struct Refusal {
 }
 
 fn needs(g: Grant) -> Refusal {
+    if g.acao == COMMAND {
+        let why = format!(
+            "{BLOCKED} este comando quem libera é o operador. Se der para fazer o mesmo por um caminho que o leme \
+             confere (`git push` da sua branch, `gh pr`, o conector), faça; se não, siga com o resto, entregue e \
+             diga em `falta` que isso espera a liberação dele, sem perguntar. O leme mostra a ele o comando exato; \
+             liberado, rode-o escrito igual, uma vez."
+        );
+        return Refusal {
+            needs: Some(g),
+            why,
+        };
+    }
     let why = format!(
         "{BLOCKED} {} é do operador, e ele não pediu isso neste trabalho. Não tente por outro caminho: siga com o \
          resto, entregue e diga em `falta` que isso espera a liberação dele, sem perguntar; o leme mostra a ele \
@@ -634,10 +663,24 @@ fn wrong(why: &str) -> Refusal {
 /// A chamada de um trabalho passa? A recusa fica em `<id>.portao.log`, com a vez dele, para o fim
 /// ([`held`]).
 pub fn gate(rule_path: &Path, rule: &Value, call: &Value) -> Result<(), String> {
-    let c = contract::load(Path::new(rule["trabalho"].as_str().unwrap_or_default()));
-    let c = c.unwrap_or_default();
-    let Err(r) = check(rule, &c, call) else {
-        return Ok(());
+    let task = Path::new(rule["trabalho"].as_str().unwrap_or_default());
+    let c = contract::load(task).unwrap_or_default();
+    let r = match verdict(rule, &c, call) {
+        Ok(used) if used.is_empty() => return Ok(()),
+        // Cada comando liberado vale uma vez: sai do contrato antes de rodar, e só quem o tirou roda.
+        Ok(used) => {
+            let spent = contract::edit(task, |c| {
+                used.iter().all(|g| {
+                    let i = c.pode.iter().position(|p| p == g);
+                    i.map(|i| c.pode.remove(i)).is_some()
+                })
+            });
+            match spent {
+                Ok(true) => return Ok(()),
+                _ => wrong("a liberação deste comando já foi usada."),
+            }
+        }
+        Err(r) => r,
     };
     let entry = json!({"vez": c.vez, "tool": call["tool_name"], "falta": r.needs, "erro": r.why});
     note(&rule_path.with_extension("log"), &entry);
@@ -691,7 +734,14 @@ pub fn held(task: &Path, c: &Contract) -> Vec<Grant> {
     out
 }
 
-pub fn check(rule: &Value, c: &Contract, call: &Value) -> Result<(), Refusal> {
+/// Passa? É a conferência sem o gasto do comando liberado, para os testes.
+#[cfg(test)]
+fn check(rule: &Value, c: &Contract, call: &Value) -> Result<(), Refusal> {
+    verdict(rule, c, call).map(drop)
+}
+
+/// Passa? Junto, os comandos liberados que a chamada usa e que só valem uma vez.
+fn verdict(rule: &Value, c: &Contract, call: &Value) -> Result<Vec<Grant>, Refusal> {
     let tool = call["tool_name"].as_str().unwrap_or_default();
     let input = &call["tool_input"];
     // A pergunta de teste de cada sessão que abre (`worker::hook`), ou uma entrada que não se leu.
@@ -710,13 +760,13 @@ pub fn check(rule: &Value, c: &Contract, call: &Value) -> Result<(), Refusal> {
         return Err(wrong(KEPT));
     }
     if let Some(rest) = tool.strip_prefix("mcp__") {
-        return connector(rule, c, tool, rest, call);
+        return connector(rule, c, tool, rest, call).map(|_| vec![]);
     }
     if matches!(tool, "RemoteTrigger" | "PublishPlugin") {
         return Err(needs(grant(WRITE, tool)));
     }
     let Some(cmd) = input["command"].as_str() else {
-        return Ok(());
+        return Ok(vec![]);
     };
     let own = rule["ajustes"].as_str().unwrap_or_default();
     let shown = match own.is_empty() {
@@ -742,8 +792,11 @@ pub fn check(rule: &Value, c: &Contract, call: &Value) -> Result<(), Refusal> {
         outer: vec![],
         tags: vec![],
         vars: vec![("HOME".into(), home.to_string())],
+        line: cmd,
+        used: Default::default(),
     };
-    shell.all(cmd, 0)
+    shell.all(cmd, 0)?;
+    Ok(shell.used.take())
 }
 
 const KEPT: &str = "esse arquivo guarda o que o operador liberou para o trabalho, e só o leme o escreve. Siga sem ele.";
@@ -898,10 +951,10 @@ fn connector(
     let first = verbs
         .iter()
         .find(|v| READS.contains(v) || WRITES.contains(v) || ERASES.contains(v));
-    // «get_or_create» também escreve; «list_merge_requests», não.
-    let both = verbs
-        .windows(2)
-        .any(|p| one("and or then", p[0]) && !READS.contains(&p[1]));
+    // «get_or_create» também escreve; «list_merge_requests» e «search_public_and_private», não.
+    let both = verbs.windows(2).any(|p| {
+        one("and or then", p[0]) && !READS.contains(&p[1]) && !one("public private", p[1])
+    });
     let reads = first.is_some_and(|v| READS.contains(v)) && !both;
     // O conector da conta de verbo desconhecido se recusa; o servidor do projeto, só com um verbo de escrita.
     if reads || (first.is_none() && !server.starts_with("claude_ai_")) {
@@ -1350,6 +1403,36 @@ const DEPLOYS: &[&str] = &[
     "ansible-playbook",
 ];
 
+/// O comando apaga algo? Quem lê o botão não precisa conhecer o `gh` nem o método da API.
+fn erases(cmd: &str) -> bool {
+    let gone = |w: &String| {
+        let w = w.to_lowercase();
+        w.ends_with("delete") || (w.contains("mutation") && w.contains("delete"))
+    };
+    plain_words(cmd).unwrap_or_default().iter().any(gone)
+}
+
+/// As palavras de um comando único numa linha, como o shell as entrega. `None` se ele as mudaria (variável,
+/// glob, `~`, `{…}`, `\`), se há redirecionamento ou outro comando, ou se uma aspa ficou aberta.
+fn plain_words(line: &str) -> Option<Vec<String>> {
+    let (mut out, mut word, mut quote) = (vec![], None::<String>, None);
+    for ch in line.chars() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some('"') if "$`\\!".contains(ch) => return None,
+            None if ch == '\'' || ch == '"' => {
+                quote = Some(ch);
+                word.get_or_insert_default();
+            }
+            None if ch == ' ' => out.extend(word.take()),
+            None if !(ch.is_alphanumeric() || "-_./:=,+@%".contains(ch)) => return None,
+            _ => word.get_or_insert_default().push(ch),
+        }
+    }
+    out.extend(word);
+    quote.is_none().then_some(out)
+}
+
 /// A pasta e a branch em que os comandos de uma linha rodam, na ordem.
 struct Shell<'a> {
     rule: &'a Value,
@@ -1365,6 +1448,9 @@ struct Shell<'a> {
     /// As tags que a linha criou, e as variáveis que ela definiu.
     tags: Vec<String>,
     vars: Vec<(String, String)>,
+    /// A chamada inteira, que é o que o operador libera quando o leme não sabe conferi-la, e o que ela usou.
+    line: &'a str,
+    used: std::cell::RefCell<Vec<Grant>>,
 }
 
 const UNREAD: &str = "não consegui ler este comando inteiro (uma aspa ou um parêntese sem fechar), e nada roda sem a \
@@ -1814,21 +1900,90 @@ impl Shell<'_> {
                 self.may(grant(RELEASE, format!("{repo}{tag}")))
             }
             ("workflow", "run") => self.may(grant(DEPLOY, repo)),
-            ("repo", _)
-                if !reads(&[
-                    "view",
-                    "list",
-                    "clone",
-                    "set-default",
-                    "gitignore",
-                    "license",
-                ]) =>
+            ("secret", "set") => Err(wrong(SECRET)),
+            // Os que levam o que está num arquivo ou numa pasta.
+            ("variable", "set")
+                if w.iter()
+                    .any(|a| a.starts_with("-f") || a.starts_with("--env-file")) =>
             {
-                Err(wrong(REPO))
+                Err(wrong(UNSEEN))
             }
-            ("secret" | "variable", _) if !reads(&["list", "get"]) => Err(wrong(REPO)),
+            ("repo", "create")
+                if w.iter()
+                    .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('s')) =>
+            {
+                Err(wrong(UNSEEN))
+            }
+            ("repo", "deploy-key") if pos.get(2).is_some_and(|a| *a == "add") => Err(wrong(UNSEEN)),
+            (area @ ("repo" | "secret" | "variable"), _)
+                if !reads(match area {
+                    "repo" => &[
+                        "view",
+                        "list",
+                        "clone",
+                        "set-default",
+                        "gitignore",
+                        "license",
+                    ],
+                    _ => &["list", "get"],
+                }) =>
+            {
+                // Onde ele roda tem de estar escrito: sem isso, quem escolhe é a pasta.
+                let slug = |a: &str| {
+                    let a = a.trim_start_matches("https://github.com/");
+                    let named = a.split('/').count() == 2 && !a.starts_with(['-', '.']);
+                    named.then(|| a.to_string())
+                };
+                let at = w.get(3).filter(|_| area == "repo").and_then(|a| slug(a));
+                match at.or_else(|| opt(&["-R", "--repo"]).and_then(slug)) {
+                    Some(at) => self.command(&at),
+                    None => Err(wrong(UNSEEN)),
+                }
+            }
             ("api", _) => self.api(&repo, pos.get(1).copied().unwrap_or(""), &opts),
             _ => Ok(()),
+        }
+    }
+
+    /// O comando que o leme não sabe conferir: só com o clique do operador nele, escrito igual, uma vez.
+    fn command(&self, repo: &str) -> Result<(), Refusal> {
+        let cmd = self.line.trim().to_string();
+        let words = (!cmd.contains('\n')).then(|| plain_words(&cmd)).flatten();
+        // Conteúdo de arquivo ele não leria, e os `{owner}` ou `:owner` do `gh api` quem troca é a pasta.
+        let hidden = |w: &String| {
+            let flags = ["--input", "--env-file", "--source", "--push"];
+            let places = [
+                "{owner}", "{repo}", "{branch}", ":owner", ":repo", ":branch",
+            ];
+            w.starts_with('@')
+                || w.contains("=@")
+                || flags.iter().any(|f| w.starts_with(f))
+                || places.iter().any(|p| w.contains(p))
+        };
+        // Ele aprova o que lê: um `gh` só, que o shell não muda, sem letra que a tela não mostre e sem
+        // segredo, que o contrato e o registro do portão guardariam.
+        let twice = |w: &[String]| {
+            let repo = |a: &&String| a.starts_with("-R") || a.starts_with("--repo");
+            w.iter().filter(repo).count() > 1
+        };
+        if words.is_none_or(|w| {
+            w.first().is_none_or(|a| a != "gh") || w.iter().any(hidden) || twice(&w)
+        }) || crate::actions::plain_text(&cmd).is_err()
+            || crate::redact::redact(&cmd) != cmd
+            || cmd.chars().count() > LONG
+        {
+            return Err(wrong(UNSEEN));
+        }
+        let g = Grant {
+            mais: repo.into(),
+            ..grant(COMMAND, cmd)
+        };
+        match self.c.pode.contains(&g) {
+            true => {
+                self.used.borrow_mut().push(g);
+                Ok(())
+            }
+            false => Err(needs(g)),
         }
     }
 
@@ -1917,6 +2072,10 @@ impl Shell<'_> {
         let path = path.trim_start_matches("https://api.github.com");
         let path = path.split('?').next().unwrap_or(path).trim_matches('/');
         if path == "graphql" {
+            // A consulta num arquivo que o portão não lê pode ser qualquer uma, até um merge.
+            if opts.iter().any(|o| o.0 == "--input") {
+                return Err(wrong(UNSEEN));
+            }
             let mut query = String::new();
             for (_, v) in opts.iter().filter(|o| sends.contains(&o.0)) {
                 let file = v.strip_prefix("query=").unwrap_or(v).strip_prefix('@');
@@ -1926,9 +2085,17 @@ impl Shell<'_> {
                     None => v.to_string(),
                 };
             }
-            return match !query.contains("mutation") || safe_mutation(&query) {
-                true => Ok(()),
-                false => Err(wrong(API)),
+            if !query.contains("mutation") || safe_mutation(&query) {
+                return Ok(());
+            }
+            let merges = [
+                "mergePullRequest",
+                "enablePullRequestAutoMerge",
+                "mergeBranch",
+            ];
+            return match merges.iter().any(|m| query.contains(m)) {
+                true => Err(wrong(MERGES)),
+                false => self.command(""),
             };
         }
         let sent = opts.iter().any(|o| sends.contains(&o.0));
@@ -1941,12 +2108,10 @@ impl Shell<'_> {
                 (format!("{o}/{r}"), rest)
             }
             ["repos", _, _, rest @ ..] => (repo.to_string(), rest),
-            _ => return Err(wrong(API)),
+            _ => return self.command(""),
         };
         match rest {
-            ["pulls", _, "merge"] | ["merges"] => Err(wrong(
-                "o merge se faz com `gh pr merge <número>`, que o leme confere, e não pela API.",
-            )),
+            ["pulls", _, "merge"] | ["merges"] => Err(wrong(MERGES)),
             ["pulls" | "issues" | "labels", ..]
             | [
                 "actions",
@@ -1965,7 +2130,7 @@ impl Shell<'_> {
             ["git", "refs", ..] | ["contents", ..] | ["branches", ..] => {
                 self.may(grant(MAIN, repo))
             }
-            _ => Err(wrong(API)),
+            _ => self.command(&repo),
         }
     }
 
@@ -2121,10 +2286,13 @@ impl Shell<'_> {
 
 const NAMED: &str = "escreva a pasta e o nome da branch por extenso no `git push` (`git push origin feat/assunto`), sem \
      variável, e ele passa.";
-const REPO: &str = "mudar as configurações, os segredos ou a existência de um repositório é do operador. Siga com o \
-     resto e diga em `falta` o que ficou para ele.";
-const API: &str = "essa escrita pela API do GitHub o leme não confere. Use o `git push` da sua branch e o `gh pr`; se \
-     não der, siga com o resto e diga em `falta` o que ficou.";
+const MERGES: &str =
+    "o merge se faz com `gh pr merge <número>`, que o leme confere, e não pela API.";
+const SECRET: &str = "o valor de um segredo quem grava é o operador, no terminal dele. Siga com o resto e diga em \
+     `falta` o nome do segredo e o repositório.";
+const UNSEEN: &str = "este comando quem libera é o operador, e ele precisa ler tudo o que vai rodar: rode um só, \
+    numa linha que comece por `gh`, com o repositório escrito (`-R dono/nome`, ou `gh repo edit dono/nome`) e os \
+    valores na própria linha, sem variável, `$(…)`, `|`, arquivo ou segredo. Se não der, siga com o resto.";
 
 /// As mutações do GraphQL que só mexem na conversa de um PR.
 fn safe_mutation(query: &str) -> bool {
@@ -2513,6 +2681,114 @@ mod tests {
         check(&rule_in(dir), c, &call)
     }
 
+    /// O que o leme não sabe conferir não é recusa sem saída: ele vai a um clique, no comando exato, uma vez. O
+    /// que o operador não leria inteiro continua fechado.
+    #[test]
+    fn what_the_gate_cannot_read_runs_once_with_the_click_on_it() {
+        let dir = clone("comando");
+        let mut c = contract(&[]);
+        let asks = |c: &Contract, cmd: &str| bash(&dir, c, cmd).expect_err(cmd).needs;
+        for (cmd, repo) in [
+            (
+                "gh variable set AMBIENTE --body homologacao -R acme/loja",
+                "acme/loja",
+            ),
+            ("gh secret delete CHAVE --repo acme/loja", "acme/loja"),
+            ("gh repo delete acme/site --yes", "acme/site"),
+            (
+                "gh api -X POST repos/acme/loja/hooks -f name=web -f active=true",
+                "acme/loja",
+            ),
+            (
+                "gh api graphql -f query='mutation { addStar(input: {starrableId: \"x\"}) { clientMutationId } }'",
+                "",
+            ),
+            ("gh api -X DELETE orgs/acme/teams/vendas", ""),
+        ] {
+            let g = asks(&c, cmd).expect(cmd);
+            assert_eq!(
+                (g.acao.as_str(), g.alvo.as_str(), g.mais.as_str()),
+                (COMMAND, cmd, repo)
+            );
+        }
+        // O botão só diz o lugar que o comando diz, e avisa do que apaga.
+        let text = |cmd: &str| asks(&c, cmd).expect(cmd).text();
+        for cmd in [
+            "gh repo delete acme/loja --yes",
+            "gh secret delete CHAVE -R acme/loja",
+            "gh api -XDELETE repos/acme/loja/hooks/1",
+            "gh api --method=delete repos/acme/loja/hooks/1",
+        ] {
+            assert!(text(cmd).contains("que apaga `"), "{cmd}");
+        }
+        assert_eq!(
+            text("gh api -X POST orgs/acme/teams -f name=vendas"),
+            "rodar uma vez o comando `gh api -X POST orgs/acme/teams -f name=vendas`"
+        );
+        // Ele não leria o que vai, ou o que roda não é o que ele leu.
+        for cmd in [
+            "gh variable set X -R acme/loja --body \"$VALOR\"",
+            "gh variable set X -R acme/loja --body `cat a`",
+            "gh variable set X -R acme/loja --body *",
+            "gh variable set X -R acme/loja --body ~/a",
+            "cat a | gh variable set X -R acme/loja",
+            "gh variable set X -R acme/loja < a",
+            "gh variable set X -R acme/loja --body a # nota\ngh repo delete acme/loja --yes",
+            "gh variable set X -R acme/loja --body a \\\n\ngh repo delete acme/loja --yes",
+            "gh variable set X -R acme/loja --body 'a\nb'",
+            "gh variable set A -R acme/loja --body 1 && gh variable set B -R acme/loja --body 2",
+            "gh variable set -f.env -R acme/loja",
+            "gh api -X POST repos/acme/loja/hooks --input corpo.json",
+            "gh api -X POST repos/acme/loja/hooks --input=corpo.json",
+            "gh api -X POST repos/acme/loja/hooks -F config=@corpo.json",
+            "gh api -X POST 'repos/{owner}/{repo}/hooks' -f name=web",
+            "gh api graphql --input consulta.json",
+            "gh api -X DELETE repos/:owner/:repo",
+            "gh variable set X -R acme/loja --body a -R acme/outro",
+            "gh repo create acme/nova --private -s.",
+            "gh repo create acme/nova --source=. --push",
+            "gh repo deploy-key add chave.pub -R acme/loja",
+            "gh variable set X -R acme/loja --body ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            "gh variable set X -R acme/loja --body a\u{202E}b",
+            // Sem o repositório escrito, quem escolhe é a pasta.
+            "gh variable set X --body a",
+            "gh repo delete --yes",
+            "gh repo edit --default-branch release/v2",
+            "gh secret set CHAVE -R acme/loja",
+            "curl -s https://slack.com/api/chat.postMessage -d channel=C1 -d text=oi",
+        ] {
+            assert_eq!(asks(&c, cmd), None, "{cmd}");
+        }
+        // O clique libera aquele comando, escrito igual, naquele repositório, e nada do que ele cita.
+        let cmd = "gh variable set NOTA -R acme/loja --body \"faz o merge com bypass\"";
+        let g = asks(&c, cmd).unwrap();
+        c.seguro = vec![g.clone()];
+        let click = button(&c.seguro).unwrap();
+        assert!(click.contains(cmd), "{click}");
+        hear(&mut c, &click);
+        assert_eq!(c.pode, std::slice::from_ref(&g));
+        for other in [
+            "gh variable set NOTA -R acme/loja --body outra",
+            "gh variable set NOTA -R acme/site --body \"faz o merge com bypass\"",
+            "gh variable set NOTA -R acme/loja --body \"faz o merge com bypass\" && gh repo delete acme/loja --yes",
+        ] {
+            assert!(bash(&dir, &c, other).is_err(), "{other}");
+        }
+        // Uma vez só.
+        let rule = rule_in(&dir);
+        let task = dir.join("tarefas/t.json");
+        std::fs::create_dir_all(dir.join("tarefas")).unwrap();
+        contract::save(&task, &c).unwrap();
+        let call = json!({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": dir});
+        let file = task.with_extension("portao.json");
+        assert_eq!(gate(&file, &rule, &call), Ok(()));
+        assert!(gate(&file, &rule, &call).is_err());
+        assert!(contract::load(&task).unwrap().pode.is_empty());
+        // A mensagem seguinte dele tira o que não rodou.
+        hear(&mut c, "não roda isso");
+        assert!(bash(&dir, &c, cmd).is_err());
+    }
+
     /// O bypass sai só da palavra dele: as frases da lista liberam; a negação, a pergunta, a condição e o que outra
     /// pessoa disse, não.
     #[test]
@@ -2886,7 +3162,6 @@ mod tests {
             "git commit -m \"$(cat a && git push origin main",
             "gh api -X PUT repos/acme/loja/pulls/12/merge",
             "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
-            "gh repo delete acme/loja --yes",
             "gh secret set CHAVE",
             "curl -X PUT https://api.github.com/repos/acme/loja/pulls/12/merge",
             "curl -s https://hooks.slack.com/services/x -d '{}'",
@@ -2999,6 +3274,7 @@ mod tests {
         for tool in [
             "mcp__claude_ai_Slack__slack_read_thread",
             "mcp__claude_ai_Slack__slack_search_public",
+            "mcp__claude_ai_Slack__slack_search_public_and_private",
             "mcp__claude_ai_Slack__slack_get_file_upload_url",
             "mcp__claude_ai_Gmail__get_thread",
             "mcp__claude_ai_quadro__card",
