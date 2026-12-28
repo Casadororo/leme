@@ -313,8 +313,8 @@ fn words(text: &str, repo: &str) -> Vec<String> {
 
 /// «com bypass», «sem esperar aprovação»: viram uma palavra só, para o «sem» delas não contar como dúvida.
 const SKIP: &str = "com-bypass";
-/// Marca, numa proibição de [`orders`], a frase que nega ou adia, e não só cita.
-const NOT: &str = "não";
+/// Marca, numa proibição de [`orders`], a da própria frase que manda o merge: ela só o cita.
+const ECHO: &str = "citado";
 
 fn bypass_words(w: Vec<String>) -> Vec<String> {
     let mut text = format!(" {} ", w.join(" "));
@@ -398,6 +398,7 @@ fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
     let all = lines.flat_map(|(l, whose)| sentences(&l).into_iter().map(move |s| (s, whose)));
     for ((s, asks), whose) in all {
         let w = bypass_words(words(&s, repo));
+        let from = out.len();
         let at = |i: usize| w.get(i).map_or("", |x| x.as_str());
         let is = |i: usize, want: &str| want.split(' ').enumerate().all(|(k, x)| at(i + k) == x);
         let has = |want: &str| (0..w.len()).any(|i| is(i, want));
@@ -434,14 +435,7 @@ fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
             let put_off = place && any("depois");
             if cited && (doubt || stops) || put_off || any(name) && !aside || *act == MERGE && at_pr
             {
-                let mais = if doubt || stops { NOT } else { "" };
-                out.push((
-                    false,
-                    Grant {
-                        mais: mais.into(),
-                        ..grant(act, repo)
-                    },
-                ));
+                out.push((false, grant(act, repo)));
             }
         }
         if (any("bypass") || any(SKIP)) && (doubt || stops) {
@@ -491,6 +485,12 @@ fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
             let his = pr.is_none() || whose == Whose::His;
             if one_pr && his && ends(i + usize::from(pr.is_some())) {
                 out.push((true, grant(MERGE, pr.unwrap_or(repo.into()))));
+            }
+        }
+        if out[from..].iter().any(|(yes, g)| *yes && merges(g)) {
+            let cited = out[from..].iter_mut();
+            for (_, g) in cited.filter(|(yes, g)| !yes && g.acao == MERGE) {
+                g.mais = ECHO.into();
             }
         }
         // «Sobe em homologação», «faz o deploy em produção», e nada mais na frase.
@@ -557,10 +557,9 @@ pub fn hear(c: &mut Contract, words: &str) {
         return;
     }
     let all = orders(&typed.join("\n\n"), &c.repo);
-    let remerges = all.iter().any(|(yes, g)| *yes && merges(g));
     for (yes, g) in all {
         // O que proíbe o merge proíbe o bypass. O «faz o merge» repetido não: ele só cita.
-        let drops = !yes && g.acao == MERGE && (g.mais == NOT || !remerges);
+        let drops = !yes && g.acao == MERGE && g.mais != ECHO;
         let gone = |x: &Grant| x.acao == g.acao || (drops && x.acao == BYPASS);
         c.pode.retain(|x| !gone(x) || (yes && !same(x, &g)));
         if yes {
@@ -2633,6 +2632,9 @@ mod tests {
             "não faz o merge",
             "o merge eu faço",
             "Fazer o merge com bypass não. Espera a revisão.",
+            "faz o merge. O merge quem faz é a Ana.",
+            "faz o merge com bypass. O merge quem faz é a Ana.",
+            "faz o merge com bypass. Deixa o merge pra amanhã.",
         ] {
             assert!(!after(said), "{said}");
         }
