@@ -23,7 +23,9 @@ type Props = {
 /** Avisa que uma peça muda de forma por conta própria (o cartão que vira uma linha), junto com a mudança dela. */
 export const Moves = createContext<() => void>(() => {})
 
-const EASE = 'cubic-bezier(.2,.8,.2,1)'
+export const EASE = 'cubic-bezier(.2,.8,.2,1)'
+/** As mesmas durações do CSS (`themes.css`): o que reage ao toque ou some, o que entra, o que anda e o que voa. */
+export const MS = { toque: 150, entra: 260, anda: 340, voa: 460 }
 /** Mais que isto voando de uma vez não se acompanha: os outros aparecem no lugar. */
 const FLIGHTS = 4
 export const calm = matchMedia('(prefers-reduced-motion: reduce)')
@@ -58,7 +60,7 @@ export default class Mover extends Component<Props, { nudges: number }> {
   /** Anima a peça até onde ela ficou. */
   go(el: HTMLElement, r: DOMRect, frames: Keyframe[], timing: KeyframeAnimationOptions) {
     this.to.set(el, r)
-    el.animate(frames, { ...timing, id: 'm' })
+    return el.animate(frames, { ...timing, id: 'm' })
   }
 
   getSnapshotBeforeUpdate(prev: Props, was: { nudges: number }): Map<string, Was> | null {
@@ -106,6 +108,8 @@ export default class Mover extends Component<Props, { nudges: number }> {
       old.delete(era)
       old.set(m, was)
     }
+    // O quanto cada peça que desliza leva consigo o que está dentro dela: a de dentro anda só a diferença.
+    const rides = new Map<Element, [number, number]>()
     // Quem já ia para onde ficou segue o caminho dele, sem recomeçar.
     const going = new Set<HTMLElement>()
     for (const [el, r] of now) {
@@ -114,39 +118,55 @@ export default class Mover extends Component<Props, { nudges: number }> {
       run.a.play()
       run.a.currentTime = run.t
       going.add(el)
+      const at = el.getBoundingClientRect()
+      rides.set(el, [at.left - r.left, at.top - r.top])
     }
+    if (!Array.from(going).some((el) => el.dataset.m === 'folha')) root.querySelector('.folha')?.classList.remove('sobra')
     const kept = new Set(Array.from(going, (el) => el.dataset.m!))
     for (const [m, voo] of this.flying) {
       if (kept.has(m)) continue
       voo.remove()
       this.flying.delete(m)
     }
+    const carried = (el: HTMLElement) => {
+      for (let p = el.parentElement?.closest('[data-m]'); p; p = p.parentElement?.closest('[data-m]')) {
+        const by = rides.get(p)
+        if (by) return by
+      }
+      return [0, 0]
+    }
     for (const [el, r] of now) {
       const { m = '', home = '', sec = '', from } = el.dataset
       if (going.has(el) || !inSight(el, r)) continue
       let was = old.get(m)
       const born = !was
-      if (!was && from) was = from.split(' ').flatMap((k) => old.get(k) ?? []).find((x) => x.here)
+      // O que se escreve na ficha sai da caixa dela, e não da caixa da conversa.
+      const out = el.closest('.ficha') ? from?.replace(/^caixa$/, 'caixa-lado') : from
+      if (!was && out) was = out.split(' ').flatMap((k) => old.get(k) ?? []).find((x) => x.here)
       const known = born ? !!was : was!.seen
       if (sec && (!known || (!born && was!.sec !== sec))) {
         // Na lateral, a linha nova espera as outras abrirem o lugar dela. A que troca de lista não sobe: ela já estava ali.
-        if (known) this.go(el, r, [{ opacity: 0 }, { opacity: 1 }], { duration: 200, delay: 320, fill: 'backwards', easing: 'ease-out' })
-        else this.go(el, r, [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 260, delay: 240, fill: 'backwards', easing: EASE })
+        if (known) this.go(el, r, [{ opacity: 0 }, { opacity: 1 }], { duration: MS.entra, delay: 320, fill: 'backwards', easing: 'ease-out' })
+        else this.go(el, r, [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: MS.entra, delay: 240, fill: 'backwards', easing: EASE })
         continue
       }
       if (!was || !known) {
-        this.go(el, r, [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 260, delay: 90, fill: 'backwards', easing: EASE })
+        this.go(el, r, [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: MS.entra, delay: 90, fill: 'backwards', easing: EASE })
         continue
       }
       if (born || was.home !== home) {
         if (this.flying.size >= FLIGHTS) {
-          this.go(el, r, [{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: 'ease-out' })
+          this.go(el, r, [{ opacity: 0 }, { opacity: 1 }], { duration: MS.entra, easing: 'ease-out' })
           continue
         }
         this.flying.set(m, this.fly(root, zero, el, r, was, !was.el.isConnected && !born))
         continue
       }
-      const [dx, dy, grew] = [was.r.left - r.left, was.r.top - r.top, r.height - was.r.height]
+      const [ux, uy] = carried(el)
+      const [ax, ay] = [was.r.left - r.left, was.r.top - r.top]
+      const [dx, dy, grew] = [ax - ux, ay - uy, r.height - was.r.height]
+      if (Math.abs(ax) + Math.abs(ay) >= 1) rides.set(el, [ax, ay])
+      else if (ux || uy) rides.set(el, [0, 0])
       if (Math.abs(dx) + Math.abs(dy) < 1 && Math.abs(grew) < 6) continue
       const start: Keyframe = { transform: `translate(${dx}px,${dy}px)` }
       const end: Keyframe = { transform: 'none' }
@@ -154,15 +174,20 @@ export default class Mover extends Component<Props, { nudges: number }> {
         start.clipPath = `inset(-8px -8px ${grew}px -8px round 12px)`
         end.clipPath = 'inset(-8px -8px -8px -8px round 12px)'
       }
-      this.go(el, r, [start, end], { duration: 340, easing: EASE })
+      const run = this.go(el, r, [start, end], { duration: MS.anda, easing: EASE })
+      if (m === 'folha' && dx < 0) {
+        el.style.setProperty('--sobra', `${-dx}px`)
+        el.classList.add('sobra')
+        run.onfinish = () => el.classList.remove('sobra')
+      }
     }
     // Quem saiu da tela some no lugar em que estava; da lateral, some sem deixar rastro sob as linhas que sobem.
-    for (const [k, was] of old) if (!keys.has(k) && was.seen && !was.sec && !was.el.isConnected) this.ghost(root, zero, was.el, was.r, [{ opacity: 1 }, { opacity: 0 }], 110, was.below ? 'voo sob' : 'voo')
+    for (const [k, was] of old) if (!keys.has(k) && was.seen && !was.sec && !was.el.isConnected) this.ghost(root, zero, was.el, was.r, [{ opacity: 1 }, { opacity: 0 }], MS.toque, was.below ? 'voo sob' : 'voo')
   }
 
   /** A peça vai de uma casa à outra por cima de tudo: um retrato dela voa, e a de verdade aparece quando ele pousa. */
   fly(root: HTMLElement, zero: DOMRect, el: HTMLElement, r: DOMRect, was: Was, gone: boolean) {
-    const ms = 460
+    const ms = MS.voa
     const [dx, dy] = [was.r.left - r.left, was.r.top - r.top]
     const cut = `inset(0 ${Math.max(0, r.width - was.r.width)}px ${Math.max(0, r.height - was.r.height)}px 0 round 14px)`
     const voo = this.ghost(
@@ -178,7 +203,7 @@ export default class Mover extends Component<Props, { nudges: number }> {
       ms,
       'voo anda',
     )
-    if (gone) this.ghost(root, zero, was.el, was.r, [{ opacity: 1 }, { opacity: 0 }], 110)
+    if (gone) this.ghost(root, zero, was.el, was.r, [{ opacity: 1 }, { opacity: 0 }], MS.toque)
     this.go(el, r, [{ opacity: 0 }, { opacity: 0 }], { duration: ms })
     return voo
   }

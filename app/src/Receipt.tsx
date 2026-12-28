@@ -32,6 +32,8 @@ function stands(t: Task): string {
 function happened({ kind, done, to }: Proposal): string {
   const [did, place] = [done.toLowerCase(), to.split(' · ')[0]]
   if (kind === 'trabalho') return 'virou trabalho'
+  // O feito de um card é uma frase com o nome da coluna, que não muda de caixa.
+  if (kind === 'mexer') return done
   return kind === 'envio' ? `${did} ${place.startsWith('#') ? 'no' : 'para'} ${place}` : did
 }
 

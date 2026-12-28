@@ -5,7 +5,7 @@ import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
 import { double } from './atualizador'
-import { asks, closed, demoDir, github, is, killCore, launch, openRow, order, picture, reads, removeDir, row, say, stuck, tell } from './app'
+import { asks, BYPASS, closed, demoDir, gateLog, github, holdBypass, is, killCore, launch, openRow, order, picture, reads, removeDir, row, say, stuck, tell } from './app'
 import { dictionaries } from './dicionarios'
 import { seedLongAsk } from './longo'
 
@@ -231,6 +231,20 @@ scene('o cartão de um card: esperando, criando e criado', async ({ page, take }
   await take('cartao-criado')
 }, { env: { LEME_DEMO_LENTO_ANTES: '8', LEME_DEMO_LENTO_LEITOR: '30' } })
 
+scene('o cartão de mexer num card: só mover, com resposta e feito', async ({ page, take }) => {
+  await say(page, 'move o card lá')
+  await expect(button(page, 1, /^Confirmar/)).toBeVisible()
+  await take('mexer-mover')
+  await button(page, 1, /^Recusar/).click()
+  await say(page, 'dispensa isso e move o card lá')
+  await expect(button(page, 2, /^Confirmar/)).toBeVisible()
+  await take('mexer')
+  await button(page, 2, /^Confirmar/).click()
+  await expect(page.getByTestId('proposta-2')).toContainText('Card 12 respondido e foi para Pronto para merge', { timeout: 30_000 })
+  await expect(page.locator('.cartao-linha[data-testid="proposta-2"]')).toBeVisible()
+  await take('mexer-feito')
+})
+
 for (const [what, file, name] of [
   ['falhou antes do portão, com «tentar de novo»', 'recusa', 'cartao-falhou'],
   ['não sei se saiu', 'muda', 'cartao-incerto'],
@@ -324,6 +338,14 @@ scene('o trabalho em parte, com o que o leme segurou e um clique libera', async 
   await is(row(page, 'trabalho'), 'pronto em parte', 45_000)
   await expect(page.getByText('Liberar o deploy de acme/loja em homologação')).toBeVisible()
   await take('trabalho-segurado')
+})
+
+scene('o trabalho que só espera a aprovação: um clique faz o merge com bypass', async ({ page, demo, take }) => {
+  await say(page, 'começa um trabalho para a conferência do fechamento')
+  holdBypass(demo, await gateLog(demo))
+  await is(row(page, 'trabalho'), 'pronto em parte', 45_000)
+  await expect(page.getByRole('button', { name: BYPASS })).toBeVisible()
+  await take('trabalho-bypass')
 })
 
 scene('a pergunta no fim de uma mensagem longa', async ({ page, demo, take }) => {

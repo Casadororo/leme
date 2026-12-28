@@ -155,9 +155,12 @@ núcleo, com teste.
   |:-|:-|:-|
   | T0 descobrir | memória, conferência, ler código e docs, ler Slack, ler cards, aprofundar (o trabalhador de pesquisa, só dentro de um turno aberto pelo operador; com a web, só com a conversa limpa ou com a pergunta ditada pelo operador) | direto |
   | T1 interno e reversível | começar um trabalho num repositório; mudar uma regra de trabalho (com as palavras dele, sem valer o «sim», e sempre cartão + Enter); uma conferência ou uma pesquisa na web numa conversa contaminada | só pedido pelo operador (abaixo, «Quando a palavra do operador basta»); direto e cancelável, ou cartão + Enter com a conversa contaminada (um trabalho ali começa direto com a ordem completa dele, abaixo). A ideia do leme não vira ação nem cartão: vira uma frase de oferta na resposta |
-  | T2 visível a outras pessoas | mensagem no Slack, abrir card, comentário em PR ou card, publicar uma versão do leme | cartão com o texto e o destino exatos + Enter; editou, pede de novo |
-  | T3 difícil de desfazer | merge, deploy, mover, arquivar ou decidir card, apagar | ordem explícita + o nome do alvo digitado (o núcleo recusa a aprovação sem ele, venha de onde vier) |
+  | T2 visível a outras pessoas | mensagem no Slack, abrir card, comentário em PR ou card, publicar uma versão do leme; responder, mover e decidir um card que existe | cartão com o texto e o destino exatos + Enter; editou, pede de novo |
+  | T3 difícil de desfazer | merge, deploy, arquivar card, apagar | ordem explícita + o nome do alvo digitado (o núcleo recusa a aprovação sem ele, venha de onde vier) |
 
+  Mover e decidir um card pedem a ordem dele neste turno, o card lido e o Enter, sem o nome digitado: o
+  operador trata o quadro como a conversa, e digitar o número a cada card fazia o leme mandá-lo resolver no
+  quadro. O Enter fica porque aprovar pode disparar merge ou deploy lá.
 - **Nada fora de um pedido:** o núcleo recusa ação ou proposta que não nasceu num turno aberto por
   mensagem do operador. Parado, o leme não sugere nada.
 - **Turno contaminado:** se entrou texto de terceiros no turno (Slack, a web que o aprofundar leu,
@@ -266,6 +269,14 @@ O que elas cobrem, as medidas e o que fica de fora estão em `docs/desenho.md`, 
 - **Só uma lista curta de frases exatas libera** o merge («leva até o merge», «faz o merge do #12») e o deploy («sobe em
   homologação»). Não acrescente leitura de frase: o que não casa custa um clique. Mensagem, card, release, tag e
   escrita na branch principal só saem do clique.
+- **O merge com bypass (`gh pr merge --admin`) é uma permissão, como o merge,** e não uma recusa: quem é
+  administrador faz isso de propósito, e um trabalho parado só pela aprovação obrigatória não tinha saída. Vale por
+  PR e por trabalho, sai da frase dele («com bypass», «pode dar bypass», «mergeia sem esperar aprovação») ou do
+  botão «Fazer o merge com bypass de …», que diz o que se pula. Quem libera o bypass libera o merge; o contrário,
+  não. Um «não faz bypass» em qualquer frase da mensagem vence, e o que outra pessoa disse não libera. O fim do
+  trabalho diz o que o merge pulou. No cartão de merge da conversa, que continua pedindo o nome do PR digitado, o
+  bypass vem das palavras dele no turno, ou o cartão volta oferecendo-o quando o GitHub recusa só pela regra do
+  repositório.
 - **«Até o merge» vale para o PR que o trabalho abriu:** criado depois do começo dele, de uma branch que ele
   subiu. Outro PR, só com o número dito.
 - **A recusa não vira pergunta.** O trabalho segue e entrega; o leme mostra o que segurou, e um clique libera
@@ -330,7 +341,8 @@ Enter.
   resposta, é `incerta`.
 - **Depois do Enter o núcleo acompanha** pela tarefa `versao`, gravada antes da tag: fechar o leme não perde
   nada. Um passo que falha roda de novo uma vez. O Windows não segura: com o Linux publicado, a versão está
-  pronta. A linha termina em «A versão X está pronta» ou no motivo. Publicar nunca reinicia o app.
+  pronta, e o cartão seguinte não espera. A linha termina em «A versão X está pronta», dizendo se o pacote do
+  Windows entrou, ou no motivo. Publicar nunca reinicia o app.
 
 ## Liberar uma pasta (`src/trust.rs`)
 
@@ -481,6 +493,21 @@ Enter.
   raciocínio, e o operador pode trocá-lo antes do Enter. Na hora de criar, o núcleo confere que o
   quadro e o texto são os que o cartão mostrou (a proposta aprovada não mudou), e o leitor confere no
   card criado o quadro e o texto.
+- **Mexer num card que existe** (`mexer_no_card`): responder, mover de coluna e aprovar ou recusar, num
+  cartão só. As ferramentas vêm do `cards.toml` (`mover`, `comentar`, `decidir`); sem nenhuma, o modelo não vê a
+  ação, e um trabalho em segundo plano nunca a tem (sem turno, o `leme mcp` recusa).
+  - **Só a palavra dele propõe:** `ordem` são as palavras dele neste turno. O que o card, o Slack ou uma página
+    dizem não é ordem. Quem entende o pedido é o modelo; o que segura é o Enter no cartão, que mostra o card, de
+    onde para onde e a resposta.
+  - **Um card que espera uma pessoa só anda pela decisão** (`decidir`): ir para o destino do aprovar ou do
+    recusar é aprovar ou recusar, e o cartão diz isso. Recusar leva o texto como nota.
+  - **O card grande** não vem na resposta: o núcleo lê o arquivo que o aviso do Claude Code indica, e só um
+    `tool-results` da própria conta.
+  - **O título e a coluna do cartão são do conector,** e não do modelo: o leme lê o card ao propor, com um leitor
+    de entrada fixa, e usa o resultado da ferramenta. No Enter lê de novo: se a coluna ou a decisão mudaram, nada
+    se faz, e o cartão diz o que mudou.
+  - **Um escritor por passo** (a resposta, a decisão, a coluna), cada um com a sua ferramenta e a entrada aprovada,
+    uma vez. Depois que um passo saiu, a falha de outro é `incerta`, e nada se refaz.
 - **Ler cards é T0 e direto:** a sessão tem só as ferramentas de leitura do `cards.toml`
   (`leitura`: um card com os comentários, o estado de um quadro, os quadros, a caixa de entrada), sem
   as que contam como presença no quadro ou assumem card. O que vem é texto de terceiros: não vira

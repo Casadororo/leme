@@ -91,7 +91,7 @@ export default function Sidebar({ tasks, needs, agenda, analyses, prs, pulls, fr
           <span>leme</span>
         </span>
         <Front front={front} links={links} send={send} />
-        <button className="icone" aria-label={wide ? 'estreitar a barra' : 'alargar a barra'} aria-pressed={wide} title={`${wide ? 'Estreitar' : 'Alargar'} (Ctrl+B)`} onClick={widen}>
+        <button className="icone" data-m="alargar" aria-label={wide ? 'estreitar a barra' : 'alargar a barra'} aria-pressed={wide} title={`${wide ? 'Estreitar' : 'Alargar'} (Ctrl+B)`} onClick={widen}>
           <Icon n="painel" size={16} />
         </button>
       </header>
@@ -184,7 +184,7 @@ function Row({ t, from, on, now, more, sum, open, send }: { t: Task; from?: stri
       <Mark look={look(t)} since={since(t)} waiting={t.waiting} size={17} />
       <div className="cresce">
         <b>{t.title}</b>
-        {more && !over && <Now text={t.progress ?? 'começando'} />}
+        {more && !over && t.progress && <Now text={t.progress} />}
         {sum && over && <span className="agora">{sub(t)}</span>}
       </div>
       <span className="tempo">{!over && elapsed(now - since(t))}</span>

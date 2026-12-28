@@ -1,6 +1,10 @@
 /* A barra ao lado: 288 px, 420 larga, e só os ícones na janela estreita, onde a larga passa por cima da folha. */
-.lateral { width: 288px; flex: none; display: flex; flex-direction: column; min-height: 0; transition: width .3s var(--ease); }
+/* A largura troca de uma vez: animada, ela refazia a conversa inteira a cada quadro. Quem desliza é a folha (`Mover`). */
+.lateral { width: 288px; flex: none; display: flex; flex-direction: column; min-height: 0; }
 .lateral.larga { width: 420px; }
+/* A barra que alarga empurra a folha da direita para o lugar: até ela pousar, a sombra, que é uma cópia dela, cobre o
+ * vão que ficaria na beira da janela. */
+.folha.sobra { border-right-color: transparent; box-shadow: var(--sobra) 0 0 0 var(--bg2), var(--sobra) 0 0 1px var(--line); }
 .lateral > header { display: flex; align-items: center; gap: 6px; padding: 14px 10px 8px 18px; }
 .lateral > header > .icone { margin-left: auto; }
 .marca-leme { display: inline-flex; align-items: center; gap: 8px; font-weight: 650; }
@@ -68,5 +72,6 @@ button.frente:hover { color: var(--fg); background: color-mix(in srgb, var(--fg)
   .lateral:not(.larga) > footer button { padding: 0; justify-content: center; }
   /* Por cima da folha, que fica onde estava. */
   .lateral.larga ~ .folha { margin-left: 54px; }
-  .lateral.larga { position: absolute; z-index: 8; left: 0; top: 0; bottom: 0; width: 340px; background: var(--bg); box-shadow: var(--shadow-pop); }
+  .lateral.larga { position: absolute; z-index: 8; left: 0; top: 0; bottom: 0; width: 340px; background: var(--bg); box-shadow: var(--shadow-pop); animation: estende var(--d-anda) var(--ease); }
 }
+@keyframes estende { from { clip-path: inset(0 286px 0 0); } }

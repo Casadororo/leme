@@ -1,6 +1,7 @@
 //! As travas de um trabalho em segundo plano: o que sai para outras pessoas ou é difícil de desfazer
-//! (merge, branch principal, release ou tag, deploy, escrita por conector) só roda se o operador o pediu
-//! para este trabalho. Quem decide é o portão (`leme portao`), a cada chamada, também a dos subagentes.
+//! (merge, merge com bypass, branch principal, release ou tag, deploy, escrita por conector) só roda se o
+//! operador o pediu para este trabalho. Quem decide é o portão (`leme portao`), a cada chamada, também a dos
+//! subagentes.
 //!
 //! A permissão ([`Grant`]) nasce das palavras do operador ([`hear`]), nunca do texto do modelo, e fica no
 //! contrato do trabalho. O que o portão recusou fica no registro dele, e o fim do trabalho o mostra ao
@@ -23,6 +24,8 @@ const RELEASE: &str = "release";
 const DEPLOY: &str = "deploy";
 const WRITE: &str = "conector";
 const ERASE: &str = "apagar";
+/// O merge que passa por cima das regras do repositório (`gh pr merge --admin`). Quem o libera libera o merge.
+const BYPASS: &str = "bypass";
 
 /// O que o operador liberou para um trabalho: a ação e o alvo dela. No merge, `dono/repo#12` é aquele PR, e
 /// `dono/repo`, só o que o trabalho abrir. Depois de um `@`, o ambiente do deploy ou a versão da release.
@@ -30,13 +33,27 @@ const ERASE: &str = "apagar";
 pub struct Grant {
     pub acao: String,
     pub alvo: String,
+    /// No bypass, o que ele pula («sem a aprovação obrigatória»), só para o operador ler.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mais: String,
 }
 
 fn grant(acao: &str, alvo: impl Into<String>) -> Grant {
     Grant {
         acao: acao.into(),
         alvo: alvo.into(),
+        mais: String::new(),
     }
+}
+
+/// A liberação de um já vale para o outro. O que o bypass pula muda com o PR e não conta.
+fn same(a: &Grant, b: &Grant) -> bool {
+    a.acao == b.acao && a.alvo == b.alvo
+}
+
+/// Merge, com ou sem bypass.
+pub fn merges(g: &Grant) -> bool {
+    g.acao == MERGE || g.acao == BYPASS
 }
 
 impl Grant {
@@ -45,7 +62,13 @@ impl Grant {
             Some((to, more)) if [DEPLOY, RELEASE].contains(&&*self.acao) => (to, more),
             _ => (&*self.alvo, ""),
         };
+        let skips = match self.mais.is_empty() {
+            true => String::new(),
+            false => format!(" ({})", self.mais),
+        };
         match (&*self.acao, more) {
+            (BYPASS, _) if to.contains('#') => format!("o merge com bypass de {to}{skips}"),
+            (BYPASS, _) => format!("o merge com bypass do PR que ele abrir em {to}{skips}"),
             (MERGE, _) if to.contains('#') => format!("o merge de {to}"),
             (MERGE, _) => format!("o merge do PR que ele abrir em {to}"),
             (MAIN, _) => format!("a escrita na branch principal de {to}"),
@@ -68,7 +91,53 @@ pub fn list(g: &[Grant]) -> String {
 /// A frase com que o operador libera, num clique, o que o portão segurou. O núcleo a escreve e a reconhece
 /// inteira ([`hear`]).
 pub fn line(held: &[Grant]) -> Option<String> {
-    (!held.is_empty()).then(|| format!("Libero: {}.", list(held)))
+    match held {
+        [] => None,
+        [g] if g.acao == BYPASS => Some(format!("Fazer {}", g.text())),
+        _ => Some(format!("Libero: {}.", list(held))),
+    }
+}
+
+/// O botão do trabalho que terminou diz o que o clique faz quando ele libera um bypass; no resto, é o «Pedir o
+/// que falta».
+pub fn button(held: &[Grant]) -> Option<String> {
+    line(held).filter(|_| held.iter().any(|g| g.acao == BYPASS))
+}
+
+/// Uma frase de [`line`]. Um parágrafo assim nunca se lê como ordem dele; o que ele escreve parecido, sim.
+fn core(p: &str) -> bool {
+    let bypass = p
+        .strip_prefix("Fazer o merge com bypass ")
+        .is_some_and(|r| {
+            let (what, tail) = r.trim_end().split_once(" (").unwrap_or((r.trim_end(), ""));
+            let words = what.split(' ').count();
+            let pr =
+                words == 2 && what.starts_with("de ") && what.contains('/') && what.contains('#');
+            let own = words == 7 && what.starts_with("do PR que ele abrir em ");
+            (pr || own) && (tail.is_empty() || tail.ends_with(')'))
+        });
+    bypass || p.starts_with("Libero: ")
+}
+
+/// O pedido de bypass no cartão de merge da conversa principal, que ainda pede o nome do PR digitado: vale
+/// qualquer jeito de dizer, menos negado, perguntado ou citado.
+pub fn wants_bypass(words: &str) -> bool {
+    let mut said = false;
+    for (l, whose) in own_words(words) {
+        for (s, asks) in sentences(&l) {
+            let w = bypass_words(self::words(&s, ""));
+            if !w.iter().any(|x| x == "bypass" || x == SKIP) {
+                continue;
+            }
+            if w.iter()
+                .any(|x| one(DOUBT, x) || one(STOP, x) || one(SAID, x))
+            {
+                return false;
+            }
+            said |= !asks && whose == Whose::His;
+        }
+    }
+    said
 }
 
 // ── O que o operador pediu ──────────────────────────────────────────────────────────────────────────────
@@ -242,6 +311,85 @@ fn words(text: &str, repo: &str) -> Vec<String> {
     out
 }
 
+/// «com bypass», «sem esperar aprovação»: viram uma palavra só, para o «sem» delas não contar como dúvida.
+const SKIP: &str = "com-bypass";
+/// Marca, numa proibição de [`orders`], a da própria frase que manda o merge: ela só o cita.
+const ECHO: &str = "citado";
+
+fn bypass_words(w: Vec<String>) -> Vec<String> {
+    let mut text = format!(" {} ", w.join(" "));
+    text = text.replace(" by pass ", " bypass ");
+    for said in [
+        "com bypass",
+        "com o bypass",
+        "sem esperar aprovação",
+        "sem esperar a aprovação",
+        "sem esperar aprovacao",
+        "sem esperar a aprovacao",
+    ] {
+        text = text.replace(&format!(" {said} "), &format!(" {SKIP} "));
+    }
+    text.split_whitespace().map(String::from).collect()
+}
+
+/// «Faz o merge com bypass», «pode dar bypass no #12», «mergeia sem esperar aprovação»: a oração inteira, no
+/// começo dela. O PR citado, se houver.
+fn bypass(w: &[String]) -> Option<Option<String>> {
+    let at = |i: usize| w.get(i).map_or("", |x| x.as_str());
+    let is = |i: usize, want: &str| want.split(' ').enumerate().all(|(k, x)| at(i + k) == x);
+    let ends = |i: usize| one(", e", at(i)) || i >= w.len();
+    let starts = |mut i: usize| {
+        while i > 0 && at(i - 1) == "pode" {
+            i -= 1;
+        }
+        i == 0 || one(", e sim então ok", at(i - 1))
+    };
+    // O PR citado depois do verbo: «do #12», «no PR 12».
+    let object = |mut i: usize| {
+        i += usize::from(one("do o no", at(i)));
+        i += usize::from(at(i) == "pr");
+        match at(i).contains('#') {
+            true => (i + 1, Some(at(i).to_string())),
+            false => (i, None),
+        }
+    };
+    let verbs = [
+        "faz o merge",
+        "faz merge",
+        "faça o merge",
+        "fazer o merge",
+        "fazer merge",
+        "mergeia",
+        "mergear",
+        "merge",
+        "leva até o merge",
+        "leve até o merge",
+        "vai até o merge",
+        "segue até o merge",
+    ];
+    for i in (0..w.len()).filter(|i| starts(*i)) {
+        // O verbo do merge e, depois, o «com bypass».
+        if let Some(v) = verbs.iter().find(|v| is(i, v)) {
+            let (j, before) = object(i + v.split(' ').count());
+            if at(j) == SKIP {
+                let (end, after) = object(j + 1);
+                if ends(end) {
+                    return Some(before.or(after));
+                }
+            }
+        }
+        // «Faz o bypass», «pode dar bypass».
+        if one("faz faça fazer dá dar da manda mande", at(i)) {
+            let j = i + 1 + usize::from(at(i + 1) == "o");
+            let (end, pr) = object(j + 1);
+            if at(j) == "bypass" && ends(end) {
+                return Some(pr);
+            }
+        }
+    }
+    None
+}
+
 /// O que as palavras do operador liberam (`true`) ou proíbem (`false`) no trabalho em `repo`. Só as frases da lista
 /// liberam; a que cita o merge ou o deploy de outro jeito tira o que havia, porque errar aqui custa um clique.
 fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
@@ -249,7 +397,8 @@ fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
     let lines = own_words(text).into_iter();
     let all = lines.flat_map(|(l, whose)| sentences(&l).into_iter().map(move |s| (s, whose)));
     for ((s, asks), whose) in all {
-        let w = words(&s, repo);
+        let w = bypass_words(words(&s, repo));
+        let from = out.len();
         let at = |i: usize| w.get(i).map_or("", |x| x.as_str());
         let is = |i: usize, want: &str| want.split(' ').enumerate().all(|(k, x)| at(i + k) == x);
         let has = |want: &str| (0..w.len()).any(|i| is(i, want));
@@ -289,6 +438,9 @@ fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
                 out.push((false, grant(act, repo)));
             }
         }
+        if (any("bypass") || any(SKIP)) && (doubt || stops) {
+            out.push((false, grant(BYPASS, repo)));
+        }
         let wait = |i: usize| at(i) == "depois" && one("do da de", at(i + 1));
         if asks || told || doubt || (0..w.len()).any(wait) {
             continue;
@@ -307,6 +459,16 @@ fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
         if until || chain {
             out.push((true, grant(MERGE, repo)));
         }
+        // Como no merge, um PR só, e o citado depois de algo colado pode ser de lá.
+        let number = |x: &&String| x.contains('#') || x.parse::<u32>().is_ok();
+        let one_pr = w.iter().filter(number).count() < 2;
+        if let Some(pr) = bypass(&w)
+            && !any(SAID)
+            && one_pr
+            && (pr.is_none() || whose == Whose::His)
+        {
+            out.push((true, grant(BYPASS, pr.unwrap_or(repo.into()))));
+        }
         // «Faz o merge», «pode fazer o merge do #12», «mergeia o PR #12».
         let merge = match at(0) {
             "faz" | "faça" if is(1, "o merge") => 3,
@@ -320,11 +482,16 @@ fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
             i += usize::from(at(i) == "pr");
             let pr = at(i).contains('#').then(|| at(i).to_string());
             // «Faz o merge do #12 e do #13» não está na lista. Um PR citado depois de algo colado pode ser de lá.
-            let number = |x: &&String| x.contains('#') || x.parse::<u32>().is_ok();
-            let one_pr = w.iter().filter(number).count() < 2;
             let his = pr.is_none() || whose == Whose::His;
             if one_pr && his && ends(i + usize::from(pr.is_some())) {
                 out.push((true, grant(MERGE, pr.unwrap_or(repo.into()))));
+            }
+        }
+        // Só a frase que não proíbe nada é citação: «faz o merge e para por aí com o #13» proíbe.
+        if !stops && !at_pr && out[from..].iter().any(|(yes, g)| *yes && merges(g)) {
+            let cited = out[from..].iter_mut();
+            for (_, g) in cited.filter(|(yes, g)| !yes && g.acao == MERGE) {
+                g.mais = ECHO.into();
             }
         }
         // «Sobe em homologação», «faz o deploy em produção», e nada mais na frase.
@@ -341,13 +508,20 @@ fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
         };
         out.push((true, grant(DEPLOY, format!("{repo}@{place}"))));
     }
+    // Negação vence: um «não faz bypass» em qualquer frase da mensagem tira o que outra deu.
+    if out.iter().any(|(yes, g)| !yes && g.acao == BYPASS) {
+        out.retain(|(yes, g)| !yes || g.acao != BYPASS);
+    }
     out
 }
 
 /// As palavras do operador proíbem o merge? O cartão «Melhorar o leme» o traz sem ele precisar dizer.
 pub fn no_merge(words: &str) -> bool {
     let all = orders(words, "").into_iter();
-    let last = all.rev().find(|(_, g)| g.acao == MERGE);
+    // O «não faz bypass» sozinho não tira o merge.
+    let last = all
+        .rev()
+        .find(|(yes, g)| g.acao == MERGE || (*yes && g.acao == BYPASS));
     last.is_some_and(|(yes, _)| !yes)
 }
 
@@ -364,11 +538,13 @@ pub fn granted(words: &str, repo: &str) -> Vec<Grant> {
 /// O operador falou com o trabalho: o que ele disse libera, proíbe ou aceita o que o portão segurou. O
 /// «Complete o que faltou» lista itens que o modelo escreveu, então dele só vale a frase do núcleo.
 pub fn hear(c: &mut Contract, words: &str) {
+    let mut words = words.to_string();
     if let Some(l) = line(&c.seguro)
         && words.contains(&l)
     {
+        words = words.replace(&l, "");
         for g in std::mem::take(&mut c.seguro) {
-            if !c.pode.contains(&g) {
+            if !c.pode.iter().any(|p| same(p, &g)) {
                 c.pode.push(g);
             }
         }
@@ -376,13 +552,17 @@ pub fn hear(c: &mut Contract, words: &str) {
     c.seguro.clear();
     let typed: Vec<&str> = words
         .split("\n\n")
-        .filter(|p| !p.starts_with(crate::tasks::REST) && !p.starts_with("Libero: "))
+        .filter(|p| !p.starts_with(crate::tasks::REST) && !core(p))
         .collect();
     if c.repo.is_empty() {
         return;
     }
-    for (yes, g) in orders(&typed.join("\n\n"), &c.repo) {
-        c.pode.retain(|x| x.acao != g.acao || (yes && *x != g));
+    let all = orders(&typed.join("\n\n"), &c.repo);
+    for (yes, g) in all {
+        // O que proíbe o merge proíbe o bypass. O «faz o merge» repetido não: ele só cita.
+        let drops = !yes && g.acao == MERGE && g.mais != ECHO;
+        let gone = |x: &Grant| x.acao == g.acao || (drops && x.acao == BYPASS);
+        c.pode.retain(|x| !gone(x) || (yes && !same(x, &g)));
         if yes {
             c.pode.push(g);
         }
@@ -477,6 +657,16 @@ fn noted(log: &Path) -> Vec<Value> {
     all.filter_map(Result::ok).collect()
 }
 
+/// Os merges com bypass que o portão deixou passar desde a última vez que o operador soube do trabalho: o
+/// repositório, o número e o que ele pula.
+pub fn bypassed(task: &Path, c: &Contract) -> Vec<(String, u64, String)> {
+    noted(&task.with_extension("portao.log"))
+        .iter()
+        .filter(|v| v["vez"].as_u64().is_some_and(|n| n > c.fechada.into()))
+        .filter_map(|v| serde_json::from_value(v["bypass"].clone()).ok())
+        .collect()
+}
+
 /// O que o portão recusou desde a última vez que o operador soube do trabalho, e ele ainda não liberou.
 pub fn held(task: &Path, c: &Contract) -> Vec<Grant> {
     let mut out: Vec<Grant> = vec![];
@@ -484,12 +674,19 @@ pub fn held(task: &Path, c: &Contract) -> Vec<Grant> {
         let g = serde_json::from_value::<Grant>(v["falta"].clone());
         if let Ok(g) = g
             && v["vez"].as_u64().is_some_and(|n| n > c.fechada.into())
-            && !c.pode.contains(&g)
-            && !out.contains(&g)
+            && !c.pode.iter().any(|p| same(p, &g))
+            && !out.iter().any(|o| same(o, &g))
         {
             out.push(g);
         }
     }
+    // O bypass de um PR já leva o merge dele.
+    let bypassed: Vec<String> = out
+        .iter()
+        .filter(|g| g.acao == BYPASS)
+        .map(|g| g.alvo.clone())
+        .collect();
+    out.retain(|g| g.acao != MERGE || !bypassed.contains(&g.alvo));
     out.truncate(6);
     out
 }
@@ -1611,12 +1808,7 @@ impl Shell<'_> {
             pos.first().copied().unwrap_or(""),
             pos.get(1).copied().unwrap_or(""),
         ) {
-            ("pr", "merge") => match opt(&["--admin"]) {
-                Some(_) => Err(wrong(
-                    "o `--admin` passa por cima das regras do repositório. Faça o merge sem ele, com o CI verde.",
-                )),
-                None => self.merge(&repo, pos.get(2).copied()),
-            },
+            ("pr", "merge") => self.merge(&repo, pos.get(2).copied(), opt(&["--admin"]).is_some()),
             ("release", _) if !reads(&["list", "view", "download", "verify", "verify-asset"]) => {
                 let tag = pos.get(2).map(|t| format!("@{t}")).unwrap_or_default();
                 self.may(grant(RELEASE, format!("{repo}{tag}")))
@@ -1641,37 +1833,70 @@ impl Shell<'_> {
     }
 
     /// Só o PR que o operador disse, ou o que este trabalho abriu: criado depois do começo dele, com uma
-    /// branch que ele subiu ou a da pasta dele.
-    fn merge(&self, repo: &str, which: Option<&str>) -> Result<(), Refusal> {
+    /// branch que ele subiu ou a da pasta dele. Com `--admin`, só com o bypass liberado, que também vale sem ele.
+    fn merge(&self, repo: &str, which: Option<&str>, admin: bool) -> Result<(), Refusal> {
         let link = which.and_then(crate::merge::parse);
         let repo = link.as_ref().map_or(repo, |l| &l.0);
         let n = link.as_ref().map(|l| l.1);
         let n = n.or(which.and_then(|w| w.trim_start_matches('#').parse().ok()));
+        let fits = |p: &Grant| match admin {
+            true => p.acao == BYPASS,
+            false => merges(p),
+        };
         let mine = |to: &str| {
-            let mut all = self.c.pode.iter().filter(|p| p.acao == MERGE);
+            let mut all = self.c.pode.iter().filter(|p| fits(p));
             all.any(|p| p.alvo.eq_ignore_ascii_case(to))
         };
         let told = |n: u64| mine(&format!("{repo}#{n}"));
-        if n.is_some_and(told) {
+        // Sem `--admin`, o PR que ele disse não precisa de conferência; com ele, o GitHub diz o que se pula.
+        if !admin && n.is_some_and(told) {
             return Ok(());
         }
-        let ask = needs(grant(
-            MERGE,
-            n.map_or(repo.into(), |n| format!("{repo}#{n}")),
-        ));
-        let any = self.c.pode.iter().any(|p| p.acao == MERGE);
+        let any = self.c.pode.iter().any(fits);
         let here = self.current(&self.dir);
         let pr = n
             .map(|n| n.to_string())
             .or(which.map(String::from))
             .or(here.clone());
-        let Some(pr) = pr.filter(|_| any) else {
-            return Err(ask);
+        let seen = pr
+            .filter(|_| any || admin)
+            .map(|pr| crate::merge::head(&self.dir, repo, &pr));
+        let v = seen.as_ref().and_then(|v| v.as_ref().ok());
+        let n = n.or(v.and_then(|v| v["number"].as_u64()));
+        let skips = v.map_or_else(
+            || crate::merge::skipped(&Value::Null),
+            crate::merge::skipped,
+        );
+        let ask = needs(Grant {
+            mais: if admin { skips.clone() } else { String::new() },
+            ..grant(
+                if admin { BYPASS } else { MERGE },
+                n.map_or(repo.into(), |n| format!("{repo}#{n}")),
+            )
+        });
+        // O que o trabalho pulou, para o fim dizer.
+        let passes = || {
+            if let Some(n) = n.filter(|_| admin) {
+                let vez = self.c.vez;
+                note(
+                    &self.log(),
+                    &json!({"vez": vez, "bypass": [repo, n, skips]}),
+                );
+            }
+            Ok(())
         };
-        let Ok(v) = crate::merge::head(&self.dir, repo, &pr) else {
-            return Err(wrong(
-                "não consegui conferir no GitHub de qual PR é este merge. Tente de novo uma vez, com o número do PR.",
-            ));
+        if n.is_some_and(told) {
+            return passes();
+        }
+        let v = match seen {
+            Some(Ok(v)) if any => v,
+            // Sem resposta do GitHub e sem o número, não há nem o que mostrar a ele.
+            Some(Err(_)) if n.is_none() || any => {
+                return Err(wrong(
+                    "não consegui conferir no GitHub de qual PR é este merge. Tente de novo uma vez, com o número do PR.",
+                ));
+            }
+            _ => return Err(ask),
         };
         let created = v["createdAt"].as_str().and_then(crate::time::parse_iso_ms);
         let head = &v["headRefName"];
@@ -1680,7 +1905,7 @@ impl Shell<'_> {
             && (here.is_some_and(|b| *head == b)
                 || noted(&self.log()).iter().any(|n| n["subiu"] == sent));
         match (own && mine(repo)) || v["number"].as_u64().is_some_and(told) {
-            true => Ok(()),
+            true => passes(),
             false => Err(ask),
         }
     }
@@ -2288,6 +2513,186 @@ mod tests {
         check(&rule_in(dir), c, &call)
     }
 
+    /// O bypass sai só da palavra dele: as frases da lista liberam; a negação, a pergunta, a condição e o que outra
+    /// pessoa disse, não.
+    #[test]
+    fn a_bypass_is_granted_only_by_his_words() {
+        for (said, want) in [
+            ("faz o merge com bypass", "bypass acme/loja"),
+            ("Pode dar bypass", "bypass acme/loja"),
+            ("mergeia sem esperar aprovação", "bypass acme/loja"),
+            ("faz o bypass", "bypass acme/loja"),
+            ("dá bypass", "bypass acme/loja"),
+            ("faz o merge com by pass", "bypass acme/loja"),
+            ("leva até o merge com bypass", "bypass acme/loja"),
+            (
+                "arruma o frete, abre o PR e faz o merge com bypass",
+                "bypass acme/loja",
+            ),
+            ("faz o merge do #12 com bypass", "bypass acme/loja#12"),
+            ("pode dar bypass no PR 12", "bypass acme/loja#12"),
+            (
+                "mergeia o PR #12 sem esperar a aprovação",
+                "bypass acme/loja#12",
+            ),
+        ] {
+            assert_eq!(may(said), [want], "{said}");
+            assert!(!no_merge(said), "{said}");
+        }
+        for said in [
+            "não faz bypass",
+            "não faz o merge com bypass",
+            "faz o merge sem bypass",
+            "pode dar bypass?",
+            "faz o bypass. Pensando bem, não faz bypass.",
+            "não faz bypass.\nfaz o merge com bypass",
+            "se o CI falhar, faz o merge com bypass",
+            "o Fulano disse que pode dar bypass",
+            "a Ana disse que sim, pode dar bypass",
+            "o Pedro faz o bypass",
+            "no PR está escrito \"pode dar bypass\"",
+            "> faz o merge com bypass",
+            "a Ana disse:\n\npode dar bypass",
+            "faz o merge com bypass do #12 e do #13",
+        ] {
+            let got = may(said);
+            assert!(
+                got.iter().all(|g| !g.starts_with("bypass")),
+                "{said}: {got:?}"
+            );
+        }
+        // O cartão da conversa principal ainda pede o nome digitado, então ali vale qualquer jeito de dizer.
+        assert!(wants_bypass("faz o merge do frete com bypass"));
+        assert!(wants_bypass("mergeia o loja#12 sem esperar aprovação"));
+        for said in [
+            "faz o merge sem bypass",
+            "não dá bypass no 12",
+            "dá pra fazer o merge com bypass?",
+            "a Ana disse que o merge é com bypass",
+            "a Ana disse:\n\nmergeia com bypass",
+            "mergeia o 12",
+        ] {
+            assert!(!wants_bypass(said), "{said}");
+        }
+    }
+
+    /// `gh pr merge --admin` só com o bypass daquele PR. Sem ele, a recusa diz o que se pula, e o bypass de um
+    /// PR não serve a outro; quem tem o bypass também faz o merge comum.
+    #[test]
+    fn an_admin_merge_needs_the_bypass_of_that_pr() {
+        crate::merge::tests::use_fake_gh();
+        let dir = clone("bypass");
+        std::fs::write(dir.join("sem-aprovacao-12"), "").unwrap();
+        let held = |g: &[Grant], cmd: &str| bash(&dir, &contract(g), cmd).unwrap_err().needs;
+        let skips = Grant {
+            mais: "sem a aprovação obrigatória".into(),
+            ..grant(BYPASS, "acme/loja#12")
+        };
+        for pode in [vec![], vec![grant(MERGE, "acme/loja#12")]] {
+            assert_eq!(held(&pode, "gh pr merge 12 --admin"), Some(skips.clone()));
+        }
+        let one = [grant(BYPASS, "acme/loja#12")];
+        let own = [grant(BYPASS, REPO)];
+        for (pode, cmd) in [
+            (&one, "gh pr merge 12 --admin --merge"),
+            (&one, "gh pr merge 12 --squash"),
+            (&own, "gh pr merge 12 --admin"),
+            (&own, "gh pr merge --admin --merge"),
+        ] {
+            assert_eq!(bash(&dir, &contract(pode), cmd), Ok(()), "{cmd}");
+        }
+        for (pode, cmd) in [
+            (&one, "gh pr merge 13 --admin"),
+            (&one, "gh pr merge 13"),
+            (&one, "gh pr merge 12 --admin -R acme/site"),
+            // O 9 é um PR antigo, que este trabalho não abriu.
+            (&own, "gh pr merge 9 --admin"),
+        ] {
+            assert!(held(pode, cmd).is_some(), "{cmd}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// O clique no botão libera só aquilo, e a frase do núcleo nunca se lê como ordem: o nome de um check vem do
+    /// repositório.
+    #[test]
+    fn a_repeated_merge_order_keeps_the_bypass_and_a_refusal_takes_it() {
+        let after = |said: &str| {
+            let mut c = contract(&[grant(BYPASS, "acme/loja")]);
+            hear(&mut c, said);
+            c.pode.iter().any(|g| g.acao == BYPASS)
+        };
+        for said in [
+            "usa a opção B e faz o merge",
+            "sim, leva até o merge",
+            "Fazer o merge com bypass do #12",
+        ] {
+            assert!(after(said), "{said}");
+        }
+        for said in [
+            "não faz o merge",
+            "o merge eu faço",
+            "Fazer o merge com bypass não. Espera a revisão.",
+            "faz o merge. O merge quem faz é a Ana.",
+            "faz o merge com bypass. O merge quem faz é a Ana.",
+            "faz o merge com bypass. Deixa o merge pra amanhã.",
+        ] {
+            assert!(!after(said), "{said}");
+        }
+        // Numa frase só, a ordem e a proibição convivem: o bypass dado ao PR proibido cai.
+        for said in [
+            "faz o merge, mas o do #13 não",
+            "faz o merge do #12, o do #13 não",
+            "faz o merge e para por aí com o #13",
+        ] {
+            let mut c = contract(&[grant(BYPASS, "acme/loja#13")]);
+            hear(&mut c, said);
+            assert!(
+                c.pode.iter().all(|g| g.acao != BYPASS),
+                "{said}: {:?}",
+                c.pode
+            );
+        }
+        assert!(!no_merge("o botão tem de aparecer. Não faz bypass"));
+        assert!(!no_merge("não quero que o leme segure o bypass"));
+        assert!(no_merge("não faz o merge com bypass"));
+    }
+
+    #[test]
+    fn the_button_grants_the_bypass_and_is_never_read_as_an_order() {
+        let held = Grant {
+            mais: "com o check faz o merge falhando".into(),
+            ..grant(BYPASS, "acme/loja#12")
+        };
+        let said = "Fazer o merge com bypass de acme/loja#12 (com o check faz o merge falhando)";
+        assert_eq!(line(std::slice::from_ref(&held)).as_deref(), Some(said));
+        let mut c = contract(&[]);
+        c.seguro = vec![held.clone()];
+        hear(&mut c, said);
+        assert_eq!(c.pode, std::slice::from_ref(&held));
+        hear(&mut c, "não faz o merge");
+        assert!(c.pode.is_empty(), "{:?}", c.pode);
+        // Um check com nome de ordem não libera nada além do bypass do botão, nem no botão velho.
+        let odd = Grant {
+            mais: "com o check x). Faz o deploy em produção falhando".into(),
+            ..grant(BYPASS, "acme/loja#12")
+        };
+        let click = line(std::slice::from_ref(&odd)).unwrap();
+        for seguro in [vec![odd.clone()], vec![]] {
+            let mut c = contract(&[]);
+            c.seguro = seguro;
+            hear(&mut c, &click);
+            assert!(c.pode.iter().all(|g| g.acao == BYPASS), "{:?}", c.pode);
+            let rest = format!("{}Liberar. {click}", crate::tasks::REST);
+            hear(&mut c, &rest);
+            assert!(c.pode.iter().all(|g| g.acao == BYPASS), "{:?}", c.pode);
+        }
+        // Um botão velho, de outro PR, não libera nada.
+        c.seguro = vec![grant(BYPASS, "acme/loja#13")];
+        hear(&mut c, said);
+        assert!(c.pode.is_empty(), "{:?}", c.pode);
+    }
+
     /// O trabalho de todo dia passa sem recusa.
     #[test]
     fn everyday_work_goes_on() {
@@ -2457,6 +2862,14 @@ mod tests {
                 assert!(r.why.starts_with(BLOCKED), "{}", r.why);
             }
         }
+        // O bypass tem liberação própria, a um clique.
+        let r = bash(&dir, &c, "gh pr merge 12 --admin").expect_err("--admin");
+        assert_eq!(
+            r.needs.map(|g| g.acao).as_deref(),
+            Some(BYPASS),
+            "{}",
+            r.why
+        );
         // Estes têm outro jeito, e a recusa o diz.
         for cmd in [
             "git push origin \"$BRANCH\"",
@@ -2471,7 +2884,6 @@ mod tests {
             "B=$(git branch --show-current); git checkout -b fix/novo; git push origin $B",
             "git checkout -b fix/x && cd /sem/repositorio && git push",
             "git commit -m \"$(cat a && git push origin main",
-            "gh pr merge 12 --admin",
             "gh api -X PUT repos/acme/loja/pulls/12/merge",
             "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
             "gh repo delete acme/loja --yes",

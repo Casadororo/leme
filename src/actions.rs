@@ -3,7 +3,7 @@
 //! novo na hora de executar e o log de ações só de acréscimo.
 
 use crate::config::Config;
-use crate::{Res, db, release, time};
+use crate::{Res, cards, db, release, time};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::hash::{Hash, Hasher};
@@ -27,7 +27,7 @@ pub fn tier(kind: &str) -> Tier {
         "trabalho" | "regra" | "conferencia" | "pesquisa" => Tier::T1,
         // Liberar a pasta de um repositório e começar: sempre o Enter daquele cartão. Publicar a versão do leme é como
         // enviar: um texto que outras pessoas leem, que se edita, e o que se vê é o que sai.
-        "envio" | "card" | "liberar" | release::KIND => Tier::T2,
+        "envio" | "card" | cards::CHANGE | "liberar" | release::KIND => Tier::T2,
         _ => Tier::T3,
     }
 }
@@ -182,6 +182,7 @@ pub fn verbs(kind: &str) -> (&'static str, &'static str, &'static str) {
     match kind {
         "envio" => ("Enviar", "Enviando…", "Enviado"),
         "card" => ("Criar card", "Criando…", "Card criado"),
+        cards::CHANGE => ("Confirmar", "Fazendo…", "Feito"),
         "trabalho" => ("Subir", "Subindo…", "Subiu"),
         "liberar" => ("Liberar de vez", "Liberando…", "Começou"),
         "merge" => ("Fazer merge", "Fazendo merge…", "Merge feito"),
@@ -379,6 +380,10 @@ pub fn taint_warning(p: &Proposal) -> Option<&'static str> {
 pub fn warning(p: &Proposal) -> Option<String> {
     match p.kind.as_str() {
         "envio" => crate::slack::warning(&p.args),
+        "merge" if p.args["bypass"] == true => Some(match p.args["recusado"] == true {
+            true => "o GitHub recusou o merge pela regra do repositório: agora o merge passa por cima dela".into(),
+            false => "este merge passa por cima das regras do repositório".into(),
+        }),
         "pesquisa" => Some(
             "esta pergunta vai para buscadores e páginas da web, e o leme leu textos de outras fontes \
              antes de escrevê-la: confira se não leva nada que não pode sair"
@@ -1308,7 +1313,9 @@ pub const NOT_EDITABLE: &str = "este cartão não se edita: recuse e peça outro
 
 /// O texto do cartão é o que vai sair, e não a descrição do alvo (T3) nem a de uma troca de regra.
 pub fn editable(p: &Proposal) -> bool {
-    confirm(p).is_none() && p.kind != "regra"
+    // Num card, só a resposta se edita: sem ela, o cartão é só o destino.
+    let silent = p.kind == cards::CHANGE && p.args["texto"].is_null();
+    confirm(p).is_none() && p.kind != "regra" && !silent
 }
 
 /// Nas pré-condições de um cartão de liberar: o operador escolheu «Só desta vez».
@@ -1393,6 +1400,19 @@ pub fn edit(c: &Connection, cfg: &Config, id: i64, change: impl FnOnce(&mut Valu
     )
 }
 
+/// Troca os argumentos do cartão que está rodando e vai voltar a esperar (`Halt::Stale`): ele volta pedindo
+/// de novo a decisão, agora sobre o que mostra. A troca vai para o log de ações.
+pub fn rewrite(c: &Connection, cfg: &Config, id: i64, args: &Value) -> Res<()> {
+    c.execute(
+        "UPDATE proposal SET args = ?2, args_hash = ?3 WHERE id = ?1 AND status = 'aprovada'",
+        params![id, args.to_string(), hash(args)],
+    )?;
+    log_action(
+        cfg,
+        json!({"t": "edicao", "id": id, "at": time::now_ms(), "args": args}),
+    )
+}
+
 /// Executa uma aprovada: confere de novo as pré-condições (aprovada e com os argumentos que o
 /// operador viu) e grava `feita` ou `falhou` com o resultado. Três paradas não são falha: o
 /// cancelamento antes da escrita (`Halt::Cancelled`) e o cartão que ficou para trás (`Halt::Stale`)
@@ -1466,7 +1486,7 @@ pub fn why(kind: &str, e: &(dyn std::error::Error + 'static)) -> String {
         _ => "um arquivo de trabalho do leme não pôde ser gravado",
     };
     match kind {
-        "envio" | "card" => format!("{what}. Nada saiu"),
+        "envio" | "card" | cards::CHANGE => format!("{what}. Nada saiu"),
         _ => what.into(),
     }
 }
@@ -1583,6 +1603,7 @@ pub fn title(kind: &str) -> &str {
         "trabalho" => "Começar um trabalho",
         "liberar" => "Liberar a pasta e começar",
         "card" => "Criar um card",
+        cards::CHANGE => "Mexer num card",
         "merge" => "Fazer merge",
         release::KIND => "Publicar a versão",
         "regra" => "Mudar uma regra de trabalho",
@@ -1600,6 +1621,8 @@ pub fn headline(p: &Proposal) -> String {
     match (p.kind.as_str(), first) {
         ("trabalho", _) if crate::improve::is(&p.args) => crate::improve::TITLE.into(),
         ("card", Some(f)) => crate::context::cut(f.trim_start_matches(['#', ' ']), 90),
+        ("merge", _) if p.args["bypass"] == true => "Fazer merge com bypass".into(),
+        (cards::CHANGE, _) => cards::change_title(&p.args),
         _ => title(&p.kind).into(),
     }
 }
@@ -1632,6 +1655,9 @@ pub fn target(p: &Proposal) -> String {
     }
     if p.kind == "card" {
         return p.args["destino"].as_str().unwrap_or("?").to_string();
+    }
+    if p.kind == cards::CHANGE {
+        return cards::change_target(&p.args);
     }
     if p.kind == "merge" {
         let sha = p.args["sha"].as_str().unwrap_or("?");
@@ -1671,6 +1697,9 @@ pub fn card_lines(p: &Proposal) -> Vec<String> {
         format!("proposta {} · {name} · {t:?}", p.id),
         format!("  para: {}", target(p)),
     ];
+    if p.kind == cards::CHANGE {
+        out.insert(1, format!("  {}", headline(p)));
+    }
     for l in shown(p).lines() {
         out.push(format!("  │ {l}"));
     }
@@ -1696,6 +1725,11 @@ pub fn card_lines(p: &Proposal) -> Vec<String> {
         format!("digite {name} e Enter para aprovar · x recusa")
     } else if p.kind == "card" {
         "Enter cria · x recusa · e edita · q <quadro> troca o quadro".into()
+    } else if p.kind == cards::CHANGE {
+        match editable(p) {
+            true => "Enter confirma · x recusa · e edita".into(),
+            false => "Enter confirma · x recusa".into(),
+        }
     } else if p.kind == release::KIND {
         "Enter publica · x recusa · e edita · v <número> troca o número".into()
     } else {

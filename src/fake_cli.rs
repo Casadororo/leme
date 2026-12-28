@@ -218,8 +218,15 @@ fn fake_gh(args: &[String]) {
             };
             // O 9 é um PR antigo, de outra pessoa.
             let year = if n == "9" { 2020 } else { 2026 };
+            // O `gh` aceita a branch no lugar do número: nela está o 12.
+            let number = n.parse().unwrap_or(12u64);
+            // Sem a aprovação que o repositório exige (`sem-aprovacao-<n>` na pasta).
+            let review = match Path::new(&format!("sem-aprovacao-{n}")).exists() {
+                true => "REVIEW_REQUIRED",
+                false => "",
+            };
             out(&format!(
-                "{{\"number\":{n},\"headRefName\":\"feat/frete\",\"createdAt\":\"{year}-12-15T12:00:00Z\",\"state\":\"{state}\",\"headRefOid\":\"{head}\",\"title\":\"Dedup na importação em lote\",\"isDraft\":{draft},\"statusCheckRollup\":[{{\"status\":\"COMPLETED\",\"conclusion\":\"{ci}\"}}]}}"
+                "{{\"reviewDecision\":\"{review}\",\"number\":{number},\"headRefName\":\"feat/frete\",\"createdAt\":\"{year}-12-15T12:00:00Z\",\"state\":\"{state}\",\"headRefOid\":\"{head}\",\"title\":\"Dedup na importação em lote\",\"isDraft\":{draft},\"statusCheckRollup\":[{{\"status\":\"COMPLETED\",\"conclusion\":\"{ci}\"}}]}}"
             ));
         }
         // Os PRs de uma branch: os que o teste pôs em `pr-list.json`.
@@ -228,6 +235,14 @@ fn fake_gh(args: &[String]) {
         }
         (Some("pr"), Some("merge")) => {
             let n = args.get(2).map(String::as_str).unwrap_or_default();
+            // Como o GitHub, sem `--admin` a regra do repositório recusa.
+            let admin = args.iter().any(|a| a == "--admin");
+            if !admin && Path::new(&format!("sem-aprovacao-{n}")).exists() {
+                eprintln!(
+                    "X Pull request is not mergeable: the base branch policy prohibits the merge."
+                );
+                std::process::exit(1);
+            }
             append_line("gh-merge.txt", &args.join(" "));
             let _ = fs::write(format!("merged-{n}"), "");
         }
@@ -762,6 +777,16 @@ fn worker_mode(args: &[String], all: &str) {
             "{\"type\":\"assistant\",\"message\":{\"id\":\"i2\",\"content\":[{\"type\":\"text\",\"text\":\"#loja 10:02 Ana: o botão está enorme (imagem F1)\"}]}}",
         );
         out("{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.002}");
+        return;
+    }
+    // O leitor que confere um card (`cards::look`): o teste o deixa em `card.json`.
+    if line.contains("confere um card no leme") {
+        let card = fs::read_to_string("card.json").unwrap_or_else(|_| "not found".into());
+        let card = card.replace('\\', "\\\\").replace('"', "\\\"");
+        out(&format!(
+            "{{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"is_error\":false,\"content\":\"{card}\"}}]}}}}"
+        ));
+        out("{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.001}");
         return;
     }
     let (res, iserr) = if line.contains("RECUSA") {
