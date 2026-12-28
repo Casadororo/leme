@@ -1375,6 +1375,8 @@ mod tests {
                 &format!("rodei em {good} e passou"),
             ],
             &["pr", "edit", "12", "--add-label", "uniao"],
+            // Um arquivo que não é arquivo. No Windows o caminho não existe, e o `gh` não o leria.
+            #[cfg(unix)]
             &["pr", "create", "--title", "x", "--body-file", "/dev/null"],
             &["pr", "create", "--title", &format!("Quimbaya={good}")],
             &[
