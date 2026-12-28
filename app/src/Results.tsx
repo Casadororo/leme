@@ -11,7 +11,7 @@ import { gist } from './markdown'
 import type { Task } from './protocol/Task'
 import type { Told } from './protocol/Told'
 import type { Does } from './Talk'
-import { look, share, took } from './tasks'
+import { look, since, took } from './tasks'
 
 type Open = (line: string) => void
 type Acts = Pick<Does, 'send' | 'answer' | 'dismiss'>
@@ -40,7 +40,7 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
     if (!m) return null
     return (
       <button className={`linha r-${look(t)}`} data-testid={id} onClick={() => open(t.open!)} disabled={!t.open}>
-        <Mark look={look(t)} share={share(t)} size={18} />
+        <Mark look={look(t)} since={since(t)} waiting={t.waiting} size={18} />
         <b>{t.title}</b>
         <span className="mal">{`«${m.text}» ${toldState(m, false)[1]}`}</span>
       </button>
@@ -58,7 +58,7 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
   if (!(on ?? (!left && (last || part)))) {
     return (
       <button className={`linha r-${look(t)}`} data-testid={id} data-m={`t:${t.id}`} data-home="conversa" data-from={`l:${t.id}`} aria-expanded={false} onClick={() => (setOn(true), moves())}>
-        <Mark look={look(t)} share={share(t)} size={18} />
+        <Mark look={look(t)} since={since(t)} waiting={t.waiting} size={18} />
         <b>{t.title}</b>
         <span>{t.summary ? gist(t.summary) : named(t.kind, t.state)}</span>
         <Icon n="baixo" size={14} className="abre" />
@@ -68,7 +68,7 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
   return (
     <section className={`resultado r-${look(t)}`} data-testid={id} data-m={`t:${t.id}`} data-home="conversa" data-from={`l:${t.id}`} aria-label={t.title}>
       <header>
-        <Mark look={look(t)} share={share(t)} size={20} />
+        <Mark look={look(t)} since={since(t)} waiting={t.waiting} size={20} />
         <b>{t.title}</b>
         <span className="dim">{t.state === 'pronto' && t.ended_at ? `em ${took(t)}` : named(t.kind, t.state) + (left ? ', fica como está' : '')}</span>
       </header>

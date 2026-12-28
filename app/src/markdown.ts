@@ -111,9 +111,9 @@ export function render(text: string, words?: (s: string) => string): string {
 export function summary(text: string): string {
   if (!text.endsWith('…')) return render(text)
   const [, body, space] = /^([^]*?)(\s*)…$/.exec(text)!
-  // Com um espaço antes do «…», o que veio antes está inteiro. E uma tabela cortada numa linha só não vira nada: fica
+  // Com um espaço antes do «…», o endereço do fim está inteiro. E uma tabela cortada numa linha só não vira nada: fica
   // como veio.
-  const whole = space ? body : tidy(body.replace(/https?:\/\/[^\s)]*$/, '')) || body
+  const whole = tidy(space ? body : body.replace(/https?:\/\/[^\s)]*$/, '')) || body
   return render(`${whole}${space}…`)
 }
 
@@ -122,6 +122,7 @@ const ENTITY: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"' }
 /** O resumo numa linha só de texto, sem as marcas, para onde ele não é desenhado. */
 export const gist = (text: string): string =>
   summary(text)
+    .replace(/<br>/g, ' ')
     .replace(/<[^>]*>/g, '')
     .replace(/&(#(\d+)|amp|lt|gt|quot);/g, (_, name, code) => (code ? String.fromCharCode(Number(code)) : ENTITY[name]))
     .replace(/\s+/g, ' ')

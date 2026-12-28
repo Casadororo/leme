@@ -373,6 +373,11 @@ pub fn delivered(task: &Path, turn: u32) -> Option<Delivery> {
         .and_then(|v| serde_json::from_value(v["entrega"].clone()).ok())
 }
 
+/// A cobrança da entrega voltou a ele depois desse instante: o que ele disse ali não é o fim.
+pub(crate) fn asked_since(task: &Path, at: i64) -> bool {
+    (log(task).iter()).any(|v| v["cobrada"] == true && v["at"].as_i64() >= Some(at))
+}
+
 pub(crate) fn path(task: &Path) -> PathBuf {
     task.with_extension("contrato.json")
 }
@@ -1055,8 +1060,8 @@ pub fn hold(c: &mut Contract, why: &str, min: i64) -> Option<Next> {
     Some(Next::Wait)
 }
 
-const UNSEEN: &str = "O que você escreveu antes não chegou ao operador: escreva de novo a resposta \
-     inteira.";
+const UNSEEN: &str = "O operador pode não ter lido o que você escreveu antes: escreva de novo a \
+     resposta inteira.";
 
 /// O que o leme diz ao agente quando a espera vence.
 pub fn again(h: &Hold) -> String {

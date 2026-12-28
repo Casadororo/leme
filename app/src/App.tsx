@@ -92,6 +92,7 @@ export default function App() {
         () => settings.current,
         (n) => core.current?.notify(n),
       ),
+      () => sheetNow.current,
     )
     // O núcleo que transcrevia morreu com o áudio.
     const deaf = () => voice.onTranscript.current?.('', 'o leme religou e perdeu esta gravação: grave de novo')

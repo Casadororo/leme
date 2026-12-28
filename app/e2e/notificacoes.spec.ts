@@ -15,6 +15,12 @@ function notices(demo: string): Notice[] {
   return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []
 }
 
+/** Quantas saíram da área de notificações. */
+function gone(demo: string) {
+  const f = path.join(demo, 'notificacoes-fechadas.txt')
+  return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').length : 0
+}
+
 /** A janela sai de foco (true) ou volta a ele (false). Sem tela, ela nasce em foco e só o processo
  * principal a tira dele: a página finge o que o sistema faria. */
 async function away(page: Page, on: boolean) {
@@ -50,6 +56,8 @@ test('fora de foco, a pergunta, o cartão e a tarefa que terminou notificam; seg
     await say(page, 'abre um card no quadro da loja para a dedup em lote')
     await expect.poll(() => notices(demo).length, { timeout: 20_000 }).toBe(2)
     const card = (await page.locator('[data-testid^="proposta-"]').getByTestId('texto-do-cartao').locator('p').first().innerText()).trim()
+    // Ele escreveu ao leme: a primeira notificação saiu, e a segunda fica à vista até ele voltar.
+    expect(gone(demo)).toBe(1)
     expect(notices(demo)[1]).toEqual({ group: 'precisa', title: '2 precisam de você', body: `conferir a raiz · ${card}`, to: ask.to })
 
     // O clique, com a ficha da tarefa aberta: leva à pergunta na principal, que segue ao lado dela.
@@ -65,6 +73,7 @@ test('fora de foco, a pergunta, o cartão e a tarefa que terminou notificam; seg
 
     // De volta à janela: em foco nada sai, nem a tarefa que termina.
     await away(page, false)
+    await expect.poll(() => gone(demo)).toBe(2)
     await question.getByRole('button', { name: 'Só as visíveis' }).click()
     await is(row(page, 'trabalho'), 'pronto', 30_000)
     await page.waitForTimeout(500)

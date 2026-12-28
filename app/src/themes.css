@@ -1,6 +1,7 @@
 /* As cores, a letra e as medidas da tela, num lugar só: nenhum componente escreve uma cor. O escuro vem do
  * `prefers-color-scheme`, que o `main.cjs` troca pela configuração «Claro ou escuro».
- * O azul (`--accent`) quer dizer andando, link e foco; o âmbar, espera você; o verde, pronto; o vermelho, falhou. O
+ * O azul (`--accent`) quer dizer andando, link e foco (o relógio de um trabalho segue para o roxo e o rosa, `--volta-*`);
+ * o âmbar, espera você; o verde, pronto; o vermelho, falhou. O
  * botão principal (`--prim`) é a cor do texto, e não o azul. Cor cheia sempre: nenhum degradê.
  * `--edge` é a borda de quem só tem a borda para se mostrar (caixa de texto, interruptor): 3 de contraste.
  * `e2e/contraste.spec.ts` confere os pares que o app usa. */
@@ -24,6 +25,7 @@
   --accent: #2860cf; --accent-fg: #ffffff; --accent-soft: #e9f0fd; --prim: #1a1b1e; --prim-fg: #ffffff; --code: #a3305e;
   --warn: #8a5200; --warn-soft: #fcf0df; --warn-line: #ecc88f; --warn-full: #eb9c1c; --warn-ink: #ffffff;
   --ok: #26733a; --ok-soft: #e4f2e7; --ok-full: #3c9a56; --fail: #b3261e; --fail-soft: #fbe9e7;
+  --volta-1: #7c46c9; --volta-2: #c2347f;
   --shadow: 0 1px 2px rgb(20 22 30 / 5%), 0 3px 10px rgb(20 22 30 / 4%); --shadow-pop: 0 12px 32px rgb(20 30 50 / 16%), 0 2px 6px rgb(20 30 50 / 8%);
   --scrim: rgb(20 24 32 / 46%);
 }
@@ -34,6 +36,7 @@
     --accent: #6f9cf5; --accent-fg: #101216; --accent-soft: #1c2742; --prim: #ececee; --prim-fg: #18191b; --code: #ec8eb0;
     --warn: #e7b065; --warn-soft: #2f2516; --warn-line: #5a4524; --warn-full: #eb9c1c; --warn-ink: #1c1408;
     --ok: #7cc68c; --ok-soft: #1e3123; --ok-full: #57ad6d; --fail: #f2847b; --fail-soft: #3b2321;
+    --volta-1: #b08bf0; --volta-2: #ee82bc;
     --shadow: none; --shadow-pop: 0 16px 40px rgb(0 0 0 / 50%);
     --scrim: rgb(0 0 0 / 60%);
   }

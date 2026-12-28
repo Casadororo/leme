@@ -194,6 +194,9 @@ export function again(demo: string, env: Record<string, string> = {}): Promise<n
   })
 }
 
+/** Manda à janela o que o teste quiser, como o processo principal manda o que vem do núcleo. */
+export const sender = (main: (expression: string) => Promise<unknown>) => (...outs: unknown[]) =>
+  main(`(() => { const w = require('electron').BrowserWindow.getAllWindows()[0].webContents; for (const o of ${JSON.stringify(outs)}) w.send('leme:out', o) })()`)
 /** Roda uma expressão no processo principal, pelo `--inspect`: o que só ele faz, como minimizar. */
 async function inMain(port: number, expression: string): Promise<unknown> {
   const [{ webSocketDebuggerUrl }] = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()) as { webSocketDebuggerUrl: string }[]

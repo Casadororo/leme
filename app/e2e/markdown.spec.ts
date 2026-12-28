@@ -132,6 +132,8 @@ test.describe('render', () => {
     expect(summary('O PR é https://github.com/acme/loja/pull/12 …')).toContain('href="https://github.com/acme/loja/pull/12"')
     expect(summary('| PR | estado | |:-|:-| | acme/loja#12 | falta rev…')).toContain('falta rev…')
     expect(gist('Falta a [revisão](https://github.com/acme/lo…')).toBe('Falta a revisão…')
+    expect(gist('Subi o PR.\nFalta a revisão.')).toBe('Subi o PR. Falta a revisão.')
+    expect(summary('rode `cargo test …')).toBe('<p>rode <code>cargo test</code> …</p>\n')
     expect(gist('**Feito**: `a<b` & veja https://github.com/acme/loja/pull/12')).toBe('Feito: a<b & veja acme/loja#12')
   })
 
