@@ -688,10 +688,12 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   declarou, nunca subir: o item que ele diz «em parte» ou «não feito» falta, com o motivo que ele deu, e, com uma
   decisão dele pendente, o trabalho fica em «precisa de você». Um pedido de várias etapas vai inteiro nos
   itens; a etapa marcada para depois (outro PR, no mesmo repositório) fica no pedido do primeiro trabalho, à
-  vista, e `agents::next_stage` abre o trabalho dela quando tudo o que veio antes está feito. Ela não começa
-  sozinha com uma pergunta pendente, um «não» ou um «espera» dito na conversa do
-  trabalho, nem numa melhoria do leme: aí fica como o que falta, com «Pedir o que falta». A abertura vai ao
-  log de ações, e a marca gravada antes dela (`Contract::abrindo`) impede que um leme que fechou no meio
+  vista, e `agents::next_stage` abre o trabalho dela quando tudo o que veio antes está feito. O que não entrou e o
+  cérebro não previu, o próprio trabalho declara na entrega (`etapas`). Não começa sozinha a escrita numa conversa
+  com texto de outras pessoas, a declarada pelo trabalho, a que tem uma pergunta pendente ou um «não» ou «espera»
+  dito na conversa do trabalho, nem a de uma melhoria do leme: ela fica à vista, o trabalho não diz «pronto», e o
+  botão «Começar a próxima», com o texto dela, abre um trabalho novo só para ela, que leva as outras. «Pedir o que
+  falta» é só dos itens do trabalho que acabou. A abertura vai ao log de ações, e a marca gravada antes dela (`Contract::abrindo`) impede que um leme que fechou no meio
   abra dois ou perca a etapa. Um «não» na conversa principal só a segura se o modelo o repassar ao trabalho. Se o trabalho devolvido não volta, a
   conversa dele diz o que ficou sem fazer. Uma vez sem item nenhum não se confere. O item que já chegou a ele fecha (`Contract::close`): o pedido
   seguinte é conferido sozinho, e o que ficou de fora só volta se ele o citar numa mensagem que peça algo: só

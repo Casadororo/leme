@@ -350,6 +350,17 @@ scene('o trabalho conferido: o resultado em parte, com o que ficou de fora', asy
   await take('trabalho-resposta-curta')
 })
 
+scene('a proposta em três partes: a próxima etapa no botão, que começa só ela', async ({ page, take }) => {
+  await say(page, 'começa um trabalho para a proposta do prazo de entrega')
+  const next = page.getByRole('button', { name: 'Começar a próxima: Mostrar o prazo de entrega no resumo do pedido' })
+  await expect(next).toBeVisible({ timeout: 45_000 })
+  await take('trabalho-proxima-etapa')
+  await next.click()
+  await expect(next).toHaveCount(0, { timeout: 20_000 })
+  await expect(page.getByText('começou num trabalho novo')).toBeVisible()
+  await take('trabalho-etapa-comecada')
+})
+
 scene('o trabalho em parte, com o que o leme segurou e um clique libera', async ({ page, demo, take }) => {
   await say(page, 'começa um trabalho para a conferência do fechamento')
   const dir = path.join(demo, 'data/tarefas')

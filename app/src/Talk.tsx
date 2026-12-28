@@ -39,6 +39,8 @@ export type Does = {
   invalid: (memo: Memo, back: boolean) => void
   retell: (n: number, text?: string) => boolean
   answer: (id: string, text: string) => boolean
+  /** Começa a próxima etapa de um trabalho: `text` é o que o botão mostra. */
+  next: (id: string, text: string) => boolean
   dismiss: (id: string) => boolean
   again: (id: string) => void
 }

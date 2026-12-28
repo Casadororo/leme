@@ -177,6 +177,9 @@ pub struct Task {
     /// O que esse botão diz quando o clique libera um bypass ou um comando. Sem ele, «Pedir o que falta».
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rest_label: Option<String>,
+    /// A próxima etapa do pedido, que espera o clique dele (`In::Next`). Sem ela, não há o botão.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
     /// O fim (`ended_at`) que o operador deixou como está, em parte: se ele roda de novo, deixa de valer.
     #[serde(default)]
     #[cfg_attr(test, ts(type = "number | null"))]
@@ -627,6 +630,18 @@ pub fn rest(cfg: &Config, s: &Saved) -> Option<String> {
         }
         crate::context::cut(&text, TOLD_CHARS - 1)
     })
+}
+
+/// A próxima etapa de um trabalho que acabou em parte: o botão a mostra, e o clique a começa
+/// (`agents::start_stage`).
+pub fn waiting_stage(cfg: &Config, s: &Saved) -> Option<String> {
+    let t = &s.task;
+    if t.kind != "trabalho" || t.state != OPEN {
+        return None;
+    }
+    let c = crate::contract::load(&path(cfg, &t.id)).ok()?;
+    let first = c.seguir.is_object().then(|| c.later())?.into_iter().next();
+    first.map(|w| w.label)
 }
 
 /// O que o botão de [`rest`] diz (`outward::button`).

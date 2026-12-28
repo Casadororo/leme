@@ -132,6 +132,10 @@ rest: string | null,
  */
 rest_label?: string | null, 
 /**
+ * A próxima etapa do pedido, que espera o clique dele (`In::Next`). Sem ela, não há o botão.
+ */
+next?: string | null, 
+/**
  * O fim (`ended_at`) que o operador deixou como está, em parte: se ele roda de novo, deixa de valer.
  */
 left: number | null, };
