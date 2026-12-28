@@ -1932,10 +1932,12 @@ impl Shell<'_> {
     fn command(&self, repo: &str) -> Result<(), Refusal> {
         let cmd = self.line.trim().to_string();
         let words = (!cmd.contains('\n')).then(|| plain_words(&cmd)).flatten();
-        // Conteúdo de arquivo ele não leria, e os `{…}` do `gh api` quem troca é a pasta.
+        // Conteúdo de arquivo ele não leria, e os `{owner}` ou `:owner` do `gh api` quem troca é a pasta.
         let hidden = |w: &String| {
             let flags = ["--input", "--env-file", "--source", "--push"];
-            let places = ["{owner}", "{repo}", "{branch}"];
+            let places = [
+                "{owner}", "{repo}", "{branch}", ":owner", ":repo", ":branch",
+            ];
             w.starts_with('@')
                 || w.contains("=@")
                 || flags.iter().any(|f| w.starts_with(f))
@@ -1943,8 +1945,13 @@ impl Shell<'_> {
         };
         // Ele aprova o que lê: um `gh` só, que o shell não muda, sem letra que a tela não mostre e sem
         // segredo, que o contrato e o registro do portão guardariam.
-        if words.is_none_or(|w| w.first().is_none_or(|a| a != "gh") || w.iter().any(hidden))
-            || crate::actions::plain_text(&cmd).is_err()
+        let twice = |w: &[String]| {
+            let repo = |a: &&String| a.starts_with("-R") || a.starts_with("--repo");
+            w.iter().filter(repo).count() > 1
+        };
+        if words.is_none_or(|w| {
+            w.first().is_none_or(|a| a != "gh") || w.iter().any(hidden) || twice(&w)
+        }) || crate::actions::plain_text(&cmd).is_err()
             || crate::redact::redact(&cmd) != cmd
             || cmd.chars().count() > LONG
         {
@@ -2704,6 +2711,8 @@ mod tests {
             "gh api -X POST repos/acme/loja/hooks -F config=@corpo.json",
             "gh api -X POST 'repos/{owner}/{repo}/hooks' -f name=web",
             "gh api graphql --input consulta.json",
+            "gh api -X DELETE repos/:owner/:repo",
+            "gh variable set X -R acme/loja --body a -R acme/outro",
             "gh repo create acme/nova --private -s.",
             "gh repo create acme/nova --source=. --push",
             "gh repo deploy-key add chave.pub -R acme/loja",
