@@ -33,7 +33,11 @@ test('precisa de você, respondido na conversa: a opção leva a resposta e o tr
     // Respondida: fica o registro, sem nota nenhuma do leme.
     await expect(ask.locator('.balao')).toHaveText(/Fico com o primeiro ou com o último\?Ficar com o primeiro$/)
     await expect(ask.locator(':scope > span')).toHaveText('o trabalho continuou')
-    await expect(ask.getByRole('button')).toHaveCount(0)
+    await expect(ask.getByRole('button', { name: 'Ficar com o' })).toHaveCount(0)
+    // A pergunta longa fica numa linha, dentro da largura da mensagem.
+    const bubble = (await ask.locator('.balao').boundingBox())!
+    expect(bubble.width).toBeLessThanOrEqual(560)
+    expect(bubble.height).toBeLessThan(70)
     await expect(page.getByText(/levei a sua resposta|próxima pausa/)).toHaveCount(0)
     // Ele termina: o resultado na conversa mostra o resumo, os arquivos e o PR.
     await is(work, 'pronto', 30_000)
@@ -101,7 +105,7 @@ test('a resposta que espera a vez na fila não reabre a pergunta, demore o que d
     await page.clock.fastForward(60_000)
     await page.waitForTimeout(500)
     await expect(ask.last().locator(':scope > span')).toHaveText('entregando')
-    await expect(ask.last().getByRole('button')).toHaveCount(0)
+    await expect(ask.last().getByRole('button', { name: 'Incluir as ocultas' })).toHaveCount(0)
     await expect(ask.last().locator(':scope > span')).toHaveText('o trabalho continuou', { timeout: 30_000 })
     await expect(ask.last().locator('.balao')).toHaveText(/Incluir as ocultas$/)
   } finally {

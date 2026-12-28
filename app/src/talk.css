@@ -20,6 +20,9 @@ button.novas { position: sticky; bottom: 12px; align-self: center; flex: none; b
 /* Em cima da resposta que chegou tarde: o pedido, numa linha só, junto dela. */
 button.cita { align-self: flex-start; max-width: 100%; min-height: 0; padding-block: 0; border-width: 0 0 0 2px; border-radius: 0; background: none; margin: 0 0 calc(6px - var(--gap)); overflow: hidden; text-overflow: ellipsis; }
 button.cita:hover { color: var(--fg); }
+.respondida .balao { max-width: 100%; }
+.respondida button.cita { display: flex; align-items: center; gap: 6px; margin: 2px 0; }
+.respondida button.cita > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .recibo { display: inline-flex; align-items: center; gap: 5px; min-height: 22px; padding: 0 6px; font-size: var(--t-xs); color: var(--dim); }
 button.recibo { border: 0; background: none; border-radius: 6px; }
 button.recibo:hover { background: var(--surface2); color: var(--fg); }
@@ -87,8 +90,8 @@ button.linha:disabled { opacity: 1; background: none; }
 .linha > b { font-weight: var(--medium); flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; }
 .linha > span:not(.sinal-linha) { color: var(--dim); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .linha > span.mal { color: var(--fail); }
-.linha .abre { color: var(--dim); opacity: .7; transition: transform .2s; }
-.linha[aria-expanded='true'] .abre { transform: rotate(180deg); }
+:is(.linha, .cita) .abre { color: var(--dim); opacity: .7; transition: transform .2s; }
+:is(.linha, .cita)[aria-expanded='true'] .abre { transform: rotate(180deg); }
 .linha.de-envio { padding: 7px 10px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 1px 9px; line-height: 1.45; white-space: normal; }
 .linha.de-envio > b { grid-area: 1 / 2; max-width: none; }
 .linha.de-envio > .abre { grid-area: 1 / 4; }
