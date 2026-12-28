@@ -24,6 +24,7 @@ mod fronts;
 mod git;
 mod history;
 mod images;
+mod improve;
 mod ingest;
 mod markdown;
 mod mcp;
@@ -137,8 +138,9 @@ fn run(args: &[String]) -> Res<()> {
     if cmd == "contrato" {
         // O que o leme põe na sessão de um trabalho (`contract.rs`): a ferramenta da entrega e o hook
         // que a cobra.
-        let [what, task] = rest else {
-            return Err("contrato servir|cobrar <tarefa>".into());
+        // O git acrescenta ao `pre-push` o nome e o endereço do remoto.
+        let [what, task, ..] = rest else {
+            return Err("contrato servir|cobrar <tarefa>, conferir|subir <regra>".into());
         };
         let task = std::path::Path::new(task);
         return match what.as_str() {
@@ -146,6 +148,7 @@ fn run(args: &[String]) -> Res<()> {
                 platform::no_inherit_stdio();
                 contract::serve(task)
             }
+            "conferir" | "subir" => std::process::exit(improve::gate_main(what, task)),
             _ => {
                 contract::stop_main(task);
                 Ok(())

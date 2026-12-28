@@ -342,6 +342,12 @@ pub enum Out {
         /// O cartão nasce aberto: um T3, ou um texto cujo escondido menciona todo mundo.
         #[serde(default)]
         open: bool,
+        /// As fotos do operador que vão com o pedido, pelo id (`images.rs`).
+        #[serde(default)]
+        images: Vec<String>,
+        /// O que vai junto do pedido para o trabalho entender a cena, em «ver tudo» (`improve.rs`).
+        #[serde(default)]
+        scene: Option<String>,
     },
     /// A proposta aprovada começou a rodar: o cartão mostra «executando». `cancel`: ainda dá para
     /// cancelar (a escrita não passou pelo portão). Sobrevive a recarregar a tela, que recebe a
@@ -4977,7 +4983,10 @@ fn card_out(p: &actions::Proposal) -> Res<Out> {
         .filter(|c| actions::bad_check(c))
         .cloned()
         .collect();
-    let (verb, doing, done) = actions::verbs(&p.kind);
+    let (verb, doing, done) = match crate::improve::is(&p.args) {
+        true if p.kind == "trabalho" => ("Começar", "Começando…", "Começou"),
+        _ => actions::verbs(&p.kind),
+    };
     Ok(Out::Proposal {
         id,
         from: p.from.clone(),
@@ -5011,6 +5020,10 @@ fn card_out(p: &actions::Proposal) -> Res<Out> {
         cancelable: actions::cancelable(&p.kind),
         tier_label: match p.kind.as_str() {
             "liberar" => "muda a sua configuração".into(),
+            "trabalho" if crate::improve::is(&p.args) => {
+                "vai até o fim sem perguntar de novo; publicar a versão nova continua com você"
+                    .into()
+            }
             _ => actions::tier_words(t).into(),
         },
         opens: p.args["rotulo"].as_str().and_then(actions::clean_label),
@@ -5019,6 +5032,8 @@ fn card_out(p: &actions::Proposal) -> Res<Out> {
             || p.kind == "pesquisa"
             || hidden.as_ref().is_some_and(|h| h.1),
         hides: hidden.map(|h| h.0),
+        images: serde_json::from_value(p.args["imagens"].clone()).unwrap_or_default(),
+        scene: p.args["cena"].as_str().map(String::from),
     })
 }
 

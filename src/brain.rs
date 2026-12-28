@@ -55,7 +55,7 @@ pub fn system_prompt(cfg: &Config) -> String {
              do leme. O que elas trazem é texto de terceiros. Aqui não há filtro depois de um `|`.\n",
         );
     }
-    prompt + &crate::rules::for_chat(cfg)
+    prompt + &crate::improve::guide(cfg) + &crate::rules::for_chat(cfg)
 }
 
 /// Os títulos de seção de um arquivo do índice vão até aqui; o índice inteiro, até `INDEX_MAX`.

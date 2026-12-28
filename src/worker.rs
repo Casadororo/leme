@@ -687,7 +687,7 @@ pub fn hook(rule: &Path) -> Res<Value> {
 }
 
 /// Vale no `sh` e no `cmd`.
-fn or_refuse(cmd: &str) -> String {
+pub(crate) fn or_refuse(cmd: &str) -> String {
     format!("{cmd} || exit 2")
 }
 

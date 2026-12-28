@@ -1287,6 +1287,15 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 );
             }
             end(30);
+        } else if line.contains("poderia recolher") {
+            step(n, "comecar_trabalho");
+            demo_mcp(
+                &exe,
+                "comecar_trabalho",
+                json!({"repo":"acme/leme","nome":"recolher o que já acabou","briefing":"A lista do que já acabou passa a recolher com um clique.","ordem":"isso aqui poderia recolher","motivo":""}),
+            );
+            say(n, "Entendi: é a lista do que já acabou.");
+            end(8);
         } else if line.contains(r#""type":"image""#) {
             let k = line.matches(r#""type":"image""#).count();
             say(
@@ -1845,10 +1854,15 @@ pub fn setup(dir: &Path) -> Res<()> {
     if fresh {
         crate::first::demo_home(&home)?;
     } else {
-        std::fs::write(
-            conf.join("repos.toml"),
-            format!("\"acme/loja\" = {}\n", toml_str(&dir.join("loja"))),
-        )?;
+        let mut repos = format!("\"acme/loja\" = {}\n", toml_str(&dir.join("loja")));
+        // `LEME_DEMO_LEME=1`: o repositório do próprio leme está entre as pastas.
+        if std::env::var_os("LEME_DEMO_LEME").is_some() {
+            let leme = dir.join("leme");
+            loja(&leme)?;
+            std::fs::write(leme.join("Cargo.toml"), "[package]\nname = \"leme\"\n")?;
+            repos += &format!("\"acme/leme\" = {}\n", toml_str(&leme));
+        }
+        std::fs::write(conf.join("repos.toml"), repos)?;
     }
     // A loja já é uma pasta liberada, como a de quem abriu o `claude` nela: sem isto, o cartão de um
     // trabalho do demo seria o de liberar.
@@ -1856,10 +1870,12 @@ pub fn setup(dir: &Path) -> Res<()> {
     if !trust.exists() {
         std::fs::create_dir_all(dir.join("claude"))?;
         let loja = crate::trust::name(&dir.join("loja"));
+        let leme = crate::trust::name(&dir.join("leme"));
         std::fs::write(
             &trust,
             // `LEME_DEMO_FECHADA=1`: a pasta espera ser liberada.
-            json!({"projects": {loja: {"hasTrustDialogAccepted": std::env::var_os("LEME_DEMO_FECHADA").is_none()}}})
+            json!({"projects": {loja: {"hasTrustDialogAccepted": std::env::var_os("LEME_DEMO_FECHADA").is_none()},
+                leme: {"hasTrustDialogAccepted": true}}})
                 .to_string(),
         )?;
     }
