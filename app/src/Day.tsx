@@ -4,6 +4,7 @@
 import { useState, type ReactNode } from 'react'
 import { HOUR, plain, type Chat, type Event } from './chat'
 import { and } from './pieces'
+import { gist } from './markdown'
 import { Notice } from './Results'
 import type { Does } from './Talk'
 import { asked } from './tasks'
@@ -45,7 +46,7 @@ export function Day({ e, chat, does }: { e: Event; chat: Chat; does: Does }) {
     ...asked(chat).map((x) => ({ key: `${x.to.k}:${x.to.id}`, title: elo(x.title, () => (x.t?.open ? does.send(x.t.open) : does.go(x.to))), what: x.t ? 'responde uma pergunta' : x.what })),
     // O que falhou, ou parou sem a pessoa mandar: ela decide se continua.
     ...jobs.flatMap(({ t }): Line[] => {
-      const said = t.summary?.split('\n')[0] ?? ''
+      const said = gist(t.summary?.split('\n')[0] ?? '')
       if (t.started_at > e.at || !(t.state === 'falhou' || (t.state === 'parado' && CUT.test(said)))) return []
       return [{ key: t.id, title: elo(t.title, () => t.open && does.send(t.open)), what: t.state === 'falhou' && !/^falhou/i.test(said) ? `falhou${said && `: ${said}`}` : said }]
     }),
@@ -70,7 +71,7 @@ export function Day({ e, chat, does }: { e: Event; chat: Chat; does: Does }) {
   const told = new Set(e.items.map((i) => i.name))
   const works = jobs
     .filter(({ t, end }) => (t.state === 'pronto' || t.state === 'sem conclusão') && end < e.at && !t.prs.some((p) => told.has(p.name)))
-    .map(({ t }): Line => ({ key: t.id, title: <b>{t.title}</b>, what: t.summary?.split('\n')[0] ?? t.state }))
+    .map(({ t }): Line => ({ key: t.id, title: <b>{t.title}</b>, what: t.summary ? gist(t.summary.split('\n')[0]) : t.state }))
   // O `when` de uma ordem que se repete diz o ritmo dela, e é o `next` que diz se a próxima é hoje.
   const next = chat.agenda.flatMap((s): Line[] => {
     const at = s.when.startsWith('hoje') ? s.when : s.next.startsWith('próxima às') ? s.next.replace('próxima', 'hoje') : null

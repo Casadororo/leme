@@ -2,7 +2,7 @@ import { expect, test, type Locator } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
 import { asks, demoDir, is, launch, openRow, removeDir, row, say, tell } from './app'
-import { ASKED, seedLongAsk } from './longo'
+import { ASKED, seedLongAsk, SHOWN } from './longo'
 
 /** Nada do texto fica escondido à direita. */
 const fits = (l: Locator) => l.evaluate((el) => el.scrollWidth <= el.clientWidth)
@@ -88,7 +88,7 @@ test('a pergunta no fim de uma mensagem longa aparece inteira, e o que a branch 
     seedLongAsk(demo)
     await expect(asks(page)).toHaveCount(1, { timeout: 20_000 })
     const q = page.locator('[data-testid^="pergunta-"] .q')
-    await expect(q).toHaveText(ASKED)
+    await expect(q).toHaveText(SHOWN)
     await expect(q.locator('strong')).toHaveText('primeiro')
     for (const width of [1280, 700]) {
       await page.setViewportSize({ width, height: 800 })
@@ -98,7 +98,7 @@ test('a pergunta no fim de uma mensagem longa aparece inteira, e o que a branch 
     await page.locator('[data-testid^="pergunta-"]').getByRole('button', { name: 'Abrir' }).click()
     const side = page.getByTestId('ficha')
     // A mensagem inteira, com a pergunta logo acima das opções: ela não se repete.
-    await expect(side.locator('.resposta .text').first()).toContainText(ASKED)
+    await expect(side.locator('.resposta .text').first()).toContainText(SHOWN)
     await expect(side.locator('.resposta .text').first()).toContainText('P.S. O teste do frete também falha')
     await expect(side.getByTestId('responda').locator('.q')).toHaveCount(0)
     await expect(side.getByTestId('responda').locator('.acoes').getByRole('button')).toHaveText(['Criar o índice já', 'Limpar antes'])

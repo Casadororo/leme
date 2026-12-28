@@ -1,7 +1,7 @@
 // O que se diz de uma tarefa em toda a tela: os estados e as palavras deles, as contas («2 trabalhos») e as peças pequenas
 // que a conversa, a lateral e a ficha usam. O estado vem do núcleo.
 import { useEffect, useState } from 'react'
-import { summary } from './markdown'
+import { gist, summary } from './markdown'
 import type { Pr } from './protocol/Pr'
 import type { Task } from './protocol/Task'
 import type { Told } from './protocol/Told'
@@ -82,7 +82,7 @@ export function Summary({ text, className = 'summary' }: { text: string; classNa
 }
 
 /** Uma tarefa numa linha, embaixo do nome dela: o passo de agora, a espera ou como terminou. */
-export const sub = (t: Task) => (t.state === 'rodando' ? (t.progress ?? 'rodando') : t.state === ASKS ? 'precisa de você' : (t.summary ?? t.state))
+export const sub = (t: Task) => (t.state === 'rodando' ? (t.progress ?? 'rodando') : t.state === ASKS ? 'precisa de você' : (t.summary ? gist(t.summary) : t.state))
 
 /** O link do que uma ação criou ou enviou: «Abrir no <lugar>», com o host ao passar o mouse (o rótulo
  * é só texto). Abre no navegador pelo caminho dos outros links. */
