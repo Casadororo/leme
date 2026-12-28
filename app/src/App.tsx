@@ -470,6 +470,7 @@ export default function App() {
           <Sheet
             key={t.id}
             t={t}
+            next={next}
             opened={side?.task ?? null}
             note={side?.note ?? null}
             ask={(t.kind === 'trabalho' || t.state === ASKS || !!talk?.length) && <Answering t={t} talk={talk ?? []} answer={answer} />}

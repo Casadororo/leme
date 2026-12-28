@@ -284,3 +284,21 @@ test('a próxima etapa: o botão diz o texto, a pergunta e o merge, e o clique c
     await close()
   }
 })
+
+test('a ficha tem o mesmo botão da próxima etapa, com a pergunta e o merge', async () => {
+  const { page, close } = await launch()
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await say(page, 'começa um trabalho para a proposta do prazo de entrega e leva até o merge')
+    const name = 'Começar a próxima: Mostrar o prazo de entrega no resumo do pedido'
+    await expect(page.getByRole('button', { name })).toBeVisible({ timeout: 45_000 })
+    await page.locator('.meio').getByRole('button', { name: 'Abrir' }).click()
+    const sheet = page.getByTestId('ficha')
+    await expect(sheet.getByText('Antes, você decide: em dias úteis ou corridos? · Vai até o merge.')).toBeVisible()
+    await sheet.getByRole('button', { name }).click()
+    await expect(row(page, 'trabalho')).toHaveCount(2, { timeout: 20_000 })
+    await expect(page.getByRole('button', { name })).toHaveCount(0)
+  } finally {
+    await close()
+  }
+})

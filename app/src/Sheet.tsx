@@ -7,6 +7,8 @@ import { Icon } from './icons'
 import { Fold, Mark } from './Mark'
 import { useFocus } from './focus'
 import { Moves } from './Mover'
+import { NextStage } from './Results'
+import type { Does } from './Talk'
 import { ASKS, Summary, count, ended, named } from './pieces'
 import type { Opened } from './protocol/Opened'
 import type { Task } from './protocol/Task'
@@ -30,9 +32,10 @@ type Props = {
   box: ReactNode
   close: () => void
   stop: (line: string) => void
+  next: Does['next']
 }
 
-export default function Sheet({ t, opened, note, ask, talk, talked, box, close, stop }: Props) {
+export default function Sheet({ t, opened, note, ask, talk, talked, box, close, stop, next }: Props) {
   const aside = useRef<HTMLElement>(null)
   useFocus(aside, true)
   const over = ended(t)
@@ -80,6 +83,12 @@ export default function Sheet({ t, opened, note, ask, talk, talked, box, close, 
           )}
           {over && !result && t.summary && <Summary className="forte" text={t.summary} />}
           <Parts list={t.wanted} />
+          {/* Deixado como está neste fim, o botão sai daqui como sai do resultado. */}
+          {t.next && look(t) === 'parte' && !(t.left !== null && t.left === t.ended_at) && (
+            <div className="acoes">
+              <NextStage t={t} next={next} className="primary" />
+            </div>
+          )}
           {result && <Summary className="" text={result} />}
           {!over && <Steps plan={t.plan} />}
           {/* O resultado que já lista as fontes não as repete. */}

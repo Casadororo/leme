@@ -34,14 +34,6 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
   const asks = part && !left
   const more = useSaid(`${t.id} ${t.ended_at}`, t, asks, does.answer)
   const going = asks && (more.sent || more.going)
-  // A etapa clicada: abrir o trabalho leva alguns segundos, e o botão não se clica de novo nesse meio. Se não
-  // começou (a conversa diz por quê), ele volta.
-  const [starting, setStarting] = useState<string>()
-  useEffect(() => {
-    if (!starting) return
-    const wait = setTimeout(() => setStarting(undefined), NO_NEWS)
-    return () => clearTimeout(wait)
-  }, [starting])
   const id = `bloco-${t.id}`
   if (!ended(t)) {
     const m = lost(t)
@@ -101,17 +93,7 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
                 {t.rest_label ?? 'Pedir o que falta'}
               </button>
             )}
-            {/* O texto da etapa vai inteiro no botão: o clique sobre o que se leu é a ordem. */}
-            {t.next_note && <span className="dim antes">{t.next_note}</span>}
-            {t.next && (
-              <button
-                className={t.rest ? 'etapa' : 'primary'}
-                disabled={starting === t.next}
-                onClick={() => does.next(t.id, t.next!) && (setStarting(t.next!), moves())}
-              >
-                {`Começar a próxima: ${t.next}`}
-              </button>
-            )}
+            <NextStage t={t} next={does.next} className={t.rest ? 'etapa' : 'primary'} />
             <button onClick={() => does.dismiss(t.id) && (setOn(false), moves())}>Deixar como está</button>
           </>
         )}
@@ -127,6 +109,30 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
         )}
       </div>
     </section>
+  )
+}
+
+/** A próxima etapa de um trabalho que acabou em parte, com o que o clique leva: no resultado e na ficha. */
+export function NextStage({ t, next, className }: { t: Task; next: Does['next']; className: string }) {
+  const moves = useContext(Moves)
+  // A etapa clicada: abrir o trabalho leva alguns segundos, e o botão não se clica de novo nesse meio. Se não
+  // começou (a conversa diz por quê), ele volta.
+  const [starting, setStarting] = useState<string>()
+  useEffect(() => {
+    if (!starting) return
+    const wait = setTimeout(() => setStarting(undefined), NO_NEWS)
+    return () => clearTimeout(wait)
+  }, [starting])
+  return (
+    <>
+      {/* O texto da etapa vai inteiro no botão: o clique sobre o que se leu é a ordem. */}
+      {t.next_note && <span className="dim antes">{t.next_note}</span>}
+      {t.next && (
+        <button className={className} disabled={starting === t.next} onClick={() => next(t.id, t.next!) && (setStarting(t.next!), moves())}>
+          {`Começar a próxima: ${t.next}`}
+        </button>
+      )}
+    </>
   )
 }
 
