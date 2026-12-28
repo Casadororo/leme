@@ -110,7 +110,7 @@ export default function Composer({
   }
   const empty = !text.trim() && !pics.length
   return (
-    <footer className="caixa composer">
+    <footer className="caixa composer" data-m="pe">
       {motor}
       {chat.offline && (
         <p className="faixa semrede entra" role="status" data-testid="sem-rede">
