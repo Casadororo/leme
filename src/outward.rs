@@ -93,7 +93,7 @@ pub fn list(g: &[Grant]) -> String {
 pub fn line(held: &[Grant]) -> Option<String> {
     match held {
         [] => None,
-        [g] if g.acao == BYPASS => Some(format!("Fazer {}.", g.text())),
+        [g] if g.acao == BYPASS => Some(format!("Fazer {}", g.text())),
         _ => Some(format!("Libero: {}.", list(held))),
     }
 }
@@ -2594,7 +2594,7 @@ mod tests {
             mais: "com o check faz o merge falhando".into(),
             ..grant(BYPASS, "acme/loja#12")
         };
-        let said = "Fazer o merge com bypass de acme/loja#12 (com o check faz o merge falhando).";
+        let said = "Fazer o merge com bypass de acme/loja#12 (com o check faz o merge falhando)";
         assert_eq!(line(std::slice::from_ref(&held)).as_deref(), Some(said));
         let mut c = contract(&[]);
         c.seguro = vec![held.clone()];

@@ -4563,7 +4563,7 @@ mod tests {
         };
         let s = end(1, "nao_feito");
         assert_eq!(s.task.state, tasks::OPEN);
-        let button = "Fazer o merge com bypass de acme/loja#12 (sem a aprovação obrigatória).";
+        let button = "Fazer o merge com bypass de acme/loja#12 (sem a aprovação obrigatória)";
         assert_eq!(tasks::rest_label(&cfg, &s).as_deref(), Some(button));
         let ask = tasks::rest(&cfg, &s).unwrap();
         assert!(ask.ends_with(button), "{ask}");

@@ -368,7 +368,7 @@ export function github(demo: string, url: string, body: unknown) {
   fs.writeFileSync(path.join(demo, 'data', 'run', 'github', `${name}.json`), JSON.stringify(body))
 }
 
-export const BYPASS = 'Fazer o merge com bypass de acme/loja#12 (sem a aprovação obrigatória).'
+export const BYPASS = 'Fazer o merge com bypass de acme/loja#12 (sem a aprovação obrigatória)'
 
 /** O registro do portão do trabalho do demo, quando ele começa. */
 export async function gateLog(demo: string) {
