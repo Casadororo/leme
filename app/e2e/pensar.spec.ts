@@ -68,3 +68,21 @@ test('com o movimento reduzido, nada gira e a palavra fica', async () => {
     await close()
   }
 })
+
+test('com a janela minimizada no meio do turno, a palavra para, e o timão não fica girando', async () => {
+  const { page, main, close } = await launch({ motion: true, inspect: true, env: { LEME_DEMO_LENTO_PENSAR: '7' } })
+  try {
+    await say(page, 'a tabela_pedidos voltou a duplicar?')
+    const word = page.getByTestId('palavra')
+    await expect(page.locator('.marca-leme .timao')).toHaveClass(/gira/)
+    await main("require('electron').BrowserWindow.getAllWindows()[0].emit('minimize')")
+    await expect(page.locator('html')).toHaveAttribute('data-hidden', '')
+    const first = await word.textContent()
+    await page.waitForTimeout(4_500)
+    await expect(word).toHaveText(first!, { timeout: 500 })
+    await expect(page.getByTestId('rodape')).toHaveCount(1, { timeout: 30_000 })
+    await expect(page.locator('.timao.gira')).toHaveCount(0)
+  } finally {
+    await close()
+  }
+})
