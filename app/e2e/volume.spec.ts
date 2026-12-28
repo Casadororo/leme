@@ -74,6 +74,8 @@ test('nada anda sozinho: parada, a tela não anima, e escondida ou com o movimen
     const now = row(page, 'trabalho').locator('.agora .entra')
     await expect(now).toBeVisible({ timeout: 30_000 })
     const endless = () => page.evaluate(() => document.getAnimations().filter((a) => a.effect?.getComputedTiming().endTime === Infinity).length)
+    // O timão gira só enquanto o leme responde.
+    await expect(page.locator('.timao.gira')).toHaveCount(0)
     expect(await endless()).toBe(0)
     const state = () => now.evaluate((el) => getComputedStyle(el).animationName)
     expect(await state()).toBe('entra')

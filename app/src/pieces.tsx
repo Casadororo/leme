@@ -38,27 +38,18 @@ export function tally<T>(xs: T[], key: (x: T) => string): [string, number][] {
   return [...m]
 }
 
-/** Desenha de novo a cada `ms` enquanto `on` e a janela está à vista; parado, nenhum relógio anda. */
+/** A janela minimizada ou escondida. `document.hidden` não o diz (main.cjs): quem diz é o `data-hidden`. */
+export const away = () => document.documentElement.hasAttribute('data-hidden')
+
+/** Desenha de novo a cada `ms` enquanto `on` e a janela está à vista. Devolve quantas vezes. */
 export function useTick(on: boolean, ms = 1000) {
-  const [, set] = useState(0)
+  const [n, set] = useState(0)
   useEffect(() => {
     if (!on) return
-    let t: number | undefined
-    const start = () => {
-      if (!document.hidden && t === undefined) t = window.setInterval(() => set((n) => n + 1), ms)
-    }
-    const stop = () => {
-      clearInterval(t)
-      t = undefined
-    }
-    const seen = () => (document.hidden ? stop() : start())
-    start()
-    document.addEventListener('visibilitychange', seen)
-    return () => {
-      stop()
-      document.removeEventListener('visibilitychange', seen)
-    }
+    const t = setInterval(() => away() || set((n) => n + 1), ms)
+    return () => clearInterval(t)
   }, [on, ms])
+  return n
 }
 
 /** A ordem dos PRs: o que pede ação primeiro. */

@@ -1144,6 +1144,8 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
         std::thread::sleep(Duration::from_millis(200));
     };
     let say = |n: u64, text: &str| {
+        // `LEME_DEMO_LENTO_PENSAR` (segundos): pensa antes de escrever.
+        env_sleep("LEME_DEMO_LENTO_PENSAR");
         for w in text.split(' ') {
             demo_out(
                 &json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":format!("{w} ")}}}).to_string(),

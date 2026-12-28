@@ -416,6 +416,7 @@ export default function App() {
         front={chat.front}
         links={chat.links}
         idle={chat.busy ? 'Respondendo na conversa.' : acting ? 'Fazendo o que você aprovou.' : 'Nenhum trabalho em andamento.'}
+        thinking={chat.busy || acting}
         update={updateButton(app?.update, () => setUpdating(true))}
         opened={sheet}
         wide={wide}
