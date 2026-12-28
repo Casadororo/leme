@@ -4747,6 +4747,9 @@ mod tests {
         contract::deliver(&path, contract::load(&path).unwrap().vez, &d).unwrap();
         pass(&cfg, &path, waiting(&repo, "e1", "Entreguei."));
         assert_eq!(talk(&path), ["Esperando o CI."]);
+        // A vez fecha de novo sem mensagem dele: entra o que o trabalho disse agora, não a entrega repetida.
+        pass(&cfg, &path, waiting(&repo, "e2", "O CI voltou a rodar."));
+        assert_eq!(talk(&path), ["Esperando o CI.", "O CI voltou a rodar."]);
         let over = || Agent {
             state: "pronto".into(),
             alive: false,
