@@ -1045,7 +1045,7 @@ mod tests {
     fn a_full_order_starts_in_a_marked_conversation_and_nothing_else_does() {
         let (cfg, repo, c) = shop("ordem-marcada", false);
         let trusted =
-            json!({"projects": {repo.to_str().unwrap(): {"hasTrustDialogAccepted": true}}});
+            json!({"projects": {crate::trust::name(&repo): {"hasTrustDialogAccepted": true}}});
         std::fs::write(cfg.claude_dir.join(".claude.json"), trusted.to_string()).unwrap();
         let read = cfg.data_dir.join("cerebro/leitor.txt");
 
@@ -1128,7 +1128,7 @@ mod tests {
     fn a_full_order_keeps_its_limits_and_starts_only_once() {
         let (cfg, repo, c) = shop("ordem-marcada-limites", false);
         let trusted =
-            json!({"projects": {repo.to_str().unwrap(): {"hasTrustDialogAccepted": true}}});
+            json!({"projects": {crate::trust::name(&repo): {"hasTrustDialogAccepted": true}}});
         std::fs::write(cfg.claude_dir.join(".claude.json"), trusted.to_string()).unwrap();
         let say = |message: &str, quote: &str, name: &str, then: &[&str]| {
             marked(&cfg, message);

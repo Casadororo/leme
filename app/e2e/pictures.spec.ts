@@ -308,6 +308,8 @@ scene('o trabalho conferido: o resultado em parte, com o que ficou de fora', asy
   await say(page, 'começa um trabalho para a conferência do fechamento')
   await is(row(page, 'trabalho'), 'pronto em parte', 45_000)
   await take('trabalho-em-parte')
+  await page.locator('.meio').getByRole('button', { name: 'Abrir' }).click()
+  await take('trabalho-resposta-curta')
 })
 
 scene('o trabalho em parte, com o que o leme segurou e um clique libera', async ({ page, demo, take }) => {

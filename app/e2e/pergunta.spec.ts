@@ -149,28 +149,33 @@ test('a linha do que ele faz é o passo, com o mesmo timão nas duas conversas, 
   const demo = demoDir()
   const { page, close } = await launch({ demo, env: { LEME_DEMO_LENTO_PENSAR: '7' } })
   try {
-    const { transcript, line } = seedLongAsk(demo)
+    const { transcript } = seedLongAsk(demo)
     await expect(asks(page)).toHaveCount(1, { timeout: 20_000 })
-    const at = Date.now()
-    const text = 'crie o índice já'
-    const reply = 'Certo: crio o índice **único** na tabela de pedidos já.'
     const step = (id: string, description: string) =>
       JSON.stringify({ type: 'assistant', uuid: id, sessionId: 's', cwd: '/src/loja', timestamp: new Date().toISOString(), message: { role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'x', description } }] } }) + '\n'
-    fs.writeFileSync(path.join(demo, 'data', 'tarefas', 'trabalho_longa.dizer.json'), JSON.stringify([{ n: 1, text, at, sent: at, read: at, error: null, from: null }]))
-    fs.appendFileSync(transcript, line('user', 'u1', at, `O operador diz: ${text}`) + line('assistant', 'a2', at + 10, reply) + step('p1', 'Confere o que sobrou no lote de pedidos'))
+    const done = (id: string) =>
+      JSON.stringify({ type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] } }) + '\n'
+    const first = 'Confere o que sobrou no lote de pedidos'
+    fs.appendFileSync(transcript, step('p1', first))
     fs.rmSync(path.join(demo, 'bg', 'd0c0b101.pergunta'))
     const job = row(page, 'trabalho')
     await is(job, 'rodando')
-    await expect(job.locator('.agora')).toHaveText('Confere o que sobrou no lote de pedidos', { timeout: 15_000 })
+    await expect(job.locator('.agora')).toHaveText(first, { timeout: 15_000 })
     await openRow(job)
+    // Sem nenhuma mensagem sua, a conversa com ele já tem o timão da principal: girando, com o passo e a palavra.
     const live = page.getByTestId('escrevendo')
-    await expect(page.getByTestId('ficha').locator('.resposta .text').last()).toContainText('Certo: crio o índice único')
-    await expect(live.locator('.entra').first()).toHaveText('Confere o que sobrou no lote de pedidos')
-    // O mesmo componente da conversa principal: o timão girando, o passo e a palavra que troca.
+    await expect(page.getByTestId('ficha').locator('.mine')).toHaveCount(0)
+    await expect(live.locator('.entra').first()).toHaveText(first)
     await expect(live.locator('.timao')).toHaveClass(/gira/)
     await expect(live.getByTestId('palavra')).toBeVisible()
-    fs.appendFileSync(transcript, step('p2', 'Cria o índice na tabela de pedidos'))
-    await expect(live.locator('.entra').first()).toContainText(/pedidos/)
+    fs.appendFileSync(transcript, done('p1') + step('p2', 'Cria o índice na tabela de pedidos'))
+    await expect(live.locator('.entra').first()).toHaveText('Cria o índice na tabela de pedidos', { timeout: 15_000 })
+    // Respondeu e nada roda: a resposta entra na conversa, e a linha some em vez de repeti-la.
+    const reply = 'Criei o índice na tabela de pedidos.'
+    fs.appendFileSync(transcript, done('p2') + JSON.stringify({ type: 'assistant', uuid: 'a9', sessionId: 's', cwd: '/src/loja', timestamp: new Date().toISOString(), message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: reply }] } }) + '\n')
+    await expect(live).toHaveCount(0, { timeout: 15_000 })
+    await expect(job.locator('.agora')).toHaveCount(0)
+    await page.getByTestId('ficha').getByRole('button', { name: 'Fechar' }).click()
     // Na conversa principal, o mesmo timão enquanto o leme responde.
     await say(page, 'a tabela_pedidos voltou a duplicar?')
     await expect(page.getByTestId('live').locator('.timao')).toHaveClass(/gira/)

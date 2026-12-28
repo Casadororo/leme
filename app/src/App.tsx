@@ -475,7 +475,7 @@ export default function App() {
             t={t}
             opened={side?.task ?? null}
             note={side?.note ?? null}
-            ask={(t.state === ASKS || !!talk?.length) && <Answering t={t} talk={talk ?? []} answer={answer} />}
+            ask={(t.kind === 'trabalho' || t.state === ASKS || !!talk?.length) && <Answering t={t} talk={talk ?? []} answer={answer} />}
             talk={
               <Rows rows={sideRows} going={{ chat, only: t.id }} tasks={chat.tasks} keyCard={nextCard(chat, t.id)} asked={waiting} does={does} live={lively} />
             }

@@ -37,13 +37,13 @@ type Msg = Out | { t: 'fresh' } | { t: 'live' } | { t: 'down' } | { t: 'show' } 
 
 declare global {
   interface Window {
-    leme?: { send(i: In): void; listen(fn: (m: Msg) => void): () => void; zoom(step: number): void; notify(n: Notice): void; update(act: UpdateAct): void }
+    leme?: { send(i: In): void; listen(fn: (m: Msg) => void): () => void; zoom(step: number): void; notify(n: Notice | null): void; update(act: UpdateAct): void }
   }
 }
 
 export type Link = 'abrindo' | 'ligado' | 'religando'
 
-export type Core = { send(i: In): void; notify(n: Notice): void; update(act: UpdateAct): void; close(): void }
+export type Core = { send(i: In): void; notify(n: Notice | null): void; update(act: UpdateAct): void; close(): void }
 
 /** A cada ligação, o núcleo manda a conversa desde o começo: `fresh` avisa a tela para esquecer a
  * anterior antes de recebê-la de novo. «ligado» só quando o núcleo respondeu, com as configurações (a
