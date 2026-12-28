@@ -78,6 +78,26 @@ ler = "mcp__<conector>__get_card"        # a de reler o card criado
 leitura = ["mcp__<conector>__get_card", "mcp__<conector>__board_status", "mcp__<conector>__list_boards"]
                                          # as de ler cards na conversa (só leitura)
 campo_texto = "body"                     # o argumento do texto (a primeira linha é o título)
+# mexer num card que existe: sem nenhuma destas três, o leme não mexe
+mover = "mcp__<conector>__move_card"
+comentar = "mcp__<conector>__comment_card"
+decidir = "mcp__<conector>__decide_card" # aprovar e recusar; e mover um card que espera uma pessoa
+# os nomes dos campos e dos valores, se o conector usar outros (abaixo, os de fábrica)
+campo_card = "card_id"
+campo_coluna = "column"
+campo_comentario = "body"
+campo_decisao = "decision"
+campo_nota = "note"                      # o que falta, ao recusar
+valor_aprovar = "approve"
+valor_recusar = "send_back"
+valor_mover = "move"
+# o que o `ler` devolve (os três últimos são caminhos no JSON, com /)
+le_titulo = "title"
+le_coluna = "column"
+le_decisao = "decision"
+le_espera = "/decision_request"          # existe: o card espera uma pessoa
+le_aprova = "/decision_request/decisions/approve_to"
+le_recusa = "/decision_request/decisions/send_back_to"
 
 # links.toml: frentes ligadas (o que muda numa toca a outra); viram a lista da frente, no topo do app
 [[ligacao]]

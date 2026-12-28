@@ -1,6 +1,6 @@
 /* A caixa de escrever, a da conversa e a da ficha. */
 .caixa { width: min(var(--col), 100% - 2 * var(--side)); margin: 0 auto; flex: none; display: flex; flex-direction: column; gap: 10px; }
-.caixa-dentro { background: var(--surface); border: 1px solid color-mix(in srgb, var(--edge) 60%, var(--line)); border-radius: 13px; padding: 11px 9px 8px 14px; display: flex; flex-direction: column; gap: 6px; box-shadow: 0 2px 8px rgb(20 22 30 / 5%); transition: border-color .15s; }
+.caixa-dentro { background: var(--surface); border: 1px solid color-mix(in srgb, var(--edge) 60%, var(--line)); border-radius: 13px; padding: 11px 9px 8px 14px; display: flex; flex-direction: column; gap: 6px; box-shadow: 0 2px 8px rgb(20 22 30 / 5%); transition: border-color var(--d-toque); }
 .caixa-dentro:focus-within { border-color: var(--edge); }
 .caixa textarea, .caixa textarea:focus-visible { width: 100%; border: 0; outline: none; background: none; resize: none; padding: 1px 0; line-height: 1.5; field-sizing: content; min-height: 24px; max-height: 160px; }
 .caixa textarea::placeholder { color: var(--dim); }

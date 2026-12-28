@@ -339,7 +339,7 @@ export default function App() {
   const rows = useRows(chat.items, chat.tasks)
   const talk = sheet ? chat.talks[sheet] : undefined
   const sideOf = sheet ? chat.sides[sheet] : undefined
-  const sideItems = useMemo(() => (sheet ? [...talkItems(sheet, talk ?? []), ...(sideOf ?? [])] : []), [sheet, talk, sideOf])
+  const sideItems = useMemo(() => (sheet ? [...talkItems(sheet, talk ?? [], chat.fresh), ...(sideOf ?? [])] : []), [sheet, talk, sideOf, chat.fresh])
   const sideRows = useRows(sideItems, chat.tasks)
   const side = chat.side?.id === sheet ? chat.side : null
   // Ao religar, a tarefa some até o núcleo mandá-la de novo: a ficha fica como estava, com o foco e o que se escreve nela.
@@ -436,7 +436,7 @@ export default function App() {
       <span className="sr-only" role="status" data-testid="aviso-contador">
         {needs.length > 0 && `${needs.length} ${needs.length === 1 ? 'precisa' : 'precisam'} de você`}
       </span>
-      <div className="folha">
+      <div className="folha" data-m="folha">
         <main className="meio">
           <div className="talk" ref={reading.talk} onScroll={reading.scroll} onKeyDown={reading.home} data-rola tabIndex={-1}>
             <div className="column">
@@ -475,7 +475,7 @@ export default function App() {
             t={t}
             opened={side?.task ?? null}
             note={side?.note ?? null}
-            ask={(t.state === ASKS || !!talk?.length) && <Answering t={t} talk={talk ?? []} answer={answer} />}
+            ask={(t.kind === 'trabalho' || t.state === ASKS || !!talk?.length) && <Answering t={t} talk={talk ?? []} answer={answer} />}
             talk={
               <Rows rows={sideRows} going={{ chat, only: t.id }} tasks={chat.tasks} keyCard={nextCard(chat, t.id)} asked={waiting} does={does} live={lively} />
             }

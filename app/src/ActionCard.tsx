@@ -95,7 +95,7 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
       {pick && waiting && p.swap && !editing && <Boards boards={p.boards} swap={p.swap} choose={(b) => (b !== p.boards[0] && decide(p.id, 'board', b), setPick(false), moves())} />}
       {draft !== null && waiting ? (
         <textarea className="edita" aria-label="texto da proposta" data-edicao autoFocus value={draft} rows={2} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && (e.preventDefault(), setDraft(null))} />
-      ) : (
+      ) : p.kind === 'mexer' && !p.text ? null : (
         <blockquote ref={watch} className={`cartao-texto exact ${titled ? 'com-nome' : ''}`} data-testid="texto-do-cartao" style={expanded ? undefined : { maxHeight: TALL }}>
           <Text p={p} />
         </blockquote>
@@ -140,7 +140,7 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
         </details>
       )}
       {waiting && p.warn && <p className="porque aviso warn">{p.warn}</p>}
-      {waiting && p.contaminated && p.tier !== 'T1' && <p className="porque aviso">Este texto usa mensagens de outras pessoas. Confira antes de {p.verb.toLowerCase()}.</p>}
+      {waiting && p.contaminated && p.tier !== 'T1' && p.text && <p className="porque aviso">Este texto usa mensagens de outras pessoas. Confira antes de {p.verb.toLowerCase()}.</p>}
       {waiting && p.confirm && !editing && (
         <label className="confirma">
           <span>
@@ -290,6 +290,8 @@ function told(p: Proposal): [string, string] {
       return p.scene ? [p.done, p.to] : ['Trabalho começou', `em ${p.to.split(' · ').at(-1)}`]
     case 'merge':
       return [place, 'entrou']
+    case 'mexer':
+      return [p.done, '']
     case 'publicar':
       return [p.done, `versão ${place}`]
     default:
@@ -302,18 +304,19 @@ function told(p: Proposal): [string, string] {
 function Line({ c, status }: { c: Card; status: string }) {
   const { p, decided, checked } = c
   const [on, setOn] = useState(false)
+  const moves = useContext(Moves)
   const done = status === 'feita'
   const [what, where] = done ? told(p) : [p.title, status === 'recusada' ? 'recusado' : (decided?.line ?? '')]
   return (
     <div className={`cartao-linha proposal ${status}`} data-testid={`proposta-${p.id}`} data-m={`c:${p.id}`} data-home="conversa">
       <div className="linha-com">
-        <button className={`linha ${done && p.kind === 'envio' ? 'de-envio' : ''}`} data-testid="decisao" aria-expanded={on} onClick={() => setOn(!on)}>
+        <button className={`linha ${done && p.kind === 'envio' ? 'de-envio' : ''}`} data-testid="decisao" aria-expanded={on} onClick={() => (setOn(!on), moves())}>
           <span className={`sinal-linha ${done ? 'ok' : ''}`}>
             <Icon n={done ? 'check' : status === 'expirada' ? 'relogio' : 'x'} size={14} />
           </span>
           <b>{what}</b>
           <span>{where}</span>
-          {done && (
+          {done && p.kind !== 'mexer' && (
             <em className={`checked ${checked ? (checked.ok ? 'ok' : 'bad') : 'wait'}`} data-testid="conferencia">
               {checked ? checked.line : decided?.check ? 'conferindo…' : decided?.line.replace(/^✓ /, '')}
             </em>

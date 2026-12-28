@@ -110,7 +110,7 @@ export default function Composer({
   }
   const empty = !text.trim() && !pics.length
   return (
-    <footer className="caixa composer">
+    <footer className="caixa composer" data-m="pe">
       {motor}
       {chat.offline && (
         <p className="faixa semrede entra" role="status" data-testid="sem-rede">
@@ -228,7 +228,7 @@ export function SideBox({
   const back = useBack(input, d.on)
   const go = () => send(text) && setText('')
   return (
-    <footer className="caixa do-lado" data-m="caixa-lado">
+    <footer className="caixa do-lado">
       {t.kind !== 'trabalho' && <ToldQueue t={t} retell={retell} />}
       {d.err && <Misheard said={d.err} again={d.toggle} close={() => (d.hush(), input.current?.focus())} />}
       <div className={`caixa-dentro ${d.on ? 'gravando' : ''}`}>
@@ -253,7 +253,7 @@ export function SideBox({
           {d.on ? (
             <SpeakingButtons d={d} />
           ) : (
-            <button className="manda" aria-label="Enviar sobre isto" title="Enviar (Enter)" onClick={go} disabled={off || !text.trim()}>
+            <button className="manda" data-m="caixa-lado" data-home="caixa" aria-label="Enviar sobre isto" title="Enviar (Enter)" onClick={go} disabled={off || !text.trim()}>
               <Icon n="subir" size={18} />
             </button>
           )}
