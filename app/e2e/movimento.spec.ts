@@ -145,3 +145,18 @@ test('o núcleo que religa com uma resposta crescendo não anima o rodapé que e
     await close()
   }
 })
+
+test('a resposta ao vivo que disse o que ia fazer antes de uma ferramenta ainda anima o rodapé', async () => {
+  const { page, main, close } = await launch({ inspect: true })
+  try {
+    const emit = sender(main)
+    await emit({ t: 'clear' }, asked, { t: 'busy', busy: true }, { t: 'partial', ws: 'geral', text: 'Vou ler.' })
+    await expect(page.getByTestId('partial')).toBeVisible()
+    await emit({ t: 'text', ws: 'geral', text: 'Vou ler.', brief: true }, { t: 'steps', ws: 'geral', tools: [], line: 'lendo' })
+    await expect(page.getByTestId('live')).toBeVisible() // a frase de andamento já foi desenhada, e o turno segue
+    await emit(...answered)
+    await expect(page.getByTestId('rodape')).toHaveClass(/entra/)
+  } finally {
+    await close()
+  }
+})

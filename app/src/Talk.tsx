@@ -136,9 +136,11 @@ function writing(chat: Chat, only?: string): string[] {
 /** Um turno em andamento: o que ele faz agora, numa linha, até o texto começar e tomar o lugar dela. */
 function Going({ chat, ws, named, halt, live = true }: { chat: Chat; ws: string; /** Não se sabe a que mensagem ela responde: diz de que frente é. */ named: boolean; /** Há outra em andamento: esta se para sozinha. */ halt?: Does['halt']; /** Só marca a frente como escrita nesta tela quando o turno corre ao vivo. */ live?: boolean }) {
   const step = chat.live[ws]
+  // A cada desenho, sem lista de dependências: cada resposta que nasce apaga a marca, e o turno segue depois de uma frase
+  // de andamento.
   useEffect(() => {
     if (live) wrote.add(ws)
-  }, [live, ws])
+  })
   return (
     <div className="resposta escreve" data-m={`v:${ws}`} data-home="conversa">
       {named && <p className="de-onde">{front(ws)}</p>}
