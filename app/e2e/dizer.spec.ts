@@ -1,4 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
+import fs from 'node:fs'
+import path from 'node:path'
 import { demoDir, is, launch, openRow, removeDir, row, say, tell } from './app'
 
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
@@ -79,7 +81,11 @@ test('a conversa com o trabalho: direta, em qualquer estado, e inteira ao reabri
 })
 
 test('dizer à pesquisa que roda: a mensagem entra depois da leitura de agora e fica lida', async () => {
-  const { page, close } = await launch()
+  // Sem segurar a pesquisa, a mensagem fica menos de um segundo na fila, e o teste pode nem a ver.
+  const demo = demoDir()
+  const hold = path.join(demo, 'segura-a-pesquisa')
+  fs.writeFileSync(hold, '')
+  const { page, close } = await launch({ demo })
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
     await say(page, '/fundo por que a importação em lote duplica?')
@@ -90,6 +96,7 @@ test('dizer à pesquisa que roda: a mensagem entra depois da leitura de agora e 
     const line = page.getByTestId('dizer-fila')
     await expect(line).toContainText('olha só o backend')
     await expect(line).toContainText('vai na próxima pausa')
+    fs.rmSync(hold)
     await expect(line).toHaveCount(0, { timeout: 15_000 })
     await is(job, 'pronto')
     // Acabada, a caixa da ficha pergunta ao leme sobre o resultado.
@@ -105,5 +112,6 @@ test('dizer à pesquisa que roda: a mensagem entra depois da leitura de agora e 
     await expect(page.getByTestId('ficha').getByTestId('rodape')).toHaveCount(1)
   } finally {
     await close()
+    await removeDir(demo)
   }
 })
