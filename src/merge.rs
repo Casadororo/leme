@@ -3,7 +3,7 @@
 //! que o operador viu (`--match-head-commit`): um push depois da proposta faz o `gh` recusar.
 
 use crate::Res;
-use crate::actions::{self, Done};
+use crate::actions::{self, Done, Halt};
 use crate::config::Config;
 use serde_json::{Value, json};
 
@@ -55,13 +55,78 @@ fn view(cfg: &Config, repo: &str, n: u64) -> Res<Value> {
     Ok(serde_json::from_str(&out)?)
 }
 
-/// De qual PR é este merge, para o portão de um trabalho: o número, a branch e quando foi criado.
+/// De qual PR é este merge, para o portão de um trabalho: o número, a branch, quando foi criado e o que um
+/// bypass pularia.
 pub fn head(dir: &std::path::Path, repo: &str, pr: &str) -> Res<Value> {
-    let what = "number,headRefName,createdAt";
+    let what = "number,headRefName,createdAt,reviewDecision,statusCheckRollup";
     Ok(serde_json::from_str(&gh_in(
         dir,
         &["pr", "view", pr, "--repo", repo, "--json", what],
     )?)?)
+}
+
+/// Os checks que falharam, pelo nome, que vem do repositório: uma linha curta, sem crase.
+fn failed(v: &Value) -> Vec<String> {
+    let all = v["statusCheckRollup"].as_array().into_iter().flatten();
+    all.filter(|r| RED.contains(&state_of(r)))
+        .filter_map(|r| r["name"].as_str().or(r["context"].as_str()))
+        .map(|n| {
+            let n: String = n.chars().filter(|c| !c.is_control() && *c != '`').collect();
+            crate::context::cut(n.trim(), 40)
+        })
+        .collect()
+}
+
+/// O que um merge com bypass passa por cima, em meia linha, como se lê depois de «entrou».
+pub fn skipped(v: &Value) -> String {
+    let mut out = vec![];
+    match v["reviewDecision"].as_str() {
+        Some("REVIEW_REQUIRED") => out.push("sem a aprovação obrigatória".to_string()),
+        Some("CHANGES_REQUESTED") => out.push("com mudanças pedidas".into()),
+        _ => {}
+    }
+    match (&failed(v)[..], ci(v)) {
+        ([one], _) => out.push(format!("com o check {one} falhando")),
+        ([one, ..], _) => out.push(format!("com o check {one} e outros falhando")),
+        (_, "vermelho") => out.push("com o CI vermelho".into()),
+        (_, "rodando") => out.push("com o CI ainda rodando".into()),
+        _ => {}
+    }
+    match out.is_empty() {
+        true => "passando por cima das regras do repositório".into(),
+        false => out.join(" e "),
+    }
+}
+
+/// O GitHub recusou o merge só por uma regra do repositório, que um administrador pode passar por cima.
+fn only_the_rule(error: &str) -> bool {
+    let e = error.to_lowercase();
+    !e.contains("cleanly")
+        && [
+            "base branch policy",
+            "`--admin` flag",
+            "approving review",
+            "required status check",
+            "rule violations",
+            "not up to date",
+        ]
+        .iter()
+        .any(|w| e.contains(w))
+}
+
+const RED: &[&str] = &[
+    "FAILURE",
+    "ERROR",
+    "CANCELLED",
+    "TIMED_OUT",
+    "ACTION_REQUIRED",
+];
+
+fn state_of(r: &Value) -> &str {
+    r["conclusion"]
+        .as_str()
+        .or(r["state"].as_str())
+        .unwrap_or("")
 }
 
 /// O CI do PR pelo `statusCheckRollup`: `vermelho` se algum falhou, `rodando` se algum não acabou,
@@ -71,28 +136,15 @@ fn ci(v: &Value) -> &'static str {
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let red = [
-        "FAILURE",
-        "ERROR",
-        "CANCELLED",
-        "TIMED_OUT",
-        "ACTION_REQUIRED",
-    ];
-    fn state(r: &Value) -> &str {
-        r["conclusion"]
-            .as_str()
-            .or(r["state"].as_str())
-            .unwrap_or("")
-    }
     if runs.is_empty() {
         "sem"
-    } else if runs.iter().any(|r| red.contains(&state(r))) {
+    } else if runs.iter().any(|r| RED.contains(&state_of(r))) {
         "vermelho"
     } else if runs.iter().any(|r| {
         matches!(
             r["status"].as_str(),
             Some("IN_PROGRESS" | "QUEUED" | "PENDING")
-        ) || state(r) == "PENDING"
+        ) || state_of(r) == "PENDING"
     }) {
         "rodando"
     } else {
@@ -206,9 +258,18 @@ pub fn proposal(cfg: &Config, pr: &str) -> Res<Value> {
     )
 }
 
+/// Os argumentos do cartão de um merge que o GitHub recusou pela regra do repositório: o mesmo PR, com bypass.
+pub fn with_bypass(args: &Value) -> Value {
+    let mut a = args.clone();
+    a["bypass"] = true.into();
+    a["recusado"] = true.into();
+    a
+}
+
 /// T3, aprovado com o nome digitado: confere de novo que o PR está aberto no mesmo head e sem um aviso
 /// ruim que o cartão não mostrava (ele pode ter esperado dias), faz o merge com esse head e confere que
-/// entrou.
+/// entrou. Com `bypass`, o merge passa por cima das regras do repositório; sem ele, uma recusa só por uma
+/// regra é [`Halt::Stale`]: nada foi feito, e o cartão volta oferecendo o bypass ([`with_bypass`]).
 pub fn run(cfg: &Config, args: &Value) -> Res<Done> {
     let s = |k: &str| args[k].as_str().unwrap_or_default();
     let (repo, sha) = (s("repo"), s("sha"));
@@ -241,25 +302,30 @@ pub fn run(cfg: &Config, args: &Value) -> Res<Done> {
         )
         .into());
     }
-    gh(
-        cfg,
-        &[
-            "pr",
-            "merge",
-            &n.to_string(),
-            "--repo",
-            repo,
-            "--merge",
-            "--match-head-commit",
-            sha,
-        ],
-    )?;
+    let number = n.to_string();
+    let bypass = args["bypass"] == true;
+    let mut merge = vec!["pr", "merge", &number, "--repo", repo, "--merge"];
+    merge.extend(["--match-head-commit", sha]);
+    merge.extend(bypass.then_some("--admin"));
+    if let Err(e) = gh(cfg, &merge) {
+        if !bypass && only_the_rule(&e.to_string()) {
+            return Err(Halt::Stale(format!(
+                "o GitHub recusou o merge de {repo}#{n} pela regra do repositório, e nada foi feito. O cartão \
+                 voltou oferecendo o bypass."
+            ))
+            .into());
+        }
+        return Err(e);
+    }
     // O PR é do GitHub: o link é o endereço dele, e o merge volta na hora; a conferência de que o PR
     // entrou segue atrás.
     let link = actions::link_from(&format!("https://github.com/{repo}/pull/{n}"), args, "");
     let (cfg, repo) = (cfg.clone(), repo.to_string());
     Ok(Done {
-        said: format!("{repo}#{n} mergeado"),
+        said: match bypass {
+            true => format!("{repo}#{n} mergeado com bypass: entrou {}", skipped(&v)),
+            false => format!("{repo}#{n} mergeado"),
+        },
         link,
         check: Some(Box::new(move || match view(&cfg, &repo, n) {
             Ok(after) if after["state"] == "MERGED" => "conferido: o PR entrou".into(),
@@ -320,6 +386,62 @@ pub mod tests {
         assert_eq!(checks(&json!({}))[..2], ["sem CI", "sem aprovação"]);
         assert_eq!(state(&json!({"state": "MERGED"})), "mergeado");
         assert_eq!(state(&json!({"state": "CLOSED"})), "fechado");
+    }
+
+    /// O que o bypass pula, em meia linha, e o que conta como recusa só pela regra do repositório.
+    #[test]
+    fn says_what_a_bypass_skips() {
+        let red = json!({"name": "lint`\n", "status": "COMPLETED", "conclusion": "FAILURE"});
+        for (v, want) in [
+            (
+                json!({"reviewDecision": "REVIEW_REQUIRED"}),
+                "sem a aprovação obrigatória",
+            ),
+            (
+                json!({"reviewDecision": "REVIEW_REQUIRED", "statusCheckRollup": [red]}),
+                "sem a aprovação obrigatória e com o check lint falhando",
+            ),
+            (
+                json!({"statusCheckRollup": [{"status": "QUEUED"}]}),
+                "com o CI ainda rodando",
+            ),
+            (json!({}), "passando por cima das regras do repositório"),
+        ] {
+            assert_eq!(skipped(&v), want);
+        }
+        assert!(only_the_rule(
+            "o gh recusou: GraphQL: At least 1 approving review is required"
+        ));
+        assert!(!only_the_rule(
+            "the merge commit cannot be cleanly created; use the `--admin` flag"
+        ));
+        assert!(!only_the_rule("connection reset by peer"));
+    }
+
+    /// A regra do repositório não é falha: o cartão volta oferecendo o bypass, e só ele leva o `--admin`.
+    #[test]
+    fn a_rule_refusal_offers_the_bypass() {
+        use_fake_gh();
+        let cfg = config("bypass");
+        cfg.ensure_data_dir().unwrap();
+        let run_dir = cfg.data_dir.join("run");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        std::fs::write(run_dir.join("sem-aprovacao-12"), "").unwrap();
+        let p = proposal(&cfg, "acme/loja#12").unwrap();
+        let err = run(&cfg, &p).map(|d| d.said).unwrap_err();
+        assert!(matches!(err.downcast_ref(), Some(Halt::Stale(_))), "{err}");
+        assert!(!run_dir.join("gh-merge.txt").exists());
+        let done = run(&cfg, &with_bypass(&p)).unwrap();
+        assert_eq!(
+            done.said,
+            "acme/loja#12 mergeado com bypass: entrou sem a aprovação obrigatória"
+        );
+        let merge = std::fs::read_to_string(run_dir.join("gh-merge.txt")).unwrap();
+        assert_eq!(
+            merge.trim(),
+            "pr merge 12 --repo acme/loja --merge --match-head-commit abc1234def --admin"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
     #[test]

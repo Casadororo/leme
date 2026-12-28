@@ -3856,8 +3856,9 @@ impl<'a> Chat<'a> {
             }
             let stuck = agents::unborn(&s);
             let rest = tasks::rest(cfg, &s);
+            let label = rest.as_ref().and_then(|_| tasks::rest_label(cfg, &s));
             let mut t = s.task;
-            t.rest = rest;
+            (t.rest, t.rest_label) = (rest, label);
             if t.ended_at.is_some_and(|e| now - e > tasks::SHOWN_MS) {
                 continue;
             }
@@ -4562,7 +4563,16 @@ impl Chat<'_> {
                     }
                     "card" => cards::create(&c, &cfg, p, Some(&watch)),
                     cards::CHANGE => cards::change(&c, &cfg, p),
-                    "merge" => merge::run(&cfg, &p.args),
+                    "merge" => merge::run(&cfg, &p.args).map_err(|e| {
+                        // Recusado só por uma regra do repositório: o cartão volta oferecendo o bypass.
+                        let stale = matches!(e.downcast_ref(), Some(actions::Halt::Stale(_)));
+                        match stale && p.args["recusado"] != true {
+                            true => actions::rewrite(&c, &cfg, p.id, &merge::with_bypass(&p.args))
+                                .err()
+                                .unwrap_or(e),
+                            false => e,
+                        }
+                    }),
                     release::KIND => release::publish(&cfg, p),
                     "regra" => crate::rules::run(&cfg, &p.args),
                     "conferencia" => checked_run(&cfg, &p.args, task.as_deref()),
@@ -4619,6 +4629,7 @@ impl Chat<'_> {
                         let _ = back.send(id);
                     }
                     Some(actions::Halt::Stale(why)) => {
+                        end("parado", why, None);
                         tx.send(Out::Note {
                             level: Level::Warn,
                             text: why.clone(),
@@ -5038,6 +5049,9 @@ fn card_out(p: &actions::Proposal) -> Res<Out> {
         .collect();
     let (verb, doing, done) = match crate::improve::is(&p.args) {
         true if p.kind == "trabalho" => ("Começar", "Começando…", "Começou"),
+        _ if p.kind == "merge" && p.args["bypass"] == true => {
+            ("Fazer merge com bypass", "Fazendo merge…", "Merge feito")
+        }
         _ => actions::verbs(&p.kind),
     };
     // O feito de um card já diz o que foi: é a linha que fica na conversa.
@@ -6809,6 +6823,50 @@ pub mod tests {
             ["proposal"],
             "dentro do intervalo, nada se decide, e o cartão volta a esperar na tela"
         );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O GitHub recusa o merge pela regra do repositório: o cartão volta oferecendo o bypass, pedindo o nome de
+    /// novo, e só então o merge passa por cima da regra.
+    #[test]
+    fn a_merge_the_rule_refuses_comes_back_as_a_bypass_card() {
+        crate::merge::tests::use_fake_gh();
+        let cfg = crate::fronts::tests::config("cartao-bypass");
+        cfg.ensure_data_dir().unwrap();
+        let run = cfg.data_dir.join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(run.join("sem-aprovacao-12"), "").unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        actions::open_turn(&cfg, "pedidos", "mergeia o 12").unwrap();
+        let a = crate::merge::proposal(&cfg, "acme/loja#12").unwrap();
+        let id = actions::propose(&c, &cfg, "merge", &a, "", true).unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        let approve = |r: &mut Chat| {
+            read(r, id);
+            r.input(In::Decide {
+                id,
+                choice: Choice::Approve,
+                text: Some("acme/loja#12".into()),
+                enter: None,
+            })
+            .unwrap();
+            r.settle().unwrap();
+        };
+        approve(&mut r);
+        let outs: Vec<Out> = rx.try_iter().collect();
+        assert!(
+            outs.iter()
+                .any(|o| matches!(o, Out::Proposal { verb, warn: Some(w), .. }
+                if verb == "Fazer merge com bypass" && w.contains("regra do repositório"))),
+            "{outs:?}"
+        );
+        assert_eq!(r.pending, [id], "continua esperando o nome");
+        assert!(!run.join("gh-merge.txt").exists());
+        approve(&mut r);
+        assert_eq!(actions::get(&r.c, id).unwrap().status, "feita");
+        let merge = std::fs::read_to_string(run.join("gh-merge.txt")).unwrap();
+        assert!(merge.trim().ends_with("--admin"), "{merge}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

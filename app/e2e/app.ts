@@ -370,3 +370,19 @@ export function github(demo: string, url: string, body: unknown) {
   const name = `repos/acme/leme/${url}`.replace(/[^A-Za-z0-9.]/g, '_')
   fs.writeFileSync(path.join(demo, 'data', 'run', 'github', `${name}.json`), JSON.stringify(body))
 }
+
+export const BYPASS = 'Fazer o merge com bypass de acme/loja#12 (sem a aprovação obrigatória)'
+
+/** O registro do portão do trabalho do demo, quando ele começa. */
+export async function gateLog(demo: string) {
+  const dir = path.join(demo, 'data/tarefas')
+  const log = () => fs.existsSync(dir) && fs.readdirSync(dir).find((f) => f.endsWith('.portao.log'))
+  await expect.poll(log, { timeout: 20_000 }).toBeTruthy()
+  return path.join(dir, log() as string)
+}
+
+/** A recusa de um `gh pr merge --admin`, como o portão a grava quando o trabalho tenta. */
+export function holdBypass(demo: string, log: string) {
+  const falta = { acao: 'bypass', alvo: 'acme/loja#12', mais: 'sem a aprovação obrigatória' }
+  fs.appendFileSync(log, JSON.stringify({ vez: 1, tool: 'Bash', falta, erro: '' }) + '\n')
+}

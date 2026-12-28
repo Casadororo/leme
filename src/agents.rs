@@ -1049,7 +1049,9 @@ pub fn briefing(cfg: &Config, c: &Connection, args: &Value, copy: Option<&str>) 
             das ferramentas que usou.\n\
             \nMerge, deploy, mensagem, comentário, card e o que mais outras pessoas veem ou é difícil de \
             desfazer, só com ordem explícita no pedido: o leme recusa o que ele não pediu, e o que ficar \
-            esperando a liberação dele você diz na resposta.\n\
+            esperando a liberação dele você diz na resposta. Se o merge foi pedido e o GitHub o recusar só pela \
+            regra do repositório (falta aprovação, um check falhou), tente `gh pr merge <número> --admin`: o leme \
+            confere, e sem a liberação mostra a ele o botão.\n\
             \n## Quando precisar do operador\n\nSe o trabalho depende de uma decisão que é dele, termine a sua vez com a pergunta, sem a \
             ferramenta de perguntas: ele fala com você pelo leme, e a resposta chega como a próxima \
             mensagem. Se há opções claras, ponha-as depois da pergunta, uma por linha começando com «- », \
@@ -2301,10 +2303,14 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     let mut text = answer.to_string();
     // Com tudo feito, o que ele tentou a mais não é assunto do operador.
     let held = if missing.is_empty() { vec![] } else { held };
+    let button = match outward::button(&held) {
+        Some(_) => "O botão do fim",
+        None => "«Pedir o que falta»",
+    };
     if !held.is_empty() {
         let what = outward::list(&held);
         text += &format!(
-            "\n\n**O leme segurou, porque não estava no seu pedido:** {what}. «Pedir o que falta» libera."
+            "\n\n**O leme segurou, porque não estava no seu pedido:** {what}. {button} libera."
         );
     }
     // ponytail: com «?» na mensagem, ele já perguntou lá, e repetir as opções embaixo só duplica.
@@ -2338,10 +2344,18 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         shown.push(Step {
             label: format!("Liberar {what}"),
             state: "falhou".into(),
-            note: Some("não estava no seu pedido, e «Pedir o que falta» libera".into()),
+            note: Some(format!(
+                "não estava no seu pedido, e {} libera",
+                button.to_lowercase()
+            )),
         });
     }
-    let summary = summarize(cfg, path, &s.task.title, state, Some(&text));
+    // O que o merge pulou quem diz é o leme.
+    let mut summary = summarize(cfg, path, &s.task.title, state, Some(&text));
+    for line in skipped(cfg, path, &c) {
+        text += &format!("\n\n{line}");
+        summary += &format!(" · {line}");
+    }
     tell(source, text.clone())?;
     finish(cfg, path, seen, &s, state, summary, |t| {
         t.done_at = a.heard.end.as_ref().map(|(m, _)| m.at);
@@ -2349,13 +2363,27 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         t.wanted = shown;
         tasks::finish(&mut t.plan, t.state == "pronto");
     })?;
-    let merge = held.iter().find(|g| g.acao == outward::MERGE).cloned();
+    let merge = held.iter().find(|g| outward::merges(g)).cloned();
     (c.fechada, c.pronta, c.seguro) = (turn, true, held);
     keep(&c)?;
     if let Some(g) = merge {
-        failed(&s.task.id, offer_merge(cfg, path, &g.alvo));
+        failed(&s.task.id, offer_merge(cfg, path, &g));
     }
     Ok(())
+}
+
+/// «acme/loja#12 entrou sem a aprovação obrigatória.», de cada merge com bypass desta vez que o GitHub diz que
+/// entrou.
+fn skipped(cfg: &Config, path: &Path, c: &Contract) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for (repo, n, why) in outward::bypassed(path, c) {
+        let merged = crate::merge::one(cfg, &repo, n).is_ok_and(|(pr, _)| pr.state == "mergeado");
+        let line = format!("{repo}#{n} entrou {why}.");
+        if merged && !out.contains(&line) {
+            out.push(line);
+        }
+    }
+    out
 }
 
 /// Os outros trabalhos que a mesma mensagem do operador abriu, com os itens deles: o que foi para um não
@@ -2490,7 +2518,7 @@ fn resume(cfg: &Config, path: &Path, text: &str, words: Option<&str>) -> Res<()>
                         }
                     }
                     c.turn(words);
-                    c.pode.iter().any(|g| g.acao == outward::MERGE)
+                    c.pode.iter().any(outward::merges)
                 })?;
                 if may {
                     crate::actions::drop_merge(&db::open(&cfg.db_path())?, cfg, &s.task.id)?;
@@ -2510,7 +2538,8 @@ fn resume(cfg: &Config, path: &Path, text: &str, words: Option<&str>) -> Res<()>
 
 /// O merge que o portão segurou vira o cartão «Fazer merge»: o do PR que ele tentou, ou o único aberto, e só
 /// de um que é do trabalho.
-fn offer_merge(cfg: &Config, path: &Path, held: &str) -> Res<()> {
+fn offer_merge(cfg: &Config, path: &Path, g: &outward::Grant) -> Res<()> {
+    let held = &*g.alvo;
     let s = tasks::load(path)?;
     let mut open = prs_of(cfg, &s, &folder(cfg, &s)).unwrap_or_default();
     open.retain(|p| !gone(p));
@@ -2521,7 +2550,11 @@ fn offer_merge(cfg: &Config, path: &Path, held: &str) -> Res<()> {
     else {
         return Ok(());
     };
-    let args = crate::merge::proposal(cfg, &pr.name)?;
+    let mut args = crate::merge::proposal(cfg, &pr.name)?;
+    if g.acao != outward::MERGE {
+        args = crate::merge::with_bypass(&args);
+        args["recusado"] = false.into();
+    }
     crate::actions::propose_merge(&db::open(&cfg.db_path())?, cfg, &s, &args)
 }
 
@@ -4931,6 +4964,67 @@ mod tests {
             let pode = contract::load(&path).unwrap().pode;
             assert_eq!(pode, outward::granted(want, "acme/loja"), "{text}");
         }
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Faltando só a aprovação, o trabalho termina com o botão do bypass. Um clique, ele faz o merge, e o fim
+    /// diz o que foi pulado.
+    #[test]
+    fn a_held_bypass_is_one_click_and_the_end_says_what_was_skipped() {
+        crate::merge::tests::use_fake_gh();
+        let (cfg, repo, path) = contract_job("bypass-no-fim");
+        std::fs::create_dir_all(cfg.data_dir.join("run")).unwrap();
+        std::fs::write(repo.join("sem-aprovacao-12"), "").unwrap();
+        std::fs::write(cfg.data_dir.join("run/sem-aprovacao-12"), "").unwrap();
+        let file = path.with_extension("portao.json");
+        let run = |cmd: &str| {
+            let rule = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            let input = json!({"command": cmd});
+            let call = json!({"tool_name": "Bash", "tool_input": input, "cwd": repo});
+            outward::gate(&file, &rule, &call)
+        };
+        tasks::edit(&path, |s| {
+            s.task.started_at = time::parse_iso_ms("2026-12-15T11:00:00Z").unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert!(run("gh pr merge 12 --admin --merge").is_err());
+        contract::edit(&path, |c| c.voltas = 99).unwrap();
+        let end = |turn: u32, state: &str| {
+            let said = "O PR é https://github.com/acme/loja/pull/12.";
+            let d = json!({"resposta": said, "itens": [{"id": 1, "estado": "feito", "prova": "x"},
+                {"id": 2, "estado": state, "falta": "espera a liberação do operador", "prova": "x"}]});
+            contract::deliver(&path, turn, &d).unwrap();
+            let now = time::now_ms() + i64::from(turn);
+            let mut last = Last::default();
+            for end in follow(&cfg, &[ended(&repo, "Entreguei.")], &mut last, now) {
+                end.join().unwrap();
+            }
+            tasks::load(&path).unwrap()
+        };
+        let s = end(1, "nao_feito");
+        assert_eq!(s.task.state, tasks::OPEN);
+        let button = "Fazer o merge com bypass de acme/loja#12 (sem a aprovação obrigatória)";
+        assert_eq!(tasks::rest_label(&cfg, &s).as_deref(), Some(button));
+        let ask = tasks::rest(&cfg, &s).unwrap();
+        assert!(ask.ends_with(button), "{ask}");
+        // O cartão da conversa principal já vem com o bypass.
+        let c = db::open(&cfg.db_path()).unwrap();
+        let cards = crate::actions::from_jobs(&c).unwrap();
+        let card = crate::actions::get(&c, cards[0].0).unwrap();
+        assert_eq!(card.args["bypass"], true, "{}", card.args);
+        std::fs::remove_file(&file).unwrap();
+        resume(&cfg, &path, &ask, Some(&ask)).unwrap();
+        assert!(crate::actions::from_jobs(&c).unwrap().is_empty());
+        assert_eq!(run("gh pr merge 12 --admin --merge"), Ok(()));
+        assert!(run("gh pr merge 13 --admin").is_err());
+        std::fs::write(cfg.data_dir.join("run/merged-12"), "").unwrap();
+        let s = end(contract::load(&path).unwrap().vez, "feito");
+        let line = "acme/loja#12 entrou sem a aprovação obrigatória.";
+        let text = s.task.text.clone().unwrap();
+        assert!(text.contains(line), "{text}");
+        let summary = s.task.summary.clone().unwrap();
+        assert!(summary.contains(line), "{summary}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

@@ -269,6 +269,14 @@ O que elas cobrem, as medidas e o que fica de fora estão em `docs/desenho.md`, 
 - **Só uma lista curta de frases exatas libera** o merge («leva até o merge», «faz o merge do #12») e o deploy («sobe em
   homologação»). Não acrescente leitura de frase: o que não casa custa um clique. Mensagem, card, release, tag e
   escrita na branch principal só saem do clique.
+- **O merge com bypass (`gh pr merge --admin`) é uma permissão, como o merge,** e não uma recusa: quem é
+  administrador faz isso de propósito, e um trabalho parado só pela aprovação obrigatória não tinha saída. Vale por
+  PR e por trabalho, sai da frase dele («com bypass», «pode dar bypass», «mergeia sem esperar aprovação») ou do
+  botão «Fazer o merge com bypass de …», que diz o que se pula. Quem libera o bypass libera o merge; o contrário,
+  não. Um «não faz bypass» em qualquer frase da mensagem vence, e o que outra pessoa disse não libera. O fim do
+  trabalho diz o que o merge pulou. No cartão de merge da conversa, que continua pedindo o nome do PR digitado, o
+  bypass vem das palavras dele no turno, ou o cartão volta oferecendo-o quando o GitHub recusa só pela regra do
+  repositório.
 - **«Até o merge» vale para o PR que o trabalho abriu:** criado depois do começo dele, de uma branch que ele
   subiu. Outro PR, só com o número dito.
 - **A recusa não vira pergunta.** O trabalho segue e entrega; o leme mostra o que segurou, e um clique libera
