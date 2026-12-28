@@ -10,7 +10,7 @@ import { ASKS, Summary, count, ended, named } from './pieces'
 import type { Opened } from './protocol/Opened'
 import type { Task } from './protocol/Task'
 import Scroll from './Scroll'
-import { look, share, took } from './tasks'
+import { look, since, took } from './tasks'
 import './sheet.css'
 
 type Props = {
@@ -48,7 +48,7 @@ export default function Sheet({ t, opened, note, ask, talk, talked, box, close, 
         <Icon n="x" size={16} />
       </button>
       <header className="topo-detalhe">
-        <Mark look={look(t)} share={share(t)} size={22} />
+        <Mark look={look(t)} since={since(t)} waiting={t.waiting} title={over ? undefined : `há ${took(t)} neste pedido`} size={22} />
         <div>
           <h2>{t.title}</h2>
           <p className="dim">

@@ -48,6 +48,8 @@ const WAKING_MS: i64 = 60_000;
 const LOST_MS: i64 = 120_000;
 /// Quanto se espera o trabalho responder a uma mensagem antes de levar a seguinte.
 const REPLY_MS: i64 = 20_000;
+/// Quanto a vez fechada precisa durar para valer: a cobrança da entrega volta a ele em menos que isso.
+const SETTLED_MS: i64 = 3_000;
 
 /// Uma sessão como o CLI a lista: só o que o leme usa para acompanhar o trabalho dele.
 #[derive(Debug, Clone, PartialEq)]
@@ -149,6 +151,10 @@ pub struct Heard {
     talked: bool,
     /// A conversa acaba no aviso de que o limite de uso da conta acabou.
     limit: Option<Limit>,
+    /// O que ele faz agora, e desde quando: a frase do último passo ou a da última fala, a que veio depois.
+    now: Option<(String, i64)>,
+    /// A última coisa dele fechou a vez: se ainda roda, espera algo de fora.
+    closed: bool,
 }
 
 impl Heard {
@@ -156,6 +162,27 @@ impl Heard {
     fn answered(&self, since: i64) -> bool {
         let end = self.end.as_ref();
         !self.waits && end.is_some_and(|(m, over)| *over && m.at >= since)
+    }
+
+    /// O passo de uma linha do transcript, em palavras.
+    fn step(&mut self, line: &[u8]) {
+        let Ok(v) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
+        if v["type"] != "assistant" || v["isSidechain"] == true {
+            return;
+        }
+        let Some(at) = time::parse_iso_ms(v["timestamp"].as_str().unwrap_or_default()) else {
+            return;
+        };
+        for b in v["message"]["content"].as_array().into_iter().flatten() {
+            if b["type"] == "tool_use" {
+                self.closed = false;
+                if let Some(line) = step_line(b) {
+                    self.now = Some((line, at));
+                }
+            }
+        }
     }
 
     fn read(&mut self) {
@@ -178,7 +205,10 @@ impl Heard {
     fn line(&mut self, line: &[u8]) {
         let raw = String::from_utf8_lossy(line);
         let his = raw.contains(r#""type":"assistant""#);
-        self.worked |= his && raw.contains(r#""type":"tool_use""#);
+        if his && raw.contains(r#""type":"tool_use""#) {
+            self.worked = true;
+            self.step(line);
+        }
         let Some(p) = ingest::prose(line) else {
             return;
         };
@@ -205,6 +235,7 @@ impl Heard {
             self.talked |= self.waits;
             self.asked = Some(p.at);
             self.worked = false;
+            (self.now, self.closed) = (None, false);
         } else if his {
             let over = raw.contains(r#""stop_reason":"end_turn""#);
             // A resposta ao operador, que fecha a vez, pode citar os passos («falta o Passo 3: …») sem
@@ -226,6 +257,10 @@ impl Heard {
             };
             if std::mem::take(&mut self.waits) {
                 self.said.push(said.clone());
+            }
+            self.closed = over;
+            if let Some(line) = now_line(&said.text) {
+                self.now = Some((line, said.at));
             }
             self.end = Some((said, over));
         }
@@ -294,6 +329,84 @@ fn now_line(text: &str) -> Option<String> {
         })
         .find(|l| !l.is_empty())
         .map(|l| context::cut(&l, 120))
+}
+
+/// Um passo em palavras simples: a frase que ele mesmo escreveu para o comando, se é uma que se lê, ou o que
+/// o tipo do passo diz. Os passos que são só a contabilidade dele não mudam a linha.
+fn step_line(block: &Value) -> Option<String> {
+    let name = block["name"].as_str().unwrap_or_default();
+    let input = &block["input"];
+    let own = || {
+        let said = redact::redact(input["description"].as_str().unwrap_or_default().trim());
+        plain(&said).then(|| context::cut(&said, 120))
+    };
+    let by_type = match name {
+        "TaskCreate" | "TaskUpdate" | "TaskList" | "TaskGet" | "TodoWrite" | "ToolSearch" => {
+            return None;
+        }
+        "Bash" => {
+            let cmd = input["command"].as_str().unwrap_or_default();
+            let test = [
+                "cargo test",
+                "npm test",
+                "run test",
+                "pytest",
+                "rspec",
+                "playwright test",
+            ]
+            .iter()
+            .any(|t| cmd.contains(t));
+            return own().or_else(|| {
+                Some(
+                    if test {
+                        "rodando os testes"
+                    } else {
+                        "rodando um comando"
+                    }
+                    .into(),
+                )
+            });
+        }
+        "Agent" | "Task" | "Workflow" => {
+            return own().or_else(|| Some("pedindo ajuda a um ajudante".into()));
+        }
+        "Read" | "Grep" | "Glob" | "LS" | "NotebookRead" => "lendo arquivos",
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => "mexendo nos arquivos",
+        "WebSearch" | "WebFetch" => "pesquisando na internet",
+        "Monitor" | "BashOutput" | "TaskOutput" | "ScheduleWakeup" => "esperando algo terminar",
+        contract::TOOL => "entregando o resultado",
+        n if n.starts_with("mcp__") => "consultando um sistema ligado",
+        _ => "trabalhando",
+    };
+    Some(by_type.into())
+}
+
+/// Uma frase que se lê na tela: em português, sem comando nem caminho.
+// ponytail: lista curta de palavras; uma frase em inglês que escape aparece como veio.
+fn plain(said: &str) -> bool {
+    const CODE: [&str; 6] = ["/", "\\", "`", "$", "_", "--"];
+    const COMMAND: [&str; 16] = [
+        "cargo", "npm", "npx", "git", "grep", "rg", "sed", "awk", "curl", "jq", "docker", "bash",
+        "python", "node", "pytest", "rspec",
+    ];
+    const VERBS: [&str; 32] = [
+        "run", "runs", "check", "checks", "list", "show", "read", "find", "search", "get",
+        "create", "update", "delete", "install", "build", "fetch", "wait", "commit", "push",
+        "view", "print", "count", "open", "write", "add", "remove", "start", "stop", "verify",
+        "inspect", "look", "watch",
+    ];
+    const ENGLISH: [&str; 7] = ["the", "and", "of", "with", "from", "in", "to"];
+    if said.is_empty() || said.contains('\n') || CODE.iter().any(|c| said.contains(c)) {
+        return false;
+    }
+    let low = said.to_lowercase();
+    let first = low.split_whitespace().next().unwrap_or_default();
+    let file = |w: &str| w.trim_end_matches('.').contains('.');
+    !low.split_whitespace().any(file)
+        && !low
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| COMMAND.contains(&w) || ENGLISH.contains(&w))
+        && !VERBS.contains(&first)
 }
 
 /// O que o trabalho mudou na pasta dele desde que começou (`since`): os arquivos dos commits de depois
@@ -1615,14 +1728,21 @@ pub fn follow(
         }
         // Quem entrega voltou ao trabalho, ainda que não diga em que passo está.
         let back = delivered || a.heard.planned >= since;
+        let ours_done = ours.as_ref().is_none_or(|c| c.pronta);
         let closes = ours.filter(|c| {
             !running
                 && (a.state == "pronto" || delivered)
                 && !(c.pronta && only_answered(&s, a.heard.worked, back))
         });
+        // Ele fechou a vez e continua no ar, à espera de algo: a resposta já vai à conversa. Sem a entrega que o
+        // contrato cobra, a cobrança ainda o segura, e o que ele disse não é o fim.
+        let waits = running
+            && a.heard.closed
+            && (delivered || ours_done)
+            && (a.heard.end.as_ref()).is_some_and(|(m, _)| now - m.at >= SETTLED_MS);
         let mut said = a.heard.said.clone();
         // Com contrato, quem leva o fim da vez à conversa é a conferência (`close`).
-        if !running && closes.is_none() {
+        if waits || (!running && closes.is_none()) {
             said.extend(a.heard.end.iter().map(|(m, _)| m.clone()));
         }
         failed(&id, tasks::heard(&path, &said));
@@ -1641,10 +1761,11 @@ pub fn follow(
             s.pasta = Some(a.cwd.clone());
             hear(s, a, since, back);
             let t = &mut s.task;
-            t.progress = None;
+            (t.progress, t.waiting) = (None, false);
             if let Some(c) = &closes {
                 t.state = "rodando".into();
                 t.progress = Some(c.line(cfg.tz_hours));
+                t.waiting = c.espera.is_some();
             } else if a.state == ASKS {
                 let text = a.last.as_deref().unwrap_or_default();
                 let needs = job_needs(&cfg.claude_dir, &a.id);
@@ -1664,13 +1785,14 @@ pub fn follow(
                 };
             } else if running {
                 t.state = a.state.clone();
-                // O progresso é o que ele diz que está fazendo, desde a última mensagem.
-                t.progress = a
-                    .heard
-                    .end
-                    .as_ref()
-                    .filter(|(m, _)| m.at >= since)
-                    .and_then(|(m, _)| now_line(&m.text));
+                // O progresso é o passo de agora, ou o que ele disse depois, desde a última mensagem.
+                t.waiting = waits;
+                t.progress = match waits {
+                    true => Some("esperando algo terminar".into()),
+                    false => (a.heard.now.as_ref())
+                        .filter(|(_, at)| *at >= since)
+                        .map(|(line, _)| line.clone()),
+                };
             }
         });
         failed(&id, done);
@@ -1754,7 +1876,7 @@ fn wait_limit(
         let since = seen.respondido.unwrap_or(0);
         hear(s, a, since, a.heard.planned >= since);
         let t = &mut s.task;
-        (t.state, t.progress) = ("rodando".into(), Some(note));
+        (t.state, t.progress, t.waiting) = ("rodando".into(), Some(note), true);
         t.options.clear();
         // Quem já tinha acabado e só respondia guarda o resultado.
         if s.antes.is_none() {
@@ -1997,7 +2119,10 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     let (missing, unseen) = match next {
         Next::Wait => {
             if keep(&c)? {
-                update(path, seen, |s| s.task.progress = Some(c.line(cfg.tz_hours)))?;
+                update(path, seen, |s| {
+                    (s.task.progress, s.task.waiting) =
+                        (Some(c.line(cfg.tz_hours)), c.espera.is_some());
+                })?;
             }
             return Ok(());
         }
@@ -2350,7 +2475,7 @@ fn waking<T>(
         (s.respondido, s.acordando) = (Some(now), Some(now + WAKING_MS));
         s.task.state = "rodando".into();
         (s.task.ended_at, s.task.done_at) = (None, None);
-        s.task.progress = progress.map(String::from);
+        (s.task.progress, s.task.waiting) = (progress.map(String::from), false);
         s.task.options.clear();
         Ok((before, s.clone()))
     })?;
@@ -3646,6 +3771,84 @@ mod tests {
         folder.join(format!("{session}.jsonl"))
     }
 
+    /// A linha do que ele faz agora anda a cada passo, com a frase que ele escreveu para o comando quando é
+    /// uma que se lê, e a fala depois dele toma o lugar.
+    #[test]
+    fn each_step_moves_the_line_in_plain_words() {
+        let cfg = config("linha-do-passo");
+        let path = cfg.data_dir.join("s.jsonl");
+        let mut h = Heard {
+            path: path.clone(),
+            ..Heard::default()
+        };
+        let step = |at: i64, name: &str, input: Value| {
+            json!({"type": "assistant", "uuid": format!("t{at}"), "sessionId": "s", "cwd": "/src/loja",
+                "timestamp": time::iso(at), "message": {"role": "assistant", "stop_reason": "tool_use",
+                "content": [{"type": "tool_use", "id": "x", "name": name, "input": input}]}})
+            .to_string()
+                + "\n"
+        };
+        let mut hear = |line: String| {
+            append(&path, &line);
+            h.read();
+            (h.now.as_ref().map(|(l, _)| l.clone()), h.closed)
+        };
+        let now = |line: &str| (Some(line.to_string()), false);
+        hear(said_line("user", "u1", 1_000, "Leia o briefing"));
+        for (at, name, input, line) in [
+            (
+                2_000,
+                "Bash",
+                json!({"command": "rg x", "description": "Procura onde a base salva relatório"}),
+                "Procura onde a base salva relatório",
+            ),
+            (
+                3_000,
+                "Bash",
+                json!({"command": "cargo test", "description": "Run the tests"}),
+                "rodando os testes",
+            ),
+            (
+                4_000,
+                "Bash",
+                json!({"command": "ls", "description": "Lista o src/app.rs"}),
+                "rodando um comando",
+            ),
+            (
+                5_000,
+                "Bash",
+                json!({"command": "gh pr checks"}),
+                "rodando um comando",
+            ),
+            (
+                6_000,
+                "Bash",
+                json!({"command": "gh pr checks", "description": "Acompanha o CI do PR até o resultado"}),
+                "Acompanha o CI do PR até o resultado",
+            ),
+            (7_000, "Read", json!({}), "lendo arquivos"),
+            (8_000, "TaskUpdate", json!({}), "lendo arquivos"),
+            (9_000, "Edit", json!({}), "mexendo nos arquivos"),
+            (
+                9_500,
+                "mcp__x__y",
+                json!({}),
+                "consultando um sistema ligado",
+            ),
+        ] {
+            assert_eq!(hear(step(at, name, input)), now(line), "{name} {line}");
+        }
+        assert_eq!(
+            hear(said_line("assistant", "a1", 10_000, "Refiz o PR.")),
+            (Some("Refiz o PR.".into()), true)
+        );
+        assert_eq!(hear(step(11_000, "Grep", json!({}))), now("lendo arquivos"));
+        assert_eq!(
+            hear(said_line("user", "u2", 12_000, "e agora?")),
+            (None, false)
+        );
+    }
+
     /// O transcript se lê em pedaços: cada passada lê só o que cresceu, até a última linha inteira. Dele
     /// saem o plano e a conversa: a resposta que fechou a vez e a primeira a cada mensagem; o briefing e
     /// a narração, não.
@@ -4004,6 +4207,9 @@ mod tests {
                 idle: false,
                 last: last.map(String::from),
                 heard: Heard {
+                    now: end
+                        .as_ref()
+                        .and_then(|m| now_line(&m.text).map(|l| (l, m.at))),
                     end: end.map(|m| (m, true)),
                     worked: true,
                     ..Heard::default()
@@ -4024,6 +4230,22 @@ mod tests {
         );
         let s = tasks::load(&path).unwrap();
         assert_eq!(s.task.progress.as_deref(), Some("Lendo a raiz."));
+        // Fechou a vez e segue no ar: a resposta entra na conversa na hora, e o relógio diz que ele espera.
+        let mut held = agent("rodando", Some("Refiz o PR. Agora só espero o CI."));
+        held.heard.closed = true;
+        follow(&[held], now() + SETTLED_MS);
+        let s = tasks::load(&path).unwrap();
+        assert_eq!(
+            (s.task.waiting, s.task.progress.as_deref()),
+            (true, Some("esperando algo terminar"))
+        );
+        let talk = tasks::told(&path);
+        assert!(
+            talk.iter()
+                .any(|m| m.text == "Refiz o PR. Agora só espero o CI.")
+        );
+        follow(&[agent("rodando", Some("Lendo a raiz."))], now());
+        assert!(!tasks::load(&path).unwrap().task.waiting);
         assert_eq!(s.conversa.as_deref(), Some("s-fim"));
 
         // A pergunta: «precisa de você», com ela à vista, sem o que ele contou antes dela.

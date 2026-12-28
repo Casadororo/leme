@@ -3847,6 +3847,10 @@ impl<'a> Chat<'a> {
                 continue;
             }
             t.since = fronts::ago(now - t.started_at);
+            let mine = told
+                .iter()
+                .filter(|m| m.from.is_none() && m.error.is_none());
+            t.asked_at = mine.map(|m| m.at).max();
             t.detail = tasks::told_detail(&t);
             // A pesquisa e o trabalho também se abrem rodando: a conversa deles leva o que o operador
             // tem a dizer, na próxima pausa.

@@ -110,6 +110,13 @@ pub struct Task {
     pub done_at: Option<i64>,
     /// `há 12 min`, desde o começo.
     pub since: String,
+    /// Quando o operador pediu algo a ela pela última vez, depois do começo: é daí que o relógio conta.
+    #[serde(default)]
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub asked_at: Option<i64>,
+    /// Roda, mas parada à espera de algo de fora (o CI, o limite da conta).
+    #[serde(default)]
+    pub waiting: bool,
     /// A linha ao vivo de quem está rodando.
     pub progress: Option<String>,
     /// O resultado em até duas linhas, à vista sem abrir.

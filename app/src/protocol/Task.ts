@@ -40,6 +40,14 @@ done_at: number | null,
  */
 since: string, 
 /**
+ * Quando o operador pediu algo a ela pela última vez, depois do começo: é daí que o relógio conta.
+ */
+asked_at: number | null, 
+/**
+ * Roda, mas parada à espera de algo de fora (o CI, o limite da conta).
+ */
+waiting: boolean, 
+/**
  * A linha ao vivo de quem está rodando.
  */
 progress: string | null, 

@@ -6,7 +6,7 @@ import { Mark } from './Mark'
 import type { Goto } from './notify'
 import { ASKS, count, kindOf, named } from './pieces'
 import type { Task } from './protocol/Task'
-import { look, share } from './tasks'
+import { look, since } from './tasks'
 
 /** `t`: a tarefa que nasceu, com o sinal dela. `card`: o clique leva a ele. `again`: a mensagem que se pode repetir. */
 export type Receipt = { say: string; icon?: string; tone?: 'ok' | 'espera' | 'erro'; t?: Task; card?: number; test?: string; again?: string }
@@ -106,7 +106,7 @@ export function Stub({ r, open, go, again }: { r: Receipt; open: (line: string) 
   const { t, card } = r
   const body = (
     <>
-      {t ? <Mark look={look(t)} share={share(t)} size={14} /> : r.icon && <Icon n={r.icon} size={13} />}
+      {t ? <Mark look={look(t)} since={since(t)} waiting={t.waiting} size={14} /> : r.icon && <Icon n={r.icon} size={13} />}
       <span key={r.say} className="entra">
         {r.say}
       </span>

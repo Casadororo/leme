@@ -11,7 +11,7 @@ import type { Linked } from './protocol/Linked'
 import type { Scheduled } from './protocol/Scheduled'
 import type { SessionRow } from './protocol/SessionRow'
 import type { Task } from './protocol/Task'
-import { DAY, elapsed, few, fit, look, over, room, running, share, type Need } from './tasks'
+import { DAY, elapsed, few, fit, look, over, room, running, since, type Need } from './tasks'
 import './sidebar.css'
 
 export type Side = 'memoria' | 'config' | 'prs'
@@ -180,14 +180,14 @@ function Row({ t, from, on, now, more, sum, open, send }: { t: Task; from?: stri
   const said = t.told.some((m) => m.error)
   return (
     <article className={`item r-${look(t)} ${on ? 'escolhido' : ''} ${more === 'tudo' ? 'tudo' : ''}`} data-testid={`tarefa-${t.id}`} data-m={`l:${t.id}`} data-home="lateral" data-from={from} data-sec={over ? 'hoje' : 'anda'}>
-      <button className="cobre" onClick={() => open(t)} aria-expanded={on} aria-label={`${t.title}, ${named(t.kind, t.state)}${said ? ', uma mensagem sua não chegou' : ''}`} title={t.title} />
-      <Mark look={look(t)} share={share(t)} size={17} />
+      <button className="cobre" onClick={() => open(t)} aria-expanded={on} aria-label={`${t.title}, ${named(t.kind, t.state)}${said ? ', uma mensagem sua não chegou' : ''}`} title={over ? t.title : `${t.title}\nhá ${elapsed(now - since(t))} neste pedido`} />
+      <Mark look={look(t)} since={since(t)} waiting={t.waiting} size={17} />
       <div className="cresce">
         <b>{t.title}</b>
         {more && !over && <Now text={t.progress ?? 'começando'} />}
         {sum && over && <span className="agora">{sub(t)}</span>}
       </div>
-      <span className="tempo">{!over && elapsed(now - t.started_at)}</span>
+      <span className="tempo">{!over && elapsed(now - since(t))}</span>
       {!over && t.stop && (
         <button className="parar" aria-label={`parar ${t.title}`} title="Parar" onClick={() => send(t.stop!)}>
           <Icon n="parar" size={12} />
