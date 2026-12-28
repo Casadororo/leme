@@ -165,6 +165,9 @@ test('o que o trabalho acabou de dizer não se repete na linha do que ele faz ag
     await expect(page.getByTestId('ficha').locator('.resposta .text').last()).toContainText('Certo: crio o índice único')
     await expect(page.getByTestId('escrevendo')).toHaveText('trabalhando…')
     await expect(page.getByTestId('escrevendo').locator('.timao')).toHaveClass(/gira/)
+    // Um passo novo volta a aparecer.
+    fs.appendFileSync(transcript, line('assistant', 'a3', Date.now(), 'Passo 2: conferir o que sobrou no lote.'))
+    await expect(page.getByTestId('escrevendo')).toHaveText('conferir o que sobrou no lote.', { timeout: 15_000 })
   } finally {
     await close()
     await removeDir(demo)

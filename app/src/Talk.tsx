@@ -298,7 +298,7 @@ export function Answering({ t, talk, answer }: { t?: Task; talk: Told[]; answer:
   if (t?.state === 'rodando' || (mine && last.read === null)) {
     const doing = !(mine && last.read === null) && t?.progress
     const start = doing && doing.replace(/\s*…$/, '')
-    const told = start && talk.some((m) => m.from !== null && m.text.replaceAll('**', '').includes(start))
+    const told = start && talk.filter((m) => m.from !== null).at(-1)?.text.replaceAll('**', '').includes(start)
     return (
       <p className="passo" data-testid="escrevendo" role="status">
         <Helm on={!doing || !!told} />
