@@ -93,7 +93,7 @@ pub fn skipped(v: &Value) -> String {
         _ => {}
     }
     match out.is_empty() {
-        true => "passando pelas regras do repositório".into(),
+        true => "passando por cima das regras do repositório".into(),
         false => out.join(" e "),
     }
 }
@@ -405,7 +405,7 @@ pub mod tests {
                 json!({"statusCheckRollup": [{"status": "QUEUED"}]}),
                 "com o CI ainda rodando",
             ),
-            (json!({}), "passando pelas regras do repositório"),
+            (json!({}), "passando por cima das regras do repositório"),
         ] {
             assert_eq!(skipped(&v), want);
         }

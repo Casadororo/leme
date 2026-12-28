@@ -620,7 +620,7 @@ pub fn rest(cfg: &Config, s: &Saved) -> Option<String> {
                 true => l,
                 // A frase do núcleo tem de chegar inteira: corta-se o que vem antes.
                 false => {
-                    let room = TOLD_CHARS.saturating_sub(l.chars().count() + 2);
+                    let room = TOLD_CHARS.saturating_sub(l.chars().count() + 3);
                     format!("{} {l}", crate::context::cut(&text, room))
                 }
             };

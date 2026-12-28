@@ -104,8 +104,20 @@ pub fn button(held: &[Grant]) -> Option<String> {
     line(held).filter(|_| held.iter().any(|g| g.acao == BYPASS))
 }
 
-/// Como as frases do núcleo começam. Um parágrafo assim nunca se lê como ordem dele.
-const CORE: [&str; 2] = ["Libero: ", "Fazer o merge com bypass "];
+/// Uma frase de [`line`]. Um parágrafo assim nunca se lê como ordem dele; o que ele escreve parecido, sim.
+fn core(p: &str) -> bool {
+    let bypass = p
+        .strip_prefix("Fazer o merge com bypass ")
+        .is_some_and(|r| {
+            let (what, tail) = r.trim_end().split_once(" (").unwrap_or((r.trim_end(), ""));
+            let words = what.split(' ').count();
+            let pr =
+                words == 2 && what.starts_with("de ") && what.contains('/') && what.contains('#');
+            let own = words == 7 && what.starts_with("do PR que ele abrir em ");
+            (pr || own) && (tail.is_empty() || tail.ends_with(')'))
+        });
+    bypass || p.starts_with("Libero: ")
+}
 
 /// O pedido de bypass no cartão de merge da conversa principal, que ainda pede o nome do PR digitado: vale
 /// qualquer jeito de dizer, menos negado, perguntado ou citado.
@@ -301,6 +313,8 @@ fn words(text: &str, repo: &str) -> Vec<String> {
 
 /// «com bypass», «sem esperar aprovação»: viram uma palavra só, para o «sem» delas não contar como dúvida.
 const SKIP: &str = "com-bypass";
+/// Marca, numa proibição de [`orders`], a frase que nega ou adia, e não só cita.
+const NOT: &str = "não";
 
 fn bypass_words(w: Vec<String>) -> Vec<String> {
     let mut text = format!(" {} ", w.join(" "));
@@ -420,7 +434,14 @@ fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
             let put_off = place && any("depois");
             if cited && (doubt || stops) || put_off || any(name) && !aside || *act == MERGE && at_pr
             {
-                out.push((false, grant(act, repo)));
+                let mais = if doubt || stops { NOT } else { "" };
+                out.push((
+                    false,
+                    Grant {
+                        mais: mais.into(),
+                        ..grant(act, repo)
+                    },
+                ));
             }
         }
         if (any("bypass") || any(SKIP)) && (doubt || stops) {
@@ -496,7 +517,10 @@ fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
 /// As palavras do operador proíbem o merge? O cartão «Melhorar o leme» o traz sem ele precisar dizer.
 pub fn no_merge(words: &str) -> bool {
     let all = orders(words, "").into_iter();
-    let last = all.rev().find(|(_, g)| merges(g));
+    // O «não faz bypass» sozinho não tira o merge.
+    let last = all
+        .rev()
+        .find(|(yes, g)| g.acao == MERGE || (*yes && g.acao == BYPASS));
     last.is_some_and(|(yes, _)| !yes)
 }
 
@@ -527,14 +551,17 @@ pub fn hear(c: &mut Contract, words: &str) {
     c.seguro.clear();
     let typed: Vec<&str> = words
         .split("\n\n")
-        .filter(|p| !p.starts_with(crate::tasks::REST) && !CORE.iter().any(|c| p.starts_with(c)))
+        .filter(|p| !p.starts_with(crate::tasks::REST) && !core(p))
         .collect();
     if c.repo.is_empty() {
         return;
     }
-    for (yes, g) in orders(&typed.join("\n\n"), &c.repo) {
-        // O que proíbe o merge proíbe o bypass.
-        let gone = |x: &Grant| x.acao == g.acao || (!yes && g.acao == MERGE && x.acao == BYPASS);
+    let all = orders(&typed.join("\n\n"), &c.repo);
+    let remerges = all.iter().any(|(yes, g)| *yes && merges(g));
+    for (yes, g) in all {
+        // O que proíbe o merge proíbe o bypass. O «faz o merge» repetido não: ele só cita.
+        let drops = !yes && g.acao == MERGE && (g.mais == NOT || !remerges);
+        let gone = |x: &Grant| x.acao == g.acao || (drops && x.acao == BYPASS);
         c.pode.retain(|x| !gone(x) || (yes && !same(x, &g)));
         if yes {
             c.pode.push(g);
@@ -1864,7 +1891,7 @@ impl Shell<'_> {
         let v = match seen {
             Some(Ok(v)) if any => v,
             // Sem resposta do GitHub e sem o número, não há nem o que mostrar a ele.
-            Some(Err(_)) if n.is_none() => {
+            Some(Err(_)) if n.is_none() || any => {
                 return Err(wrong(
                     "não consegui conferir no GitHub de qual PR é este merge. Tente de novo uma vez, com o número do PR.",
                 ));
@@ -2588,6 +2615,32 @@ mod tests {
 
     /// O clique no botão libera só aquilo, e a frase do núcleo nunca se lê como ordem: o nome de um check vem do
     /// repositório.
+    #[test]
+    fn a_repeated_merge_order_keeps_the_bypass_and_a_refusal_takes_it() {
+        let after = |said: &str| {
+            let mut c = contract(&[grant(BYPASS, "acme/loja")]);
+            hear(&mut c, said);
+            c.pode.iter().any(|g| g.acao == BYPASS)
+        };
+        for said in [
+            "usa a opção B e faz o merge",
+            "sim, leva até o merge",
+            "Fazer o merge com bypass do #12",
+        ] {
+            assert!(after(said), "{said}");
+        }
+        for said in [
+            "não faz o merge",
+            "o merge eu faço",
+            "Fazer o merge com bypass não. Espera a revisão.",
+        ] {
+            assert!(!after(said), "{said}");
+        }
+        assert!(!no_merge("o botão tem de aparecer. Não faz bypass"));
+        assert!(!no_merge("não quero que o leme segure o bypass"));
+        assert!(no_merge("não faz o merge com bypass"));
+    }
+
     #[test]
     fn the_button_grants_the_bypass_and_is_never_read_as_an_order() {
         let held = Grant {
