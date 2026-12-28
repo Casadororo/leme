@@ -711,7 +711,7 @@ no `config.toml` (`comando_stt`, sem shell) e nunca vê o cartão.
 
 #### Começar um trabalho num repositório
 
-![O operador pede um trabalho na loja: o leme responde que começou, e o trabalho entra na barra, com o que faz agora e os quatro passos do plano](docs/trabalho.png)
+![O operador pede um trabalho na loja: a mensagem diz «virou trabalho», com «Parar» ao lado, o leme responde que começou, e o trabalho entra na barra, com o que faz agora e os quatro passos do plano](docs/trabalho.png)
 
 - Peça na conversa («começa um trabalho na loja para corrigir a importação»): o cérebro escreve o
   briefing e o leme começa o trabalho na pasta do repositório (`repos.toml`), com o modelo e o

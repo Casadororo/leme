@@ -7,6 +7,7 @@ import { Icon, KIND_ICON } from './icons'
 import { Mark } from './Mark'
 import { Moves } from './Mover'
 import { ASKS, OpenLink, Summary, and, count, ended, kindOf, named, sub, tally, toldState } from './pieces'
+import { gist } from './markdown'
 import type { Task } from './protocol/Task'
 import type { Told } from './protocol/Told'
 import type { Does } from './Talk'
@@ -47,7 +48,7 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
   }
   if (t.kind === 'analise') {
     // Por que acabou, em palavras: o limite que parou o pedido, ou «parada» (o operador) e «falhou».
-    const why = t.summary ?? (t.state === 'parado' ? 'parada' : t.state === 'falhou' ? 'falhou' : '')
+    const why = (t.summary && gist(t.summary)) ?? (t.state === 'parado' ? 'parada' : t.state === 'falhou' ? 'falhou' : '')
     return (
       <p className={`nota analise r-${look(t)}`} data-testid={id} data-m={`t:${t.id}`} data-home="conversa" data-from={`l:${t.id}`}>
         {[`Análise «${t.title}» no ${t.place}`, why].filter(Boolean).join(' · ')}
@@ -59,7 +60,7 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
       <button className={`linha r-${look(t)}`} data-testid={id} data-m={`t:${t.id}`} data-home="conversa" data-from={`l:${t.id}`} aria-expanded={false} onClick={() => (setOn(true), moves())}>
         <Mark look={look(t)} since={since(t)} waiting={t.waiting} size={18} />
         <b>{t.title}</b>
-        <span>{t.summary ?? named(t.kind, t.state)}</span>
+        <span>{t.summary ? gist(t.summary) : named(t.kind, t.state)}</span>
         <Icon n="baixo" size={14} className="abre" />
       </button>
     )

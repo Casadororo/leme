@@ -105,12 +105,13 @@ button.parar:hover { color: var(--fail); background: var(--fail-soft); }
 .mais { color: var(--ok); }
 .menos { color: var(--fail); }
 .partes { display: grid; gap: 5px; }
-.partes li { display: flex; align-items: baseline; gap: 8px; }
-.partes .ic { align-self: flex-start; margin-top: 3.5px; }
+/* A nota segue o texto e quebra com ele: em colunas, uma nota longa espremia o item numa palavra por linha. */
+.partes li { position: relative; padding-left: 22px; }
+.partes .ic { position: absolute; left: 0; top: 3.5px; }
 .partes .ok .ic { color: var(--ok); }
 .partes .falta { color: var(--warn); }
 .partes .falta span { font-weight: var(--medium); }
-.partes em { font-style: normal; font-size: var(--t-s); }
+.partes em { font-style: normal; font-size: var(--t-s); margin-left: 8px; }
 .prs { display: grid; grid-template-columns: minmax(0, 1fr); }
 .pr { display: flex; align-items: center; gap: 9px; font-size: var(--t-s); min-height: 30px; }
 .pr i { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }

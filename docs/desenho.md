@@ -303,7 +303,7 @@ núcleo sabe e o modelo não:
 | as análises na pasta abertas | quando há |
 | o que mudou nos PRs abertos (só os nomes) | quando o vigia viu mudança |
 | a pergunta e o resultado inteiro | só na primeira mensagem da conversa de uma tarefa (`/abrir`) |
-| a linha de formato (`chat::FORMATO`), e `THOUGHT` depois de um turno que pensou a fundo | toda mensagem |
+| `THOUGHT` | depois de um turno que pensou a fundo |
 
 **O índice das regras.** A sessão sobe na `run/` e não veria o que o Claude Code carrega da pasta de
 um repositório, e um processo do operador citado pelo nome não diz de que repositório é. Por isso o
@@ -357,12 +357,10 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   só lê («vou ler o card») sai apagada e menor, e várias seguidas viram um parágrafo; é só
   aparência: a leitura automática e a memória levam tudo. O hub do `leme serve` não guarda os pedaços para quem liga depois. Interrompido no meio
   de um bloco, o que já tinha chegado vira o texto do turno.
-- **O formato do leme:** `diretrizes/sessao.md` diz como responder (uma a três frases, sem títulos sem pedido de
-  análise, sem contar o caminho) e que esse formato vence qualquer outro. A conta do operador pode
-  forçar um estilo de resposta no Claude Code (um plugin ligado pelas configurações gerenciadas da
-  organização); nem o `outputStyle` do `--settings`, nem o `--system-prompt` o tiram, e o
-  `--safe-mode` o tira junto com o MCP do leme (`docs/medidas.md`, seção 8). Por isso o núcleo
-  fecha cada mensagem à sessão com uma linha de formato (`chat::FORMATO`), perto da pergunta. A flag não muda custo nem cache
+- **O jeito de conversar:** `diretrizes/sessao.md` descreve como um colega age (um parágrafo curto, sem
+  título, também quando algo quebrou) e diz que molde de fora não vale. A sessão sobe com `--restricted`, que
+  não lê as configurações do usuário: o estilo de resposta e os hooks dos plugins da conta não chegam (conferido
+  no registro da sessão, Claude Code 2.1.358), e nada se acrescenta ao fim das mensagens. A flag não muda custo nem cache
   (`docs/medidas.md`, seção 5): a primeira palavra chega em ~1 s em vez de no fim da resposta.
 - **O chat nunca trava (fase 4.1):** cada turno roda numa thread do núcleo, com o processo do modelo
   fora do pool enquanto roda; o motor segue recebendo mensagens. Uma mensagem para outra frente
@@ -605,7 +603,9 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   as palavras dele no turno, e o núcleo confere (`order::work`; as condições estão em
   `.claude/rules/seguranca.md`, «Quando a palavra do operador basta»). Sem isso, a ferramenta recusa e
   nada vira cartão: a ideia do leme é uma frase de oferta no fim da resposta. Com texto de
-  terceiros na conversa, vira cartão com o briefing e o Enter. O que um impedimento de fora segura (a pasta fechada, o
+  terceiros na conversa, começa direto só a ordem completa dele (`order::his`: uma leitura à parte, sem
+  ferramentas, que vê só o que ele escreveu), com as palavras dele como pedido e o que o cérebro escreveu como
+  contexto não conferido; o resto vira cartão com o briefing e o Enter. O que um impedimento de fora segura (a pasta fechada, o
   CLI que falhou) também fica num cartão, que é o pedido esperando: o núcleo o lembra ao cérebro a cada
   mensagem (`order::reminder`), e só o cérebro, ou o Enter, o começa. O evento `trabalho` («comecei «x» no
   dono/repo», a frente) vai ao livro e à conversa, e o trabalho vira a tarefa

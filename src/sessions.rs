@@ -1402,14 +1402,14 @@ pub fn ask(cfg: &Config, args: &Value, open: bool) -> Res<String> {
         crate::requests::link(&c, from.as_deref(), &task, "seguido", "");
         let pics = match t["imagens"].as_array().is_some_and(|l| !l.is_empty()) {
             true => {
-                " As imagens deste turno não vão a ela agora, só as palavras: se ela precisa delas, \
-                      diga isso a ele, e mande-as com seguir_analise quando ela acabar."
+                " As imagens deste turno não vão a ela agora, só as palavras: se ela precisa delas, ele tem \
+                    de saber, e elas vão com seguir_analise quando ela acabar."
             }
             false => "",
         };
         return Ok(format!(
-            "a análise «{}» está trabalhando e lê na próxima pausa as palavras do operador («{quote}»). \
-             Diga isso a ele numa frase.{pics}",
+            "a análise «{}» está trabalhando e lê na próxima pausa as palavras do operador \
+                («{quote}»).{pics}",
             s.subject
         ));
     }
@@ -1438,9 +1438,8 @@ pub fn ask(cfg: &Config, args: &Value, open: bool) -> Res<String> {
     )?;
     Ok(format!(
         "a análise {} «{}» começou no {} e roda fora da conversa. Quando ela acabar, o leme abre outro \
-         turno deste mesmo pedido com o resultado, e é nele que você responde. Se não há mais nada a \
-         fazer agora, termine com uma frase que diga o que ela vai ver. Não espere por ela, não diga \
-         quando ela acaba e não refaça aqui o que ela vai fazer.",
+         turno deste mesmo pedido com o resultado, e é nele que você responde. Quanto ela demora não se \
+             sabe: não espere por ela nem refaça aqui o que ela vai fazer.",
         s.id, s.subject, s.repo
     ))
 }
@@ -1589,11 +1588,10 @@ fn brought(cfg: &Config, s: &Session, reply: &Result<Reply, String>, at: i64) ->
         out += "[leme · esta análise roda sem a web, porque a conversa já leu texto de outras pessoas. Se \
                 faltou algo da web, use aprofundar com web; não peça a ela]\n";
     }
-    out += "Responda ao operador na sua voz, como o leme, direto: o que ela encontrou e entregou \
-            (o SQL, os números, o caminho dos arquivos) e o que não foi verificado. Se a conversa já \
-            foi para outro assunto, comece dizendo de qual pedido é a resposta. Não cole a resposta \
-            dela inteira e não fale de como ela roda. Se ela deixou sem conferir algo que dá para \
-            conferir, peça a ela com seguir_analise.";
+    out += "Ele quer o que ela encontrou e entregou (o SQL, os números, o caminho dos arquivos) e o que \
+        ficou sem verificar, e não a resposta dela inteira. Se a conversa já foi para outro assunto, comece \
+        dizendo de qual pedido é. O que ela deixou sem conferir e dá para conferir, peça a ela com \
+        seguir_analise.";
     out += if cfg.backend == crate::config::Backend::Agy {
         " Neste provedor o leme não muda código: a mudança vai escrita na resposta, para o \
          operador aplicar."

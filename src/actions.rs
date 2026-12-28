@@ -839,9 +839,17 @@ pub fn contaminate(cfg: &Config) -> Res<()> {
 /// Marca contaminado o turno do arquivo `path` (`turn_file`), e a conversa dele, já: um núcleo que cai
 /// no meio do turno a retoma com o texto dentro.
 pub fn contaminate_at(path: &Path) -> Res<()> {
+    taint(path, true)
+}
+
+/// `outside`: o turno leu de fora (Slack, card, web, PR) e não só a memória. Só o aviso do cartão olha isso.
+fn taint(path: &Path, outside: bool) -> Res<()> {
     let mut session = String::new();
     edit_turn(path, |t| {
         t["contaminado"] = true.into();
+        if outside {
+            t["fora"] = true.into();
+        }
         // Com outra origem no turno, a conferência deixa de ser a única (`check_needs_enter`).
         t["so_conferencia"] = false.into();
         session = t["sessao"].as_str().unwrap_or_default().into();
@@ -872,7 +880,7 @@ pub fn contaminate_as(cfg: &Config, what: Kept) -> Res<()> {
     match what {
         Kept::Clean => Ok(()),
         Kept::Checks => contaminate_by_check(cfg),
-        Kept::Others => contaminate(cfg),
+        Kept::Others => taint(&turn_path(cfg), false),
     }
 }
 
@@ -944,6 +952,8 @@ pub struct Proposal {
     pub args_hash: String,
     pub rationale: String,
     pub contaminated: bool,
+    /// O turno que escreveu o texto leu mensagens de fora, e não só a memória (`taint`).
+    pub outside: bool,
     /// O operador pediu a ação com as palavras dele no turno em que ela nasceu.
     pub asked: bool,
     pub status: String,
@@ -991,8 +1001,8 @@ pub fn record(
         ("trabalho" | "liberar", Some(id)) => Some(id.to_string()),
         _ => crate::order::asker(&t, ""),
     };
-    let pre = json!({"contaminado": contaminated, "turno": t["at"], "pedido": asked, "espera": true,
-        "de": from, "sessao": t["sessao"]});
+    let pre = json!({"contaminado": contaminated, "fora": t["fora"] == true, "turno": t["at"],
+        "pedido": asked, "espera": true, "de": from, "sessao": t["sessao"]});
     let tx = db::write(c)?;
     // Na mesma gravação: dos dois turnos que propõem ao mesmo tempo, um vê o do outro.
     let twins = beside(&tx, &t, kind)?;
@@ -1070,6 +1080,10 @@ pub fn get(c: &Connection, id: i64) -> Res<Proposal> {
                 args_hash: r.get(3)?,
                 rationale: r.get(4)?,
                 contaminated: pre["contaminado"] == true,
+                // Um cartão de antes deste campo avisa como avisava.
+                outside: pre["fora"]
+                    .as_bool()
+                    .unwrap_or(pre["contaminado"] == true),
                 asked: pre["pedido"] != false,
                 status: r.get(6)?,
                 at: pre["turno"].as_i64().unwrap_or(0),
@@ -2066,6 +2080,26 @@ mod tests {
         decide(&c, &cfg, second, "recusada").unwrap();
         turn("geral", "d", old);
         put("card", "o frete").unwrap();
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O aviso do cartão é do que se leu de fora: a memória marca a conversa e não o acende (`outside`).
+    #[test]
+    fn the_notice_is_for_what_came_from_outside_and_the_mark_stays_for_memory() {
+        let cfg = config("actions-de-fora");
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        for (n, (read, outside)) in [(false, false), (true, true)].into_iter().enumerate() {
+            open_turn(&cfg, "pedidos", "avisa o time").unwrap();
+            contaminate_as(&cfg, Kept::Others).unwrap();
+            if read {
+                contaminate(&cfg).unwrap();
+            }
+            let args = json!({"canal": "C1", "texto": format!("bom dia {n}")});
+            let id = propose(&c, &cfg, "envio", &args, "", true).unwrap();
+            let p = get(&c, id).unwrap();
+            assert_eq!((p.contaminated, p.outside), (true, outside));
+        }
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
