@@ -767,6 +767,10 @@ fn demo_session() -> Res<()> {
                 &json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":format!("t{k}"),"content":"ok"}]}}).to_string(),
             );
         }
+        // O teste segura a resposta, para ela chegar depois da mensagem que ele manda no meio.
+        while pwd.with_file_name("segura-a-analise").exists() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         demo_out(
             &json!({"type":"assistant","message":{"id":format!("b{k}"),"content":[{"type":"text","text":said}]}}).to_string(),
         );
