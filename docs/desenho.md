@@ -811,7 +811,7 @@ nele, rodar de novo o CI, e ler card, PR, Slack e log.
 **De onde vem a permissão.** Das palavras do operador, lidas pelo núcleo (`outward::hear`) no pedido e em cada
 mensagem dele ao trabalho, com a ação e o alvo (`pode`, no contrato). O briefing que o cérebro escreve, os itens e o
 que uma ferramenta devolveu não liberam nada. No cartão «Melhorar o leme», a permissão é a do cartão: o merge do PR que o
-trabalho abrir.
+trabalho abrir, a não ser que o operador o proíba no pedido ou na frase, e aí o cartão diz que vai só até o PR.
 
 «Faz o deploy» é uma ordem e também uma descrição («o CI faz o deploy»), e nenhuma regra de leitura separa as duas
 sempre: duas revisões furaram uma gramática feita para isso. Então só estas frases liberam, inteiras, e o resto não
@@ -827,10 +827,13 @@ se interpreta:
 | «não faz o merge» | nada: a permissão que havia sai |
 
 O número de um PR em outra frase não conta. Com «não», «sem», «se», «quando», «só», «antes», «mas», «depois que», «eu»,
-«meu», «espera a Ana» ou uma pergunta, a frase não libera nada. **Aqui a dúvida tira:** se ela cita a ação, a permissão que
-havia sai («o merge eu faço», «para antes do merge», «não manda pra produção»). O que o operador cola também não libera: o que está
-entre aspas, num bloco de código, com `>`, depois de «a Ana disse:» ou no parágrafo depois de uma linha que acaba em
-dois-pontos.
+«meu», «espera a Ana» ou uma pergunta, a frase não libera nada. **Citar o merge ou o deploy de outro jeito tira a permissão que
+havia** («o merge eu faço», «nada de deploy», «faz o merge amanhã»), e parar no PR também («leva só até o PR»). Ficam de fora a
+pergunta, o que vem «depois do merge» e o conflito de merge.
+
+O que o operador cola não libera: o que está entre aspas, num bloco de código, com `>`, depois de «a Ana disse:» ou no
+parágrafo depois de uma linha que acaba em dois-pontos. Dali até o fim da mensagem, só vale o merge do PR do próprio
+trabalho, porque ninguém sabe onde a colagem acaba.
 
 O que não casa custa um clique no fim, mesmo quando era uma ordem («faz o deploy», sem dizer onde). Mensagem, card, e-mail,
 release, tag e escrita na branch principal nunca saem do texto: só do clique. As frases, dos dois lados, estão nos testes

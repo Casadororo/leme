@@ -5026,10 +5026,13 @@ fn card_out(p: &actions::Proposal) -> Res<Out> {
         cancelable: actions::cancelable(&p.kind),
         tier_label: match p.kind.as_str() {
             "liberar" => "muda a sua configuração".into(),
-            "trabalho" if crate::improve::is(&p.args) => {
-                "vai até o fim sem perguntar de novo; publicar a versão nova continua com você"
-                    .into()
+            "trabalho" if crate::improve::is(&p.args) => match crate::improve::merges(&p.args) {
+                true => {
+                    "vai até o fim sem perguntar de novo; publicar a versão nova continua com você"
+                }
+                false => "vai até o PR; o merge e a versão nova continuam com você",
             }
+            .into(),
             _ => actions::tier_words(t).into(),
         },
         opens: p.args["rotulo"].as_str().and_then(actions::clean_label),

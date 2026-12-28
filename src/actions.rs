@@ -1296,11 +1296,13 @@ pub fn edit_text(c: &Connection, cfg: &Config, id: i64, text: &str) -> Res<()> {
         a["texto"] = text.as_str().into();
         // Só o trabalho tem as palavras; os itens já somem na primeira edição.
         if a["palavras"].is_string() {
-            // O que o trabalho pode sai do texto novo, e o cartão o mostra antes do Enter. No «Melhorar o leme»,
-            // quem diz é o cartão, e não a frase.
+            // O que o trabalho pode sai do texto novo, e o cartão o mostra antes do Enter. O «Melhorar o leme» já traz
+            // o merge, e a frase só o tira.
             if !crate::improve::is(a) {
                 let may = crate::outward::granted(&text, a["repo"].as_str().unwrap_or_default());
                 a["pode"] = json!(may);
+            } else if crate::outward::no_merge(&text) {
+                a["pode"] = json!([]);
             }
             (a["itens"], a["palavras"]) = (Value::Null, text.into());
         }

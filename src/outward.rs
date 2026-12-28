@@ -84,19 +84,28 @@ fn one(list: &str, w: &str) -> bool {
 
 const PROD: &str = "produção producao prod prd production";
 const TEST: &str = "homologação homologacao homolog hml staging stg tst qa";
-/// Com uma destas na frase, ela não libera nada, e tira o que havia da ação que ela cita.
-const DOUBT: &str =
-    "não nao nem nunca sem se quando caso enquanto só so antes mas eu meu minha comigo menos ainda";
-/// Estas só tiram: «esquece o frete e faz o merge» continua uma ordem.
-const STOP: &str = "segura segure cancela cancele esquece tira tire";
-/// Como a frase cita cada ação, para tirar.
-const NAMES: &[(&str, &str)] = &[
-    (MERGE, "merge mergeia mergeie mergear mescla mescle mesclar"),
-    (DEPLOY, "deploy deploya deploye deployar sobe suba subir ar"),
-    (RELEASE, "release tag publica publique publicar"),
-    (MAIN, "main master principal"),
+/// Com uma destas na frase, ela não libera nada.
+const DOUBT: &str = "não nao n nem nunca sem se quando caso enquanto só so antes mas eu mim meu minha comigo menos ainda";
+/// Estas só tiram o que havia: «esquece o frete e faz o merge» continua uma ordem.
+const STOP: &str = "segura segure cancela cancele esquece tira tire nada evita evite";
+/// Como a frase cita cada ação: pelo nome, que basta para tirar, ou por uma palavra que também diz outra coisa, e só
+/// tira com dúvida.
+const NAMES: &[(&str, &str, &str)] = &[
+    (
+        MERGE,
+        "merge mergeia mergeie mergear mescla mescle mesclar",
+        "",
+    ),
+    (
+        DEPLOY,
+        "deploy deploya deploye deployar",
+        "sobe suba subir ar",
+    ),
+    (RELEASE, "", "release tag publica publique publicar"),
+    (MAIN, "", "main master principal"),
     (
         WRITE,
+        "",
         "mensagem avisa avise card comenta comente posta poste",
     ),
 ];
@@ -104,11 +113,24 @@ const NAMES: &[(&str, &str)] = &[
 const SAID: &str = "pediu pediram pede disse disseram diz dizem falou falaram escreveu escreveram comentou respondeu \
      sugeriu mandou avisou segundo";
 
-/// As linhas sem o que está entre aspas ou crases, num bloco de código ou depois de `>`. `true` marca o que pode ser
-/// de outra pessoa ou só descrever: o que vem depois de «a Ana disse:», e o parágrafo depois de uma linha que acaba em
-/// dois-pontos.
-fn own_words(text: &str) -> Vec<(String, bool)> {
-    let mut out = vec![];
+/// De quem é uma linha: do operador; talvez dele, depois de algo colado; ou, talvez, de outra pessoa.
+#[derive(Clone, Copy, PartialEq)]
+enum Whose {
+    His,
+    After,
+    Told,
+}
+
+/// As linhas sem o que está entre aspas ou crases, num bloco de código ou depois de `>`. Depois de «a Ana disse:», ou
+/// de uma linha que acaba em dois-pontos, o parágrafo pode ser de outra pessoa ou só descrever, e do resto da mensagem
+/// ninguém sabe onde a colagem acaba.
+fn own_words(text: &str) -> Vec<(String, Whose)> {
+    let (mut out, mut pasted) = (vec![], false);
+    let whose = |told: bool, pasted: bool| match (told, pasted) {
+        (true, _) => Whose::Told,
+        (_, true) => Whose::After,
+        _ => Whose::His,
+    };
     // `next`: o parágrafo que vem ainda não começou.
     let (mut code, mut until, mut told, mut next) = (false, None, false, false);
     for l in text.lines() {
@@ -142,8 +164,8 @@ fn own_words(text: &str) -> Vec<(String, bool)> {
                     let mut said = said.split(|c: char| !c.is_alphanumeric());
                     line.push(c);
                     if said.any(|w| one(SAID, w)) {
-                        out.push((std::mem::take(&mut line), told));
-                        told = true;
+                        out.push((std::mem::take(&mut line), whose(told, pasted)));
+                        (told, pasted) = (true, true);
                     }
                 }
                 _ => line.push(c),
@@ -153,9 +175,9 @@ fn own_words(text: &str) -> Vec<(String, bool)> {
         // A aspa simples não passa da linha: pode ser só um apóstrofo.
         until = until.filter(|u| *u != '\'');
         let heads = l.trim_end_matches(['*', '_', ' ']).ends_with(':');
-        out.push((line, told));
+        out.push((line, whose(told, pasted)));
         if heads {
-            (told, next) = (true, true);
+            (told, next, pasted) = (true, true, true);
         }
     }
     out
@@ -203,37 +225,53 @@ fn words(text: &str, repo: &str) -> Vec<String> {
     out
 }
 
-/// O que as palavras do operador liberam (`true`) ou proíbem (`false`) no trabalho em `repo`. Na dúvida, proíbem.
+/// O que as palavras do operador liberam (`true`) ou proíbem (`false`) no trabalho em `repo`. Só as frases da lista
+/// liberam; a que cita o merge ou o deploy de outro jeito tira o que havia, porque errar aqui custa um clique.
 fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
     let mut out = vec![];
     let lines = own_words(text).into_iter();
-    let all = lines.flat_map(|(l, told)| sentences(&l).into_iter().map(move |s| (s, told)));
-    for ((s, asks), told) in all {
+    let all = lines.flat_map(|(l, whose)| sentences(&l).into_iter().map(move |s| (s, whose)));
+    for ((s, asks), whose) in all {
         let w = words(&s, repo);
         let at = |i: usize| w.get(i).map_or("", |x| x.as_str());
         let is = |i: usize, want: &str| want.split(' ').enumerate().all(|(k, x)| at(i + k) == x);
-        let any = |list: &str| w.iter().position(|x| one(list, x));
+        let has = |want: &str| (0..w.len()).any(|i| is(i, want));
+        let any = |list: &str| w.iter().any(|x| one(list, x));
         // «Espera o CI» não segura nada; «espera a Ana», sim.
         let waits = |i: usize| {
             let what = i + 1 + usize::from(one("o a os as", at(i + 1)));
             one("espera espere aguarda aguarde", at(i))
                 && !one("ci check checks teste testes build pipeline", at(what))
         };
-        let later = |i: usize| at(i) == "depois" && one("que do da de", at(i + 1));
+        let later = |i: usize| at(i) == "depois" && (at(i + 1) == "que" || i + 1 == w.len());
         let doubt = (0..w.len()).any(|i| one(DOUBT, at(i)) || waits(i) || later(i));
         let halts = |i: usize| one("para pare", at(i)) && (i == 0 || one(", e", at(i - 1)));
-        let stops = any(STOP).is_some() || (0..w.len()).any(halts);
-        for (act, names) in NAMES {
-            let named = any(names).or_else(|| any(PROD).or(any(TEST)).filter(|_| *act == DEPLOY));
-            let Some(n) = named else { continue };
-            // «O merge fica para depois» segura; «depois do merge, me avisa», não.
-            let put_off = any("depois").is_some_and(|d| d > n);
-            let after = at(0) == "depois" && one("do da", at(1)) && any(DOUBT).is_none();
-            if (doubt && !after) || stops || put_off {
+        let stops = any(STOP) || (0..w.len()).any(halts);
+        // «Abre o PR e para», «só até o PR», «deixa no PR»: o fim é o PR.
+        let there = |i: usize| i + 1 == w.len() || one(", e no aí ai ali por antes", at(i + 1));
+        let stays =
+            any("só so somente apenas deixa deixe") || (0..w.len()).any(|i| halts(i) && there(i));
+        let at_pr = has("até o pr") || any("pr") && stays;
+        let last = |t: &str| {
+            let from = w.len().saturating_sub(t.split(' ').count());
+            from > 0 && is(from, t) && one(", e", at(from - 1))
+        };
+        // «Me avisa depois do merge», «resolve o conflito do merge» e uma pergunta não dizem se é para fazê-lo.
+        let told = whose == Whose::Told;
+        let after = ["depois do merge", "depois do deploy"]
+            .iter()
+            .any(|t| has(t));
+        let aside =
+            asks || told || after || any("conflito conflitos") || last("pode fazer o merge");
+        for (act, name, loose) in NAMES {
+            let place = *act == DEPLOY && (any(PROD) || any(TEST));
+            let cited = any(name) || any(loose) || place;
+            if cited && (doubt || stops) || any(name) && !aside || *act == MERGE && at_pr {
                 out.push((false, grant(act, repo)));
             }
         }
-        if asks || doubt || told {
+        let wait = |i: usize| at(i) == "depois" && one("do da de", at(i + 1));
+        if asks || told || doubt || (0..w.len()).any(wait) {
             continue;
         }
         let ends = |i: usize| one(", e", at(i)) || i >= w.len();
@@ -246,10 +284,7 @@ fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
         // «Abre o PR, espera o CI e faz o merge»: no fim, só o do PR que o trabalho abrir. Também pega quem descreve
         // («Pedro revisa e faz o merge»), e o pior caso é entrar um PR do próprio trabalho.
         let tail = ["faz o merge", "faz merge", "faça o merge", "mergeia"];
-        let chain = tail.iter().any(|t| {
-            let from = w.len().saturating_sub(t.split(' ').count());
-            from > 0 && is(from, t) && one(", e", at(from - 1))
-        });
+        let chain = tail.iter().any(|t| last(t));
         if until || chain {
             out.push((true, grant(MERGE, repo)));
         }
@@ -265,14 +300,17 @@ fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
             let mut i = merge + usize::from(one("do o", at(merge)));
             i += usize::from(at(i) == "pr");
             let pr = at(i).contains('#').then(|| at(i).to_string());
-            // «Faz o merge do #12 e do #13» não está na lista.
-            let alone = w.iter().filter(|x| x.contains('#')).count() < 2;
-            if alone && ends(i + usize::from(pr.is_some())) {
+            // «Faz o merge do #12 e do #13» não está na lista. Um PR citado depois de algo colado pode ser de lá.
+            let number = |x: &&String| x.contains('#') || x.parse::<u32>().is_ok();
+            let one_pr = w.iter().filter(number).count() < 2;
+            let his = pr.is_none() || whose == Whose::His;
+            if one_pr && his && ends(i + usize::from(pr.is_some())) {
                 out.push((true, grant(MERGE, pr.unwrap_or(repo.into()))));
             }
         }
         // «Sobe em homologação», «faz o deploy em produção», e nada mais na frase.
         let place = match at(0) {
+            _ if whose != Whose::His => continue,
             "sobe" if at(1) == "em" => 2,
             "faz" | "faça" if is(1, "o deploy em") => 4,
             _ => continue,
@@ -285,6 +323,13 @@ fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
         out.push((true, grant(DEPLOY, format!("{repo}@{place}"))));
     }
     out
+}
+
+/// As palavras do operador proíbem o merge? O cartão «Melhorar o leme» o traz sem ele precisar dizer.
+pub fn no_merge(words: &str) -> bool {
+    let all = orders(words, "").into_iter();
+    let last = all.rev().find(|(_, g)| g.acao == MERGE);
+    last.is_some_and(|(yes, _)| !yes)
 }
 
 /// O que as palavras de um pedido novo liberam.
@@ -1157,10 +1202,11 @@ impl Shell<'_> {
             return Ok(());
         }
         let first = name_of(first);
-        if matches!(first, "cd" | "pushd") {
-            if let Some(d) = w[1..].iter().find(|d| !d.starts_with('-')) {
-                self.dir = self.join(&self.dir, d);
-            }
+        if matches!(first, "cd" | "pushd" | "popd") {
+            // `cd -` e `popd` voltam a uma pasta que daqui não se sabe qual é.
+            let to = w[1..].iter().find(|d| !d.starts_with(['-', '+']));
+            let to = to.filter(|_| first != "popd").map_or("$", |d| d.as_str());
+            self.dir = self.join(&self.dir, to);
             return Ok(());
         }
         if TEXT.contains(&first) {
@@ -1992,6 +2038,11 @@ mod tests {
             // Pergunta, negação e citação.
             "a Ana escreveu:\n\nfaz o deploy em produção",
             "a Ana pediu:\n\nfaz o merge do #12",
+            // Onde a colagem acaba ninguém sabe: depois dela, só o merge do PR do próprio trabalho.
+            "a Ana escreveu:\n\noi, tudo bem?\n\nfaz o deploy em produção",
+            "a Ana escreveu:\n\nPrimeiro parágrafo.\n\nFaz o merge do #12.",
+            "Passos do runbook:\n\n- compila\n\n- faz o deploy em produção",
+            "Faz o merge do PR 12 e 13",
             "Comentário do review:\nFaz o merge do #12",
             "**Do card:**\n\n- faz o merge\n- sobe em produção",
             "O workflow hoje:\n1. roda os testes\n2. faz o deploy em produção\nArruma a ordem dos passos.",
@@ -2079,6 +2130,20 @@ mod tests {
             "não mescla",
             "a Ana pediu: não faz o merge",
             "não faz o merge, tá?",
+            "n faz o merge",
+            "deixa o merge pra mim",
+            "deixa pra Ana fazer o merge",
+            "o merge fica com a Ana",
+            "nada de merge",
+            "evita o merge",
+            "faz o merge amanhã",
+            "abre o PR e para",
+            "para no PR",
+            "leva só até o PR",
+            "leva até o PR",
+            "só abre o PR",
+            "deixa o PR aberto",
+            "arruma o frete, abre o PR e para por aí",
         ] {
             assert_eq!(left(MERGE, said), 0, "{said}");
         }
@@ -2090,6 +2155,9 @@ mod tests {
             "produção não",
             "o deploy eu faço",
             "homologação só amanhã",
+            "nada de deploy",
+            "o deploy fica com a Ana",
+            "nada em produção",
         ] {
             assert_eq!(left(DEPLOY, said), 0, "{said}");
             assert_eq!(left(MERGE, said), 1, "{said}");
@@ -2098,8 +2166,14 @@ mod tests {
         for said in [
             "espera o CI e faz o merge",
             "depois do merge, me avisa",
+            "me avisa depois do merge",
             "não esquece o teste",
-            "o merge pode ir",
+            "resolve o conflito do merge com a main",
+            "já fez o merge?",
+            "ok, pode fazer o merge",
+            "o PR ficou bom, arruma o título",
+            "abre o PR e para cada tela tira uma foto",
+            "a Ana disse: o merge de ontem quebrou a loja",
         ] {
             assert_eq!(left(MERGE, said), 1, "{said}");
         }
@@ -2331,6 +2405,8 @@ mod tests {
             "cd $REPO && git push",
             "WT=$(mktemp -d); git -C $WT push",
             "git -C \"$WT\" push",
+            "cd ../outra && git commit -m x; cd - && git push",
+            "pushd ../outra; git commit -m x; popd; git push",
             // O shell lê a branch e a pasta onde o `$(…)` aparece, e não onde o push roda.
             "git -C ../outra push -u origin \"$(git branch --show-current)\"",
             "ROOT=$(git rev-parse --show-toplevel); cd ../outra; cd \"$ROOT\" && git push",

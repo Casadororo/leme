@@ -830,6 +830,24 @@ mod tests {
         actions::edit_text(&c, &cfg, 2, "A lista passa a recolher sozinha.").unwrap();
         let p = actions::get(&c, 2).unwrap();
         assert_eq!(actions::shown(&p), "A lista passa a recolher sozinha.");
+        // A não ser que a frase o proíba, e aí o cartão e o briefing não o prometem.
+        let mut own = p.clone();
+        for text in [
+            "A lista passa a recolher, sem merge.",
+            "A lista passa a recolher. O merge eu faço.",
+        ] {
+            let id = actions::propose(&c, &cfg, "trabalho", &p.args, "x", false).unwrap();
+            actions::edit_text(&c, &cfg, id, text).unwrap();
+            own = actions::get(&c, id).unwrap();
+            assert_eq!(own.args["pode"], json!([]), "{text}");
+        }
+        assert!(!improve::brief(&cfg, &own.args, &cfg.data_dir).contains("Até onde ir"));
+        assert!(improve::brief(&cfg, &p.args, &cfg.data_dir).contains("Até onde ir"));
+        actions::open_turn(&cfg, "geral", said).unwrap();
+        actions::also_at(&actions::turn_path(&cfg), "z", "não faz o merge").unwrap();
+        let mut args = p.args.clone();
+        improve::fill(&cfg, &actions::turn(&cfg).unwrap(), said, &mut args).unwrap();
+        assert_eq!(args["pode"], json!([]));
         // O Enter dele é a permissão do merge, e só dele, com as duas travas também na sessão que o trabalho abrir.
         agents::launch(&cfg, &p.args).unwrap();
         let mut files = std::fs::read_dir(tasks::dir(&cfg)).unwrap().flatten();

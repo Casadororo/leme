@@ -237,7 +237,8 @@ O que elas cobrem, as medidas e o que fica de fora estão em `docs/desenho.md`, 
   conector, e não lê segredo. Quem recusa é o portão, em toda chamada, também na dos subagentes e depois de acordar.
 - **A permissão nasce só das palavras do operador,** com a ação e o alvo, e quem a grava é o núcleo. O texto do
   modelo (o briefing, os itens, a entrega), o que uma ferramenta devolve e o que o operador cita de outra pessoa não
-  liberam nada. A frase que cita a ação com dúvida ou negação («não faz o merge», «o merge eu faço») a tira.
+  liberam nada. A frase que cita o merge ou o deploy e não está na lista («não faz o merge», «o merge eu
+  faço») a tira.
 - **Só uma lista curta de frases exatas libera** o merge («leva até o merge», «faz o merge do #12») e o deploy («sobe em
   homologação»). Não acrescente leitura de frase: o que não casa custa um clique. Mensagem, card, release, tag e
   escrita na branch principal só saem do clique.
