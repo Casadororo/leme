@@ -2,9 +2,9 @@
 // O que sai é o que o ouvinte dos sons já classificou (`sound.ts`), nunca a conversa que volta ao abrir
 // ou recarregar. Por padrão, só com a janela fora de foco; com ela em foco, fica o som. Seguidas, elas
 // se juntam como os avisos da conversa («3 terminaram: 2 trabalhos e 1 pesquisa») até o operador
-// voltar à janela: uma notificação à vista por grupo, que a seguinte do grupo substitui. Quem a mostra
-// é o processo principal (o `Notification` do Electron), e o clique traz a janela para a frente no
-// primeiro do grupo (`Goto`).
+// voltar à janela, que as recolhe: uma notificação à vista por grupo, que a seguinte do grupo
+// substitui. Quem a mostra é o processo principal (o `Notification` do Electron), e o clique traz a
+// janela para a frente no primeiro do grupo (`Goto`).
 import { and, count, verb } from './pieces'
 import type { Settings } from './protocol/Settings'
 import type { Happened } from './sound'
@@ -41,13 +41,17 @@ function say(g: Group, p: Pile): [string, string] {
   return [head, p.names.join(' · ') + more]
 }
 
-/** Recebe cada acontecimento do ouvinte e pede a notificação ao processo principal (`show`). */
-export function notifier(settings: () => Settings | null, show: (n: Notice) => void) {
+/** Recebe cada acontecimento do ouvinte e pede a notificação ao processo principal (`show`); com
+ * `null`, pede que recolha as que estão à vista. */
+export function notifier(settings: () => Settings | null, show: (n: Notice | null) => void) {
   const piles = new Map<Group, Pile>()
   const changed = new Set<Group>()
   let timer = 0
-  // De volta à janela, o que se juntou já foi visto: a próxima começa de novo.
-  window.addEventListener('focus', () => piles.clear())
+  // De volta à janela, o que se juntou já foi visto: o que saiu some do sistema, e a próxima começa de novo.
+  window.addEventListener('focus', () => {
+    piles.clear()
+    show(null)
+  })
   const flush = () => {
     timer = 0
     for (const g of changed) {

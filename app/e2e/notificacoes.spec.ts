@@ -15,6 +15,12 @@ function notices(demo: string): Notice[] {
   return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []
 }
 
+/** As que o processo principal recolheu, pelo título. */
+function gone(demo: string): string[] {
+  const f = path.join(demo, 'notificacoes-recolhidas.txt')
+  return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n') : []
+}
+
 /** A janela sai de foco (true) ou volta a ele (false). Sem tela, ela nasce em foco e só o processo
  * principal a tira dele: a página finge o que o sistema faria. */
 async function away(page: Page, on: boolean) {
@@ -63,8 +69,11 @@ test('fora de foco, a pergunta, o cartão e a tarefa que terminou notificam; seg
     await page.waitForTimeout(500)
     await expect(page.locator('.nota.text')).toHaveCount(0)
 
-    // De volta à janela: em foco nada sai, nem a tarefa que termina.
+    // De volta à janela: a que estava à vista some do sistema (a primeira saiu quando a segunda a
+    // substituiu), e em foco nada sai, nem a tarefa que termina.
+    expect(gone(demo)).toEqual([ask.title])
     await away(page, false)
+    await expect.poll(() => gone(demo)).toEqual([ask.title, '2 precisam de você'])
     await question.getByRole('button', { name: 'Só as visíveis' }).click()
     await is(row(page, 'trabalho'), 'pronto', 30_000)
     await page.waitForTimeout(500)

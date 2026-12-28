@@ -304,7 +304,8 @@ function openOutside(url) {
 // A notificação do sistema que a tela pede (`notify.ts`): uma à vista por grupo, que a seguinte do
 // grupo substitui («3 terminaram»), sem som do sistema (o som é o do leme, nas configurações). O
 // clique traz a janela para a frente e leva a tela ao alvo. Cada uma fica guardada até a próxima do
-// grupo: solta, o coletor de lixo a levaria, e o clique com ela. No demo nenhuma sai na área de
+// grupo ou a volta à janela (`null`), que a recolhe: o Ubuntu a deixaria na lista dele para sempre.
+// Solta, o coletor de lixo a levaria, e o clique com ela. No demo nenhuma sai na área de
 // trabalho: o pedido vai para <demo>/notificacoes.txt, e <demo>/clicar-notificacao clica na última,
 // para os testes.
 const notices = new Map()
@@ -312,11 +313,15 @@ let lastNotice = null
 // Os servidores de notificação do Linux leem o texto como marcação (<b>, &amp;): no Linux o texto vai escapado.
 const plain = (s) => (win32 ? s : s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'))
 function notify(n) {
+  if (n === null) {
+    for (const note of notices.values()) note.close()
+    return notices.clear()
+  }
   if (!['precisa', 'terminou'].includes(n?.group) || typeof n.title !== 'string' || typeof n.body !== 'string') return
   if (!demo && !Notification.isSupported()) return
   notices.get(n.group)?.close()
   const note = demo
-    ? Object.assign(new EventEmitter(), { close() {} })
+    ? Object.assign(new EventEmitter(), { close: () => fs.appendFileSync(path.join(demo, 'notificacoes-recolhidas.txt'), `${n.title}\n`) })
     : new Notification({ title: n.title.slice(0, 200), body: plain(n.body.slice(0, 400)), silent: true })
   note.on('click', () => {
     show()
