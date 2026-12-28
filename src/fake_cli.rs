@@ -172,6 +172,14 @@ fn copy_turno_andamento(dest: &str) {
     let _ = fs::write(dest, content);
 }
 
+/// Espera o teste gravar `name` na pasta. O prazo só evita um processo órfão se o teste cair.
+fn wait_for(name: &str) {
+    let t = std::time::Instant::now();
+    while !Path::new(name).exists() && t.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn now_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -197,7 +205,11 @@ fn fake_gh(args: &[String]) {
             } else {
                 "abc1234def"
             };
-            let _ = fs::write(format!("seen-{n}"), "");
+            // Só o do 13 é lido, e um teste que o vê roda na pasta temporária dele. O `gh` de um teste sem pasta roda
+            // na do código, e não deixa nada ali.
+            if n == "13" {
+                let _ = fs::write("seen-13", "");
+            }
             let draft = if n == "14" { "true" } else { "false" };
             // O CI que ficou vermelho depois do cartão (`ci-vermelho-<n>` na pasta).
             let ci = match Path::new(&format!("ci-vermelho-{n}")).exists() {
@@ -987,11 +999,19 @@ fn brain_mode(args: &[String], all: &str) {
             );
             continue;
         }
+        // O teste segura o turno aberto, antes e depois de confirmar a mensagem, sem depender do relógio.
+        let held = line.contains("SEGURA_AQUI");
+        if held {
+            wait_for("confirma");
+        }
         if all.contains("--replay-user-messages") {
             let uuid = extract_json_str(&line, "uuid").unwrap_or_default();
             out(&format!(
                 "{{\"type\":\"user\",\"isReplay\":true,\"uuid\":\"{uuid}\",\"message\":{{\"content\":\"x\"}}}}"
             ));
+        }
+        if held {
+            wait_for("responde");
         }
         // A mensagem é do pedido que outra resposta já cuida, ou é outro assunto e não há vaga (`0`): o modelo devolve
         // o marcador, aos pedaços.
