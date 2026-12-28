@@ -970,6 +970,8 @@ pub struct Proposal {
     pub from: Option<String>,
     /// «Só desta vez», no cartão de liberar uma pasta (`trust::open`).
     pub once: bool,
+    /// O leme o tirou ou o trocou: o operador pode trazê-lo de volta (`restore`).
+    pub pulled: bool,
 }
 
 /// Grava uma proposta pendente. Recusa se não há turno aberto pelo operador. `asked`: o operador pediu
@@ -982,7 +984,21 @@ pub fn propose(
     rationale: &str,
     asked: bool,
 ) -> Res<i64> {
-    let id = record(c, cfg, kind, args, rationale, asked)?;
+    propose_over(c, cfg, kind, args, rationale, asked, None)
+}
+
+/// `propose` no lugar do cartão `replaces`, que ainda espera: os dois mudam na mesma gravação, e nada é
+/// proposto se ele já se decidiu (o Enter chegou primeiro).
+pub fn propose_over(
+    c: &Connection,
+    cfg: &Config,
+    kind: &str,
+    args: &Value,
+    rationale: &str,
+    asked: bool,
+    replaces: Option<i64>,
+) -> Res<i64> {
+    let id = record_over(c, cfg, kind, args, rationale, asked, replaces)?;
     let from = get(c, id)?.from;
     crate::requests::link(c, from.as_deref(), &format!("proposta:{id}"), "cartao", "");
     Ok(id)
@@ -998,6 +1014,18 @@ pub fn record(
     rationale: &str,
     asked: bool,
 ) -> Res<i64> {
+    record_over(c, cfg, kind, args, rationale, asked, None)
+}
+
+fn record_over(
+    c: &Connection,
+    cfg: &Config,
+    kind: &str,
+    args: &Value,
+    rationale: &str,
+    asked: bool,
+    replaces: Option<i64>,
+) -> Res<i64> {
     let t = require_turn(cfg)?;
     let contaminated = third_party(&t);
     let ws = t["ws"].as_str().unwrap_or_default();
@@ -1010,7 +1038,8 @@ pub fn record(
         "pedido": asked, "espera": true, "de": from, "sessao": t["sessao"]});
     let tx = db::write(c)?;
     // Na mesma gravação: dos dois turnos que propõem ao mesmo tempo, um vê o do outro.
-    let twins = beside(&tx, &t, kind)?;
+    let mut twins = beside(&tx, &t, kind)?;
+    twins.retain(|p| Some(p.id) != replaces);
     if !twins.is_empty() {
         drop(tx);
         let mut names = vec![];
@@ -1031,12 +1060,24 @@ pub fn record(
         .into());
     }
     let id = insert(&tx, ws, kind, args, rationale, &pre)?;
+    if let Some(old) = replaces
+        && !pull(&tx, old, REPLACED)?
+    {
+        return Err(format!(
+            "o cartão {old} não espera mais (já foi decidido, ou está rodando), e nada foi proposto: diga isso \
+             ao operador antes de propor outro."
+        )
+        .into());
+    }
     tx.commit()?;
     log_action(
         cfg,
         json!({"t": "proposta", "id": id, "at": time::now_ms(), "ws": ws, "kind": kind,
         "args": args, "motivo": rationale, "contaminado": contaminated}),
     )?;
+    if let Some(old) = replaces {
+        pulled(c, cfg, old, REPLACED)?;
+    }
     Ok(id)
 }
 
@@ -1094,6 +1135,7 @@ pub fn get(c: &Connection, id: i64) -> Res<Proposal> {
                 at: pre["turno"].as_i64().unwrap_or(0),
                 from: pre["de"].as_str().map(String::from),
                 once: pre[ONCE] == 1,
+                pulled: pre[PULLED] == 1,
                 result: r.get(8)?,
             })
         },
@@ -1128,32 +1170,79 @@ pub fn waiting(c: &Connection) -> Res<Vec<i64>> {
     Ok(ids)
 }
 
-/// O operador desistiu do cartão, ou o corrigiu e vem outro: só com as palavras dele no turno, e nunca
-/// num turno que leu texto de outras pessoas, que poderia pedir para sumir com um pedido dele. O cartão
-/// diz que foi o leme que o tirou, e por quais palavras.
-pub fn withdraw(c: &Connection, cfg: &Config, id: i64, order: &str) -> Res<String> {
-    let t = require_turn(cfg)?;
-    if !stated(&t, order) {
+/// Nas pré-condições de um cartão que o leme tirou ou trocou.
+const PULLED: &str = "tirado";
+
+const REPLACED: &str = "trocado pelo de baixo";
+
+/// Tira da espera um cartão, para ele poder voltar. `false`: ele já não esperava.
+fn pull(c: &Connection, id: i64, why: &str) -> Res<bool> {
+    let n = c.execute(
+        &format!(
+            "UPDATE proposal SET status = 'recusada', decided_at = ?2, result = ?3,
+                    preconditions = json_set(coalesce(preconditions, '{{}}'), '$.{PULLED}', 1)
+             WHERE id = ?1 AND status = 'pendente'"
+        ),
+        params![id, time::now_ms(), why],
+    )?;
+    Ok(n == 1)
+}
+
+/// O que acompanha a saída de um cartão que o leme tirou.
+fn pulled(c: &Connection, cfg: &Config, id: i64, why: &str) -> Res<()> {
+    if get(c, id)?.kind == release::KIND {
+        release::dropped(cfg)?;
+    }
+    log_action(
+        cfg,
+        json!({"t": "decisao", "id": id, "at": time::now_ms(), "status": "recusada", "resultado": why}),
+    )
+}
+
+/// O cartão perdeu o sentido, e o leme o tira, com o motivo que a linha mostra. Não pede as palavras do
+/// operador, e vale também num turno que leu texto de outras pessoas: nada é executado, e `restore` o traz
+/// de volta como estava.
+pub fn withdraw(c: &Connection, cfg: &Config, id: i64, reason: &str) -> Res<String> {
+    require_turn(cfg)?;
+    let reason = plain_text(&reason.split_whitespace().collect::<Vec<_>>().join(" "))?;
+    let reason = crate::context::cut(&crate::redact::redact(&reason), 80);
+    if reason.is_empty() {
         return Err(
-            "tirar um cartão é do operador: passe em ordem as palavras dele, literais, que desistem \
-             do pedido ou o corrigem; sem elas, o cartão fica."
-                .into(),
+            "passe em motivo, em poucas palavras, por que o cartão perdeu o sentido".into(),
         );
     }
-    let p = get(c, id)?;
-    if t["contaminado"] == true {
-        return Err(format!(
-            "este turno leu texto de outras pessoas, e nele nenhum cartão sai: diga ao operador que o \
-             cartão «{}» (proposta {id}) continua esperando e que quem o recusa, se quiser, é ele.",
-            headline(&p)
-        )
-        .into());
+    let why = format!("o leme tirou: {reason}");
+    if !pull(c, id, &why)? {
+        return Err(format!("a proposta {id} não está esperando decisão").into());
     }
-    let quote = order.trim_matches(|c: char| !c.is_alphanumeric());
-    let quote = crate::context::cut(&crate::redact::redact(quote), 80);
-    let why = format!("o leme tirou, porque você disse «{quote}»");
-    decide_as(c, cfg, id, "recusada", None, Some(&why))?;
-    Ok(format!("a proposta {id} saiu da espera: nada foi feito."))
+    pulled(c, cfg, id, &why)?;
+    Ok(format!(
+        "a proposta {id} saiu da espera: nada foi feito. O operador pode trazê-la de volta."
+    ))
+}
+
+/// O operador traz de volta o cartão que o leme tirou: ele espera a decisão como antes.
+pub fn restore(c: &Connection, cfg: &Config, id: i64) -> Res<()> {
+    // Só há um cartão de versão: o núcleo pode ter feito outro depois que este saiu.
+    if get(c, id)?.kind == release::KIND {
+        for other in waiting(c)? {
+            if get(c, other)?.kind == release::KIND {
+                return Err("já há um cartão de versão esperando: decida aquele".into());
+            }
+        }
+    }
+    let n = c.execute(
+        &format!(
+            "UPDATE proposal SET status = 'pendente', decided_at = NULL, result = NULL,
+                    preconditions = json_remove(preconditions, '$.{PULLED}')
+             WHERE id = ?1 AND status = 'recusada' AND json_extract(preconditions, '$.{PULLED}') = 1"
+        ),
+        [id],
+    )?;
+    if n == 0 {
+        return Err(format!("a proposta {id} não é um cartão que o leme tirou").into());
+    }
+    log_action(cfg, json!({"t": "volta", "id": id, "at": time::now_ms()}))
 }
 
 /// O merge que um trabalho não pôde fazer (`outward`) vira cartão no fim dele, sem turno aberto: o pedido é o
@@ -1593,6 +1682,19 @@ pub fn started(c: &Connection, cfg: &Config, args: &Value) -> Res<()> {
                 "resultado": "o trabalho já começou"}),
         )?;
     }
+    // O que o leme tirou deste pedido também não volta mais: o Enter nele subiria o segundo.
+    c.execute(
+        &format!(
+            "UPDATE proposal SET preconditions = json_remove(preconditions, '$.{PULLED}')
+             WHERE status = 'recusada' AND kind IN ('trabalho', 'liberar') AND json_extract(args, '$.frente') = ?1
+             AND json_extract(args, '$.repo') = ?2 AND json_extract(args, '$.nome') = ?3"
+        ),
+        params![
+            args["frente"].as_str(),
+            args["repo"].as_str(),
+            args["nome"].as_str()
+        ],
+    )?;
     Ok(())
 }
 

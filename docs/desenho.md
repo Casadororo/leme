@@ -953,8 +953,9 @@ não é o prazo, são estas quatro coisas:
   tecla não vale, a tecla presa nunca passa, e com o texto em edição nenhuma tecla decide. Toda tecla que
   não valeu diz por quê, no rodapé da caixa (na TUI, numa nota).
 - **Uma correção não deixa dois:** cada mensagem diz ao cérebro quais cartões esperam (o número e o
-  tipo), e `retirar_cartao` tira o antigo, só com as palavras do operador naquele turno, que o cartão
-  cita. Num turno que leu texto de outras pessoas nenhum sai: o cérebro diz qual o operador pode recusar.
+  tipo). O cartão corrigido entra com `substitui` no lugar do antigo, na mesma gravação, e o antigo vira a
+  linha «trocado pelo de baixo»; o que perdeu o sentido sai com `retirar_cartao`, com o motivo na linha. Nos
+  dois casos a linha tem «trazer de volta», e o que já se decidiu não sai.
 
 **No app (fase 3):** uma tela só. À esquerda, a barra com o trabalho; ao lado, a folha da conversa; a ficha de uma
 tarefa abre à direita dela (numa janela estreita, por cima), e a memória, os PRs e as configurações abrem num painel por cima. O visual é

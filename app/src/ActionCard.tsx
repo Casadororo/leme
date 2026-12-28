@@ -63,7 +63,7 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
     },
     [measure],
   )
-  if ((done && settled) || (!waiting && !busy && !done && !trouble)) return <Line c={c} status={status} />
+  if ((done && settled) || (!waiting && !busy && !done && !trouble)) return <Line c={c} status={status} restore={() => decide(p.id, 'restore')} />
 
   const approve = () => named && decide(p.id, 'approve', p.confirm ? typed.trim() : undefined)
   // O nome de um card já é a primeira linha do texto dele.
@@ -301,7 +301,7 @@ function told(p: Proposal): [string, string] {
 
 /** O cartão decidido: o feito, com o link do que ele criou e a conferência que chega atrás, ou a linha do que não foi
  * adiante. O clique mostra o texto que saiu. */
-function Line({ c, status }: { c: Card; status: string }) {
+function Line({ c, status, restore }: { c: Card; status: string; restore: () => void }) {
   const { p, decided, checked } = c
   const [on, setOn] = useState(false)
   const moves = useContext(Moves)
@@ -324,6 +324,11 @@ function Line({ c, status }: { c: Card; status: string }) {
           <Icon n="baixo" size={14} className="abre" />
         </button>
         {decided?.link && <OpenLink l={decided.link} />}
+        {status === 'tirada' && (
+          <button className="ghost" onClick={restore}>
+            trazer de volta
+          </button>
+        )}
       </div>
       <Fold on={on}>
         <div className="cartao-texto">

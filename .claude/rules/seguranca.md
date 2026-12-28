@@ -195,7 +195,7 @@ núcleo, com teste.
     frase, sem negação, dois-pontos nem aspas antes dela. Um pedaço da mensagem não conta, porque quem escolhe o trecho é o cérebro. O núcleo não distingue o
     que ele digitou do que colou numa linha só. Não vale para o trabalho, a conferência nem
     a análise, porque ali o texto é do cérebro.
-  - O aviso da tela e o «retirar» de um cartão continuam olhando só o que o próprio turno leu.
+  - O aviso da tela continua olhando só o que o próprio turno leu.
 - **Pré-condições** de uma proposta são conferidas de novo na hora de executar.
 - **Log de ações** só de acréscimo, com o que foi pedido, aprovado e feito.
 
@@ -396,9 +396,9 @@ Enter.
 - «Comecei» só se diz depois do primeiro passo da sessão. Parada antes dele, a linha diz o que falta
   e oferece tentar de novo ou cancelar: nos botões, ou com quaisquer palavras do operador, e o modelo diz
   qual das duas elas pedem. Pela conversa, o núcleo confere como num começo (`order::way_out`): numa
-  conversa marcada, tentar de novo é só no clique, e cancelar também, no turno que leu. Desistir, daqui
-  ou de um cartão, aceita uma palavra só («esquece»), se ela é a mensagem inteira: nada roda, e a tela diz
-  quem tirou e por quais palavras.
+  conversa marcada, tentar de novo é só no clique, e cancelar também, no turno que leu. Desistir daqui
+  aceita uma palavra só («esquece»), se ela é a mensagem inteira: nada roda, e a tela diz quem tirou e por
+  quais palavras. O cartão que espera sai com `retirar_cartao` (abaixo).
 
 ## Executar uma ação aprovada
 
@@ -412,10 +412,15 @@ Enter.
   que o Enter é a regra, que o texto usa mensagens de outras pessoas. A regra de segurança é a mesma.
 - **O cartão espera até o operador decidir.** Mensagem nova, outro cartão, `/clear` e fechar o leme não o
   expiram. Quem segura a aprovação é o núcleo: ela só vale para os argumentos que a tela mostrou (o
-  `args_hash` vai no próprio `UPDATE`, e a aprovação guardada com o banco ocupado leva o dela), as
+  `args_hash` vai no próprio `UPDATE`, e a aprovação guardada com o banco ocupado leva o dela), e as
   pré-condições se conferem na hora de executar (o merge também para se apareceu um aviso ruim que o
-  cartão não mostrava), e o cérebro só tira um cartão (`retirar_cartao`) com as palavras do operador, num
-  turno que não leu texto de terceiros; o cartão diz que foi o leme e cita as palavras.
+  cartão não mostrava).
+- **O cérebro tira e troca cartão que espera** (`retirar_cartao`; `substitui` nas ferramentas que propõem), sem as
+  palavras do operador e também num turno que leu texto de terceiros: nada é executado, a linha diz o motivo, e
+  «trazer de volta» devolve o cartão como estava (`actions::restore`, só do operador e só para o que o leme tirou).
+  O novo de uma troca nasce pendente, com o Enter e o aviso de sempre, e a tecla apertada na hora da troca, ou o
+  nome de um T3 digitado ali, não vale para ele. O cartão de versão tirado não volta se já há outro esperando, nem o de um trabalho que já começou. Continuam fechados: aprovar, editar por ele e tirar o que já se decidiu ou está rodando. Um
+  trabalho não tem turno, e não alcança nenhum dos dois.
 - **Uma tecla nunca aprova o que não foi lido:**
   - As teclas são de um cartão só, o que as mostra. O que chega ou muda ao lado não as toma: ele fica com
     elas até se decidir.
