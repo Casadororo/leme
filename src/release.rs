@@ -818,6 +818,10 @@ pub fn publish(cfg: &Config, p: &Proposal) -> Res<Done> {
     };
     let notes = actions::plain_text(s("texto"))?;
     let v = version(s("versao")).ok_or("o cartão não diz a versão")?;
+    // O cartão pode esperar horas, e o que não pode ser publicado muda nesse meio.
+    if let Err(why) = clean(cfg, &p.args, &notes) {
+        return stale(why.to_string());
+    }
     let news = News::read(cfg, repo)?;
     if news.sha != s("sha") {
         // A próxima passada refaz o cartão, sem esperar a vez.
@@ -1359,6 +1363,11 @@ mod tests {
             actions::get(&c, p.id).unwrap().args["texto"],
             p.args["texto"]
         );
+        // O termo que entrou na lista depois do cartão segura o Enter.
+        std::fs::write(cfg.conf_dir.join("proibidos.txt"), "certo\n").unwrap();
+        let why = approve_and_run(&cfg, &c, p.id).unwrap_err();
+        assert!(why.to_string().contains("certo"), "{why}");
+        assert_eq!(sent(&cfg), "");
     }
 
     fn approve_and_run(cfg: &Config, c: &Connection, id: i64) -> Res<Done> {
