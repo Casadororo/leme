@@ -23,13 +23,14 @@ button.cita:hover { color: var(--fg); }
 .respondida .balao { max-width: 100%; }
 .respondida button.cita { display: flex; align-items: center; gap: 6px; margin: 2px 0; }
 .respondida button.cita > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.recibo { display: inline-flex; align-items: center; gap: 5px; min-height: 22px; padding: 0 6px; font-size: var(--t-xs); color: var(--dim); }
+.recibo { flex-wrap: wrap; justify-content: flex-end; display: inline-flex; align-items: center; gap: 5px; min-height: 22px; padding: 0 6px; font-size: var(--t-xs); color: var(--dim); }
 button.recibo { border: 0; background: none; border-radius: 6px; }
 button.recibo:hover { background: var(--surface2); color: var(--fg); }
 .recibo.ok .ic { color: var(--ok); }
 .recibo.espera { color: var(--warn); line-height: 18px; }
 .recibo.erro { color: var(--fail); }
 .recibo button.link { font-size: inherit; }
+.recibo.com-parar { padding: 0; }
 .told-edit { width: min(480px, 60vw); display: flex; flex-wrap: wrap; gap: 8px; }
 .told-edit textarea { flex-basis: 100%; }
 /* As imagens: miniaturas na conversa e na caixa, e a grande num diálogo. */
