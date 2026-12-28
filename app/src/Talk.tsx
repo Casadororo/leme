@@ -290,16 +290,19 @@ function Foot({ turn, recall, fresh }: { turn: Turn; recall: (refs: Memo[]) => v
 const LONG = 600
 
 /** O fim da conversa com um trabalho: o que ele faz agora (ou por que espera), «escrevendo…» enquanto ele
- * não o disse depois da última mensagem e, com ele parado numa pergunta, as opções para responder com um clique. */
+ * não o disse depois da última mensagem e, com ele parado numa pergunta, as opções para responder com um clique.
+ * O que ele faz agora sai do que ele disse (`now_line`): já escrito logo acima, não se repete. */
 export function Answering({ t, talk, answer }: { t?: Task; talk: Told[]; answer: Does['answer'] }) {
   const last = talk.at(-1)
   const mine = last && last.from === null && last.error === null
   if (t?.state === 'rodando' || (mine && last.read === null)) {
     const doing = !(mine && last.read === null) && t?.progress
+    const start = doing && doing.replace(/\s*…$/, '')
+    const told = start && talk.filter((m) => m.from !== null).at(-1)?.text.replaceAll('**', '').includes(start)
     return (
       <p className="passo" data-testid="escrevendo" role="status">
-        <Helm on={!doing} />
-        {doing || 'escrevendo…'}
+        <Helm on={!doing || !!told} />
+        {told ? 'trabalhando…' : doing || 'escrevendo…'}
       </p>
     )
   }

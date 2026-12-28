@@ -144,3 +144,32 @@ test('o trabalho que bate no limite da conta antes de responder diz por que espe
     await removeDir(demo)
   }
 })
+
+test('o que o trabalho acabou de dizer não se repete na linha do que ele faz agora', async () => {
+  const demo = demoDir()
+  const { page, close } = await launch({ demo })
+  try {
+    const { transcript, line } = seedLongAsk(demo)
+    await expect(asks(page)).toHaveCount(1, { timeout: 20_000 })
+    const at = Date.now()
+    const text = 'crie o índice já'
+    const reply = 'Certo: crio o índice **único** na tabela de pedidos já, com a importação parada por uns dois minutos, e confiro as linhas repetidas antes de ligar de novo.'
+    fs.writeFileSync(path.join(demo, 'data', 'tarefas', 'trabalho_longa.dizer.json'), JSON.stringify([{ n: 1, text, at, sent: at, read: at, error: null, from: null }]))
+    fs.appendFileSync(transcript, line('user', 'u1', at, `O operador diz: ${text}`) + line('assistant', 'a2', at + 10, `${reply}\n\nPasso 1: parar a importação.`))
+    fs.rmSync(path.join(demo, 'bg', 'd0c0b101.pergunta'))
+    const job = row(page, 'trabalho')
+    await is(job, 'rodando')
+    // Na barra, a linha diz o que ele disse; na conversa, isso já está logo acima.
+    await expect(job.locator('.agora')).toHaveText(/^Certo: crio o índice único .*…$/)
+    await openRow(job)
+    await expect(page.getByTestId('ficha').locator('.resposta .text').last()).toContainText('Certo: crio o índice único')
+    await expect(page.getByTestId('escrevendo')).toHaveText('trabalhando…')
+    await expect(page.getByTestId('escrevendo').locator('.timao')).toHaveClass(/gira/)
+    // Um passo novo volta a aparecer.
+    fs.appendFileSync(transcript, line('assistant', 'a3', Date.now(), 'Passo 2: conferir o que sobrou no lote.'))
+    await expect(page.getByTestId('escrevendo')).toHaveText('conferir o que sobrou no lote.', { timeout: 15_000 })
+  } finally {
+    await close()
+    await removeDir(demo)
+  }
+})
