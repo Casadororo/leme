@@ -4,7 +4,7 @@
 // tarefa, o cartão que pede o Enter, o lembrete que chegou na hora); nunca pela conversa de antes, que
 // volta ao abrir ou recarregar. A notificação do sistema (`notify.ts`) ouve os mesmos acontecimentos,
 // um por um.
-import type { Proposal } from './chat'
+import { ofTask, type Proposal } from './chat'
 import { ASKS } from './pieces'
 import type { Out } from './protocol/Out'
 import type { Settings } from './protocol/Settings'
@@ -77,8 +77,11 @@ const DONE = ['pronto', 'sem conclusão', 'falhou']
  * `tell` cada um que pede o operador ou terminou. Até `live()` (o fim da conversa de antes) nada toca
  * nem se conta, mas o estado das tarefas e os cartões vistos já contam: uma tarefa toca quando muda de
  * estado à vista, e um cartão editado não toca de novo. */
-export function listener(settings: () => Settings | null, tell: (h: Happened) => void = () => {}) {
+export function listener(settings: () => Settings | null, tell: (h: Happened) => void = () => {}, open: () => string | null = () => null) {
   let quiet = true
+  // Os turnos que puseram algo na conversa: som e mensagem são a mesma coisa, e o turno que só repassa a mensagem a
+  // outra frente, ou que responde numa ficha fechada, não toca.
+  const spoke = new Set<string>()
   const states = new Map<string, string>()
   const cards = new Set<string>()
   let next: Kind | null = null
@@ -100,8 +103,11 @@ export function listener(settings: () => Settings | null, tell: (h: Happened) =>
     fresh: () => (quiet = true),
     live: () => (quiet = false),
     hear(o: Out) {
-      if (o.t === 'done' && !o.interrupted) ring('reply')
-      else if (o.t === 'proposal' && !cards.has(`${o.id} ${o.title}`)) {
+      if (o.t === 'text' || o.t === 'proposal') spoke.add(o.ws ?? '')
+      if (o.t === 'done') {
+        const shown = (spoke.delete(o.ws) || !!o.error) && (!ofTask(o.ws) || o.ws === open())
+        if (shown && !o.interrupted) ring('reply')
+      } else if (o.t === 'proposal' && !cards.has(`${o.id} ${o.title}`)) {
         cards.add(`${o.id} ${o.title}`)
         if (o.needs_enter) ring('asks', { k: 'card', p: o })
       } else if (o.t === 'event' && o.kind === 'lembrete') ring('asks', { k: 'agenda', id: o.reference, title: `Lembrete · ${o.line.replace(/^.*?lembrete: /, '')}`, text: '' })

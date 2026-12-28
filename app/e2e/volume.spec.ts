@@ -70,10 +70,10 @@ test('nada anda sozinho: parada, a tela não anima, e escondida ou com o movimen
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
     await say(page, 'começa um trabalho na loja para listar os arquivos da raiz')
-    // Com um trabalho rodando, nenhuma animação sem fim: a pizza só anda quando um passo termina.
+    // Com um trabalho rodando, a única animação sem fim é o brilho do relógio dele.
     const now = row(page, 'trabalho').locator('.agora .entra')
     await expect(now).toBeVisible({ timeout: 30_000 })
-    const endless = () => page.evaluate(() => document.getAnimations().filter((a) => a.effect?.getComputedTiming().endTime === Infinity).length)
+    const endless = () => page.evaluate(() => document.getAnimations().filter((a) => a.effect?.getComputedTiming().endTime === Infinity && !(a.effect as KeyframeEffect).target?.classList.contains('brilho')).length)
     // O timão gira só enquanto o leme responde.
     await expect(page.locator('.timao.gira')).toHaveCount(0)
     expect(await endless()).toBe(0)

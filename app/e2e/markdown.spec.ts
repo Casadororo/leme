@@ -4,7 +4,8 @@ import { expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { render, tidy } from '../src/markdown'
+import { plain as notice, work, type Event } from '../src/chat'
+import { gist, message, render, summary, tidy } from '../src/markdown'
 import { demoDir, launch, removeDir } from './app'
 
 /** Uma tag de verdade (não escapada) com `attr` no HTML. */
@@ -98,6 +99,50 @@ test.describe('render', () => {
     expect(render('[x](https://ex.dev/"onmouseover=y)')).not.toMatch(/"onmouseover/)
   })
 
+  test('o endereço solto vira um nome curto, com o site à vista, e dono/repo#12 vira link', () => {
+    const link = (md: string) => /<a href="([^"]*)"[^>]*>(.*?)<\/a>/.exec(render(md))?.slice(1)
+    expect(link('veja https://github.com/acme/loja/pull/12')).toEqual(['https://github.com/acme/loja/pull/12', 'acme/loja#12'])
+    const sheet = `https://docs.exemplo.com/planilha/d/${'a'.repeat(60)}/edit?gid=1`
+    expect(link(sheet)).toEqual([sheet, `docs.exemplo.com/planilha/d/${'a'.repeat(19)}…`])
+    expect(link('https://ex.dev/')).toEqual(['https://ex.dev/', 'ex.dev'])
+    expect(link('`acme/loja#14`')).toEqual(['https://github.com/acme/loja/pull/14', '<code>acme/loja#14</code>'])
+    for (const code of ['`docs/guia.md#2`', '`loja#14`', '`a[i]#1`', '`src/main.rs#12`', '`app/App.tsx#40`', '`crates/core#2`', '`and/or#1`']) expect(render(code), code).not.toContain('<a')
+    expect(link('https://pt.wikipedia.org/wiki/Programação')?.[1]).toBe('pt.wikipedia.org/wiki/Programação')
+    expect(link('https://ex.dev/a%20b%E2%80%AE')?.[1]).toBe('ex.dev/a%20b%E2%80%AE')
+    // Dentro do nome de outro link, não vira um segundo.
+    expect(render('[PR `acme/loja#14`](https://ex.dev/a)').match(/<a /g)).toHaveLength(1)
+    for (const md of ['https://ex.dev/a?b="><img>', '`acme/loja#14`']) expect(foreign(render(md)), md).toEqual([])
+  })
+
+  test('no cartão do Slack, o código não vira link', () => {
+    // `message` confere o que se lê num documento inerte; sem ele no Node, um dublê que tira as tags.
+    Object.assign(globalThis, { DOMParser: class { parseFromString = (html: string) => ({ body: { textContent: html.replace(/<[^>]*>/g, '') } }) } })
+    try {
+      expect(message('veja `acme/loja#14`')).toBe('<p>veja <code>acme/loja#14</code></p>')
+    } finally {
+      delete (globalThis as { DOMParser?: unknown }).DOMParser
+    }
+  })
+
+  test('o resumo cortado não mostra marca aberta nem endereço pela metade', () => {
+    expect(summary('Falta a [revisão](https://github.com/acme/lo…')).toBe('<p>Falta a revisão…</p>\n')
+    expect(summary('O PR é https://github.com/acme/lo…')).toBe('<p>O PR é…</p>\n')
+    expect(summary('A **importação grav…')).toBe('<p>A <strong>importação grav</strong>…</p>\n')
+    expect(summary('Pronto.')).toBe('<p>Pronto.</p>\n')
+    expect(summary('O PR é https://github.com/acme/loja/pull/12 …')).toContain('href="https://github.com/acme/loja/pull/12"')
+    expect(summary('| PR | estado | |:-|:-| | acme/loja#12 | falta rev…')).toContain('falta rev…')
+    expect(gist('Falta a [revisão](https://github.com/acme/lo…')).toBe('Falta a revisão…')
+    expect(gist('Subi o PR.\nFalta a revisão.')).toBe('Subi o PR. Falta a revisão.')
+    expect(summary('rode `cargo test …')).toBe('<p>rode <code>cargo test</code> …</p>\n')
+    expect(gist('**Feito**: `a<b` & veja https://github.com/acme/loja/pull/12')).toBe('Feito: a<b & veja acme/loja#12')
+  })
+
+  test('o rodapé não parte o parêntese da pesquisa, e o aviso não leva o endereço inteiro', () => {
+    expect(work('lembrou 1 · pesquisei (48 s · US$ 0,41) · 55,1 s · US$ 0,444')).toEqual(['lembrou 1', 'pesquisei'])
+    expect(work('pesquisei (48 s · US$ 0,41 · parou no teto) · leu 1 arquivo')).toEqual(['pesquisei (parou no teto)', 'leu 1 arquivo'])
+    expect(notice({ line: '14:04 · merge https://github.com/acme/loja/pull/12', ws: null } as Event)).toBe('Merge loja#12')
+  })
+
   test('a tabela e a lista de tarefas renderizam', () => {
     const html = render('| PR | estado |\n|:-|-:|\n| #12 | mergeado |\n\n- [x] feito\n- [ ] falta')
     expect(html).toMatch(/<table>[\s\S]*<th align="left">PR<\/th>[\s\S]*<td align="right">mergeado<\/td>/)
@@ -183,6 +228,18 @@ test('no app: a resposta em markdown, o link fora da janela, o cartão com o tex
       return bad.length
     }, pieces)
     expect(overflow).toBe(0)
+
+    // Nos itens de um trabalho, a nota longa segue o texto: não o espreme numa coluna.
+    const narrow = await page.evaluate(() => {
+      const box = document.createElement('div')
+      box.style.width = '420px'
+      box.innerHTML = `<ul class="partes"><li><span>${'etiquetar as caixas do estoque antes do inventário '.repeat(2)}</span><em>${'sem leitor de código na bancada para testar '.repeat(2)}</em></li></ul>`
+      document.body.append(box)
+      const width = box.querySelector('li')!.querySelector('span')!.getBoundingClientRect().width
+      box.remove()
+      return width
+    })
+    expect(narrow).toBeGreaterThan(300)
 
     // O cartão de uma mensagem do Slack mostra o texto como ele chega lá.
     await box.fill('responde no fio do time que voltou por outro motivo')

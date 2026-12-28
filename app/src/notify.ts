@@ -41,13 +41,16 @@ function say(g: Group, p: Pile): [string, string] {
   return [head, p.names.join(' · ') + more]
 }
 
-/** Recebe cada acontecimento do ouvinte e pede a notificação ao processo principal (`show`). */
-export function notifier(settings: () => Settings | null, show: (n: Notice) => void) {
+/** Recebe cada acontecimento do ouvinte e pede a notificação ao processo principal (`show`); `null` tira as que estão à vista. */
+export function notifier(settings: () => Settings | null, show: (n: Notice | null) => void) {
   const piles = new Map<Group, Pile>()
   const changed = new Set<Group>()
   let timer = 0
-  // De volta à janela, o que se juntou já foi visto: a próxima começa de novo.
-  window.addEventListener('focus', () => piles.clear())
+  // De volta à janela, o que se juntou já foi visto: a próxima começa de novo, e a que está à vista sai.
+  window.addEventListener('focus', () => {
+    piles.clear()
+    show(null)
+  })
   const flush = () => {
     timer = 0
     for (const g of changed) {

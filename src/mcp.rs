@@ -16,9 +16,8 @@ const THINK_WAIT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 
 
 /// O fim da recusa de um trabalho sem ordem: o «pode» à pergunta basta, e ninguém reescreve o pedido.
 pub(crate) const OFFER: &str = "Se a mensagem dele é curta demais para citar («aqui tb»), não peça que ele a reescreva: \
-                     termine com uma pergunta de sim ou não que diga o \
-                     repositório («Corrijo também na tela de pagamento da loja?»), e o «sim» dele começa um \
-                     trabalho.";
+                     pergunte se é para fazer, dizendo em que repositório, e o «sim» dele começa um \
+                        trabalho.";
 
 const AGY_ANALYSIS: &str = "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela lê e procura no código e nos docs daquela pasta e lê o histórico (git e gh, só leitura). As instruções de lá não carregam sozinhas. Aqui ela não roda teste nem comando, não grava arquivo, não consulta banco e não lê Slack nem cards: leia você o que ela precisar e ponha no briefing. Use quando o pedido precisa de várias etapas de leitura dentro de um repositório: achar a causa de um erro, levantar onde algo é usado, escrever uma consulta ou um ajuste que o operador vai rodar. Não use para pergunta simples (responda você) nem para raciocínio difícil que não precisa do repositório (pensar_fundo). Ela roda fora da conversa: a ferramenta volta na hora, e quando ela acaba o leme abre outro turno do mesmo pedido com o resultado, em que você responde ao operador na sua voz. Não peça confirmação: só passe em ordem as palavras do operador neste turno.";
 
@@ -193,7 +192,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "abrir_analise",
-            "description": "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela trabalha lá como o operador trabalharia, com as instruções, as regras, os procedimentos e os conectores daquela pasta; lê código e dados, roda comandos, testa localmente e itera. Use só quando o pedido exige rodar ou testar algo dentro de um repositório: rodar uma consulta no banco local, medir um relatório lento com dados, testar ajustes, montar um lote. Ela custa várias vezes um turno seu: ler código, diagnosticar e escrever uma consulta ou um texto pelas regras de lá, você faz aqui. Ela roda fora da conversa: a ferramenta volta na hora, e quando ela acaba o leme abre outro turno do mesmo pedido com o resultado, em que você responde ao operador na sua voz. Neste, feche com uma frase dizendo o que ela vai ver. Não peça confirmação: só passe em ordem as palavras do operador neste turno. Mudar código para um PR continua sendo trabalho (comecar_trabalho).",
+            "description": "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela trabalha lá como o operador trabalharia, com as instruções, as regras, os procedimentos e os conectores daquela pasta; lê código e dados, roda comandos, testa localmente e itera. Use só quando o pedido exige rodar ou testar algo dentro de um repositório: rodar uma consulta no banco local, medir um relatório lento com dados, testar ajustes, montar um lote. Ela custa várias vezes um turno seu: ler código, diagnosticar e escrever uma consulta ou um texto pelas regras de lá, você faz aqui. Ela roda fora da conversa: a ferramenta volta na hora, e quando ela acaba o leme abre outro turno do mesmo pedido com o resultado, em que você responde ao operador na sua voz.  Não peça confirmação: só passe em ordem as palavras do operador neste turno. Mudar código para um PR continua sendo trabalho (comecar_trabalho).",
             "inputSchema": {"type": "object", "properties": {
                 "repositorio": repos,
                 "assunto": {"type": "string", "description": "o assunto em poucas palavras, como a barra mostra e o operador chama («relatório de rastreio lento»)"},
@@ -214,7 +213,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "agendar",
-            "description": "Agenda uma ordem do operador, guardada nesta frente: um lembrete (na hora, uma linha na conversa com o som de «precisa de você») ou uma pesquisa que se repete ou roda numa hora (a mesma do aprofundar, só de leitura, com teto de custo): sem novidade ela fica quieta, e com novidade vira uma tarefa pronta na barra. A ordem salva não aprova nada: na hora ela só lê ou lembra, e o que sair para outras pessoas continua pedindo o Enter. Só quando o operador pediu: passe em ordem as palavras dele neste turno, literais. Converta o que ele disse para os campos: «às 17:30» é hora 17:30; «amanhã às 9h», data e hora; «toda segunda às 9h», dias [seg] e hora 09:00; «de 15 em 15 minutos», cada_min 15 (começa agora); «até o fim do deploy» ou «me chama quando subir», ate_achar true; «hoje», ate 23:59. Na resposta, diga numa frase o que ficou agendado e quando, sem o id.",
+            "description": "Agenda uma ordem do operador, guardada nesta frente: um lembrete (na hora, uma linha na conversa com o som de «precisa de você») ou uma pesquisa que se repete ou roda numa hora (a mesma do aprofundar, só de leitura, com teto de custo): sem novidade ela fica quieta, e com novidade vira uma tarefa pronta na barra. A ordem salva não aprova nada: na hora ela só lê ou lembra, e o que sair para outras pessoas continua pedindo o Enter. Só quando o operador pediu: passe em ordem as palavras dele neste turno, literais. Converta o que ele disse para os campos: «às 17:30» é hora 17:30; «amanhã às 9h», data e hora; «toda segunda às 9h», dias [seg] e hora 09:00; «de 15 em 15 minutos», cada_min 15 (começa agora); «até o fim do deploy» ou «me chama quando subir», ate_achar true; «hoje», ate 23:59. ",
             "inputSchema": {"type": "object", "properties": {
                 "tipo": {"type": "string", "enum": ["lembrete", "pesquisa"]},
                 "nome": {"type": "string", "description": "nome curto, como a barra mostra e o operador chama («deploy de hoje», «PRs parados»)"},
@@ -335,7 +334,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
     if crate::improve::repo(cfg).is_some() {
         list.as_array_mut().unwrap().push(json!({
             "name": "propor_versao",
-            "description": "Pede ao leme o cartão «Publicar a versão», com o que entrou no próprio leme (este aplicativo) desde a última. Só quando o operador pede para publicar, lançar ou soltar a versão nova do leme; a publicação de qualquer outro projeto não é por aqui. Não publica e não mostra o cartão na hora: o leme lê o que entrou, espera os testes, escreve as notas e o mostra sozinho; publicar é o Enter dele. A resposta diz o que dizer a ele.",
+            "description": "Pede ao leme o cartão «Publicar a versão», com o que entrou no próprio leme (este aplicativo) desde a última. Só quando o operador pede para publicar, lançar ou soltar a versão nova do leme; a publicação de qualquer outro projeto não é por aqui. Não publica e não mostra o cartão na hora: o leme lê o que entrou, espera os testes, escreve as notas e o mostra sozinho; publicar é o Enter dele. ",
             "inputSchema": {"type": "object", "properties": {
                 "ordem": {"type": "string", "description": "as palavras do operador neste turno, literais, que pediram a versão"}},
                 "required": ["ordem"]},
@@ -429,10 +428,9 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 let c = db::open(&cfg.db_path())?;
                 let id = actions::propose(&c, cfg, "pesquisa", &a, "", true)?;
                 return Ok(format!(
-                    "Proposta {id} criada: a pergunta vai para a web, e esta conversa leu texto de outras \
-                     fontes, então o operador a vê inteira e começa a pesquisa com Enter. Ainda não \
-                     começou: responda com o que você tem e diga que a pesquisa espera o Enter dele. Não \
-                     proponha outra neste turno."
+                    "Proposta {id} criada: a pergunta vai para a web e esta conversa leu texto de outras \
+                        fontes, então o operador a vê inteira e começa a pesquisa com Enter. Nada começou \
+                        ainda. Não proponha outra neste turno."
                 ));
             }
             research::start(
@@ -445,9 +443,8 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 &t,
             )?;
             return Ok(
-                "A pesquisa começou e aparece na barra do operador; o resultado chega na \
-                       sua próxima mensagem. Diga que ela começou, sem o id, e responda o \
-                       que já dá para responder; não espere por ela."
+                "A pesquisa começou e aparece na barra do operador; o resultado chega numa próxima mensagem, \
+                    então não espere por ela."
                     .into(),
             );
         }
@@ -466,9 +463,8 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 let id = actions::propose(&c, cfg, "conferencia", &a, "", true)?;
                 return Ok(format!(
                     "Proposta {id} criada: a conversa leu texto de outras pessoas, então o operador vê o \
-                     texto e roda «{name}» com Enter. Ainda não rodou: responda com o que você tem, diga \
-                     que falta conferir e que a conferência espera o Enter dele. O resultado chega numa \
-                     próxima mensagem. Não proponha outra conferência neste turno."
+                        texto e roda «{name}» com Enter. Nada rodou ainda, e o resultado chega numa próxima \
+                        mensagem. Não proponha outra conferência neste turno."
                 ));
             }
             let out = crate::verify::run(cfg, name, text)?;
@@ -499,8 +495,7 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                         }
                         return Ok(format!(
                             "Pronto: até o fim deste turno você pensa no modelo forte ({}, esforço \
-                             {}). Confira as regras e o que o fio já trouxe, e responda como o \
-                             leme, sem falar da troca.",
+                             {}). A troca não é assunto da resposta.",
                             cfg.strong.model, cfg.strong.effort
                         ));
                     }
@@ -570,8 +565,8 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             let rationale = args["motivo"].as_str().unwrap_or_default();
             let id = actions::propose(&c, cfg, "merge", &a, rationale, true)?;
             return Ok(format!(
-                "Proposta {id} criada. O operador digita {} no cartão para aprovar. Não diga que \
-                 mergeou: diga que está esperando a decisão.",
+                "Proposta {id} criada. Nada foi mergeado: o cartão espera o operador, que digita {} para \
+                    aprovar.",
                 a["alvo"].as_str().unwrap_or_default()
             ));
         }
@@ -586,8 +581,8 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             let rationale = args["motivo"].as_str().unwrap_or_default();
             let id = actions::propose(&c, cfg, "card", &a, rationale, true)?;
             return Ok(format!(
-                "Proposta {id} criada. O operador vê o cartão com o texto e o quadro e decide com \
-                 Enter. Não diga que o card foi criado: diga que está esperando a decisão."
+                "Proposta {id} criada. Nada foi criado ainda: o operador vê o cartão com o texto e o quadro \
+                    e decide com Enter."
             ));
         }
         "mexer_no_card" => {
@@ -671,8 +666,7 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 crate::requests::link(&c, from.as_deref(), &o.id, "agendado", &when);
             }
             return Ok(format!(
-                "Agendado: {} «{}», {}. Aparece na barra; diga numa frase o que ficou agendado e \
-                 quando, sem o id.",
+                "Agendado: {} «{}», {}. Já aparece na barra.",
                 o.kind,
                 o.title,
                 agenda::when(&o, now, cfg.tz_hours)
@@ -756,7 +750,7 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 crate::contract::edit(&path, |c| c.more_said(&args["itens"], message))?;
             }
             return Ok(format!(
-                "{line}. Diga isso numa frase, sem prometer o que a tarefa vai fazer com a mensagem."
+                "{line}. O que a tarefa vai fazer com a mensagem ainda não se sabe."
             ));
         }
         "comecar_trabalho" => {
@@ -798,8 +792,8 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             let c = db::open(&cfg.db_path())?;
             let id = actions::propose(&c, cfg, "regra", &a, rationale, false)?;
             return Ok(format!(
-                "Proposta {id} criada: a regra só muda quando o operador confirmar o cartão com Enter, e \
-                 até lá vale a de antes. Diga, na última frase, que ela espera o Enter dele."
+                "Proposta {id} criada. Nada mudou ainda: vale a de antes até o operador confirmar o cartão \
+                    com Enter."
             ));
         }
         "propor_envio" => {
@@ -821,8 +815,8 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             let note =
                 slack::warning(&a).map_or(String::new(), |w| format!(" O cartão avisa: {w}."));
             return Ok(format!(
-                "Proposta {id} criada, para {}. O operador vê o cartão com o texto e o destino e decide \
-                 com Enter. Não diga que foi enviado: diga que está esperando a decisão.{note}",
+                "Proposta {id} criada, para {}. Nada foi enviado: o operador vê o cartão com o texto e o \
+                    destino e decide com Enter.{note}",
                 slack::place(&a)
             ));
         }
@@ -1066,8 +1060,7 @@ fn remember(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
     tx.commit()?;
     actions::push_turn(cfg, "guardados", &json!({"id": f.id, "texto": text}))?;
     Ok(format!(
-        "Guardado (fato {}, {}). A conversa mostra a linha «guardei na memória» com o desfazer: \
-         responda o resto em poucas frases, sem repetir o fato.",
+        "Guardado (fato {}, {}). A conversa já mostra a linha «guardei na memória», com o fato e o desfazer.",
         f.id,
         recall::kept_origin(&f.origin, f.source_ref.as_deref())
     ))
@@ -1636,7 +1629,7 @@ mod tests {
             let (err, text) = call("aprofundar", web("oi\u{200b}"));
             assert!(err && text.contains("não aparece na tela"), "{text}");
             let (err, text) = call("aprofundar", web(question));
-            assert!(!err && text.contains("Ainda não começou"), "{text}");
+            assert!(!err && text.contains("Nada começou"), "{text}");
             assert_eq!(started(), 0, "nada saiu");
             let session = if from == "conversa" { "s1" } else { "" };
             let ids = actions::pending_after(&c, last, "pedidos", session).unwrap();

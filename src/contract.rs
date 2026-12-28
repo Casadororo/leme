@@ -313,6 +313,11 @@ pub fn delivered(task: &Path, turn: u32) -> Option<Delivery> {
         .and_then(|v| serde_json::from_value(v["entrega"].clone()).ok())
 }
 
+/// A cobrança da entrega voltou a ele depois desse instante: o que ele disse ali não é o fim.
+pub(crate) fn asked_since(task: &Path, at: i64) -> bool {
+    (log(task).iter()).any(|v| v["cobrada"] == true && v["at"].as_i64() >= Some(at))
+}
+
 pub(crate) fn path(task: &Path) -> PathBuf {
     task.with_extension("contrato.json")
 }
