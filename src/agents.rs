@@ -2114,7 +2114,10 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
             "\n\n**O leme segurou, porque não estava no seu pedido:** {what}. «Pedir o que falta» libera."
         );
     }
-    if let Some(q) = d.and_then(|d| d.decisao.as_ref()) {
+    // ponytail: com «?» na mensagem, ele já perguntou lá, e repetir as opções embaixo só duplica.
+    if let Some(q) = d.and_then(|d| d.decisao.as_ref())
+        && !answer.contains('?')
+    {
         text += &format!("\n\n**Ficou uma pergunta:**\n\n{}", q.text());
     }
     // O que não deu para conferir não é defeito do trabalho: fica no registro, fora da conversa.
@@ -4334,6 +4337,18 @@ mod tests {
         assert_eq!(s.task.state, tasks::OPEN);
         assert!(s.task.wanted.iter().all(|i| i.state == "falhou"));
         assert_eq!(s.task.text.as_deref(), Some("Fiz as duas."));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+
+        // A pergunta que a mensagem já faz não vai de novo embaixo dela.
+        let (cfg, repo, path) = contract_job("pergunta-na-mensagem");
+        contract::edit(&path, |c| (c.esperas, c.voltas) = (99, 99)).unwrap();
+        contract::edit(&path, |c| c.palavras.push("REVISOR_NO_LIMITE".into())).unwrap();
+        let mut asking = done.clone();
+        asking["decisao"] = json!({"pergunta": "Publico hoje?", "recomendacao": "Sim",
+            "opcoes": [{"rotulo": "Publicar", "efeito": "sai agora"}, {"rotulo": "Esperar", "efeito": "sai amanhã"}]});
+        deliver(&path, asking);
+        let s = stop(&cfg, &path, ended(&repo, "Fiz as duas. Publico hoje?"));
+        assert_eq!(s.task.text.as_deref(), Some("Fiz as duas. Publico hoje?"));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
 
         // Chegou em parte, e o operador só pergunta: a resposta chega, e o trabalho não recomeça, nem com
