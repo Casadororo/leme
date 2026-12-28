@@ -92,7 +92,7 @@ button.linha:disabled { opacity: 1; background: none; }
 .linha > b { font-weight: var(--medium); flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; }
 .linha > span:not(.sinal-linha) { color: var(--dim); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .linha > span.mal { color: var(--fail); }
-:is(.linha, .cita) .abre { color: var(--dim); opacity: .7; transition: transform .2s; }
+:is(.linha, .cita) .abre { color: var(--dim); opacity: .7; transition: transform var(--d-toque); }
 :is(.linha, .cita)[aria-expanded='true'] .abre { transform: rotate(180deg); }
 .linha.de-envio { padding: 7px 10px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 1px 9px; line-height: 1.45; white-space: normal; }
 .linha.de-envio > b { grid-area: 1 / 2; max-width: none; }

@@ -1,7 +1,7 @@
 // A rolagem da conversa: os três modos de leitura e o botão que conta o que chegou fora da vista.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type UIEvent } from 'react'
 import type { Item } from './chat'
-import { calm } from './Mover'
+import { calm, EASE, MS } from './Mover'
 
 /** Onde a rolagem chega ao fim, pelo desenho: uma peça em movimento estica o `scrollHeight` e levaria a rolagem junto. */
 const bottom = (el: HTMLElement) => {
@@ -20,7 +20,7 @@ export function toEnd(el: HTMLElement, soft = false) {
   const col = el.firstElementChild!
   const y = new DOMMatrix(getComputedStyle(col).transform).m42
   for (const a of col.getAnimations()) if (a.id === 'm') a.cancel()
-  col.animate([{ transform: `translateY(${y + up}px)` }, { transform: 'none' }], { duration: 220, easing: 'ease-out', id: 'm' })
+  col.animate([{ transform: `translateY(${Math.round(y + up)}px)` }, { transform: 'none' }], { duration: MS.entra, easing: EASE, id: 'm' })
 }
 
 /** Quantas linhas a conversa desenha de uma vez. Uma longa mostra só o fim, e as de antes entram, mais este tanto, quando
