@@ -595,10 +595,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
             &id,
             now,
             &[
-                (
-                    0,
-                    "Plano:\n- Listar a raiz\n- Contar os itens\n\nListando a raiz da loja.".into(),
-                ),
+                (0, "MEIO:Listando a raiz da loja.".into()),
                 (1500, "MEIO:Passo 2: contando os itens.".into()),
                 (
                     2900,
@@ -617,7 +614,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
             &[
                 (
                     0,
-                    "Plano:\n- Revisar o export\n- Rodar a conferência\n- Escrever os números\n\nLendo o export dos pedidos.".into(),
+                    "MEIO:Lendo o export dos pedidos.".into(),
                 ),
                 (
                     2900,
@@ -633,10 +630,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
             &id,
             now,
             &[
-                (
-                    0,
-                    "Plano:\n- Ler as settings\n- Mudar o backend\n- Mudar a tela de configurações\n- Abrir o PR\n\nLendo as settings da loja.".into(),
-                ),
+                (0, "MEIO:Lendo as settings da loja.".into()),
                 (
                     1200,
                     "MEIO:Passo 2: mudando o backend das settings e rodando os testes.".into(),
@@ -659,7 +653,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
             &[
                 (
                     0,
-                    "Plano:\n- Listar as pastas\n- Conferir as ocultas\n\nListando as pastas da raiz."
+                    "MEIO:Listando as pastas da raiz."
                         .into(),
                 ),
                 (
@@ -692,7 +686,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
             &[
                 (
                     0,
-                    "Plano:\n- Achar onde a importação grava\n- Conferir a chave antes de gravar\n- Escrever o teste do lote\n- Abrir o PR\n\nProcurando onde a importação grava o pedido.".into(),
+                    "MEIO:Procurando onde a importação grava o pedido.".into(),
                 ),
                 (
                     1800,
@@ -719,11 +713,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
             jobs,
             &id,
             now,
-            &[(
-                0,
-                "Plano:\n- Ler a raiz\n- Listar os arquivos\n- Escrever a lista\n\nLendo a raiz da loja."
-                    .into(),
-            )],
+            &[(0, "MEIO:Lendo a raiz da loja.".into())],
         );
     }
     demo_out(&format!("backgrounded · {id} · {name}"));
@@ -1783,7 +1773,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 );
                 say(
                     n,
-                    "Comecei as settings na acme/loja; o plano e o que ele muda aparecem na barra ao lado.",
+                    "Comecei as settings na acme/loja; o que ele faz aparece na barra ao lado.",
                 );
             } else if line.contains("para o trabalho") {
                 step(n, "tarefa");
@@ -1850,7 +1840,7 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 );
                 say(
                     n,
-                    "Comecei a corrigir a importação na acme/loja; o plano e o que ele muda aparecem na barra ao lado.",
+                    "Comecei a corrigir a importação na acme/loja; o que ele faz aparece na barra ao lado.",
                 );
             } else {
                 step(n, "comecar_trabalho");
@@ -2439,20 +2429,17 @@ fn prs_later(cfg: &Config, day: bool, full: bool) -> Res<()> {
     Ok(())
 }
 
-/// Um trabalho do dia cheio: o id no CLI, a frente, o repositório, o título, o que ele faz agora, o
-/// passo do plano em que está, os PRs dele (número, título, estado) e os arquivos que mudou.
+/// Um trabalho do dia cheio: o id no CLI, a frente, o repositório, o título, o que ele faz agora, os
+/// PRs dele (número, título, estado) e os arquivos que mudou.
 type Job = (
     &'static str,
     &'static str,
     &'static str,
     &'static str,
     &'static str,
-    usize,
     &'static [(&'static str, &'static str, &'static str)],
     &'static [(&'static str, u32, u32)],
 );
-
-const PLAN: &str = "Plano:\n- Entender o problema\n- Corrigir\n- Testar\n- Abrir o PR";
 
 const RUNNING: &[Job] = &[
     (
@@ -2461,7 +2448,6 @@ const RUNNING: &[Job] = &[
         "acme/fretes",
         "CI vermelho no acme/fretes#212",
         "Leio o log do teste que falhou.",
-        1,
         &[(
             "acme/fretes#212",
             "Prazo por região no checkout",
@@ -2475,7 +2461,6 @@ const RUNNING: &[Job] = &[
         "acme/fretes",
         "CI vermelho no acme/fretes#214",
         "Corrijo o arredondamento do prazo.",
-        2,
         &[(
             "acme/fretes#214",
             "Arredondar o prazo para dias úteis",
@@ -2489,7 +2474,6 @@ const RUNNING: &[Job] = &[
         "acme/fretes",
         "CI vermelho no acme/fretes#215",
         "Rodo o teste de prazo de novo.",
-        1,
         &[(
             "acme/fretes#215",
             "Tabela de CEP de dezembro",
@@ -2503,7 +2487,6 @@ const RUNNING: &[Job] = &[
         "acme/fretes",
         "CI vermelho no acme/fretes#217",
         "Rodo a suíte inteira.",
-        3,
         &[("acme/fretes#217", "Frete grátis por região", "CI vermelho")],
         &[("spec/fixtures/frete.yml", 12, 12)],
     ),
@@ -2513,7 +2496,6 @@ const RUNNING: &[Job] = &[
         "acme/loja",
         "Importação em lote sem pedido duplicado",
         "Escrevo o teste do lote com chave repetida.",
-        2,
         &[("acme/loja#91", "Importação confere a chave", "aberto")],
         &[("src/importacao.rs", 18, 6), ("tests/importacao.rs", 42, 0)],
     ),
@@ -2523,7 +2505,6 @@ const RUNNING: &[Job] = &[
         "acme/loja",
         "Revisão do acme/loja#88",
         "Leio o diff: 9 arquivos.",
-        0,
         &[("acme/loja#88", "Carrinho guarda o CEP", "em revisão")],
         &[],
     ),
@@ -2533,7 +2514,6 @@ const RUNNING: &[Job] = &[
         "acme/admin",
         "Filtro de pedidos por status no admin",
         "Ajusto a consulta do filtro.",
-        2,
         &[("acme/admin#35", "Filtro por status", "aberto")],
         &[("app/filtros.rb", 21, 4), ("app/views/pedidos.erb", 6, 1)],
     ),
@@ -2543,7 +2523,6 @@ const RUNNING: &[Job] = &[
         "acme/loja",
         "Cupom com validade no fuso certo",
         "Rodo os testes do cupom.",
-        3,
         &[(
             "acme/loja#89",
             "Pedido dividido mantém a nota",
@@ -2557,7 +2536,6 @@ const RUNNING: &[Job] = &[
         "acme/loja",
         "Subir o Ruby para 3.4",
         "Corrijo 3 avisos de depreciação.",
-        1,
         &[("acme/loja#92", "Ruby 3.4", "aberto")],
         &[
             ("Gemfile.lock", 64, 58),
@@ -2575,7 +2553,6 @@ const RUNNING: &[Job] = &[
         "acme/admin",
         "Logs da importação sem dado pessoal",
         "Procuro onde o log grava o e-mail.",
-        0,
         &[("acme/admin#34", "Busca por CPF mascarado", "em revisão")],
         &[],
     ),
@@ -2585,7 +2562,6 @@ const RUNNING: &[Job] = &[
         "acme/fretes",
         "Cache da cotação por CEP",
         "Meço a cotação antes do cache.",
-        2,
         &[
             ("acme/fretes#216", "Log da cotação com o CEP", "em revisão"),
             ("acme/fretes#213", "Timeout da transportadora", "em revisão"),
@@ -2598,7 +2574,6 @@ const RUNNING: &[Job] = &[
         "acme/loja",
         "Revisão do acme/loja#90",
         "Escrevo a revisão.",
-        3,
         &[
             ("acme/loja#90", "Mensagem de erro do cupom", "em revisão"),
             ("acme/loja#87", "Imagem do produto em WebP", "em revisão"),
@@ -2871,7 +2846,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(1)
         .saturating_sub(1);
-    for (i, (cli, ws, repo, title, doing, step, prs, files)) in RUNNING.iter().enumerate() {
+    for (i, (cli, ws, repo, title, doing, prs, files)) in RUNNING.iter().enumerate() {
         let asks = *cli == ASKING.0
             || (more > 0 && {
                 more -= 1;
@@ -2882,7 +2857,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
         std::fs::write(bg.join(format!("{cli}.nome")), title)?;
         std::fs::write(bg.join(format!("{cli}.pasta")), &pasta)?;
         std::fs::write(bg.join(format!("{cli}.inicio")), started.to_string())?;
-        // O que ele disse: o plano e o passo de agora (ou a pergunta), no transcript do CLI.
+        // O que ele disse: o que faz agora (ou a pergunta), no transcript do CLI.
         let session = format!("{cli}-0000-4000-8000-000000000000");
         let slug: String = pasta
             .chars()
@@ -2890,10 +2865,7 @@ pub fn full_day(cfg: &Config, demo: &Path, spawn: bool) -> Res<()> {
             .collect();
         let folder = demo.join("claude/projects").join(slug);
         std::fs::create_dir_all(&folder)?;
-        let mut said = vec![format!("{PLAN}\n\n{doing}")];
-        if *step > 0 {
-            said.push(format!("Passo {}: {doing}", step + 1));
-        }
+        let mut said = vec![doing.to_string()];
         if asks {
             said.push(ASKING.1.into());
             std::fs::write(bg.join(format!("{cli}.pergunta")), now.to_string())?;

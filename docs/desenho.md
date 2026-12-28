@@ -646,10 +646,7 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   e a que fecha a vez; o «vou olhar», os passos e o que ele diz ao leme (a cobrança do recibo, a conferência
   que devolveu) ficam fora, na linha ao vivo ou nos bastidores. O app a recebe inteira a
   cada mudança (`Out::Talk`). Quem já tinha acabado (pronto, parado ou com falha) e só responde, sem
-  usar ferramenta, volta ao estado em que estava, com o plano e o resultado de antes. Parado no meio do
-  plano, ler um arquivo para responder também é só responder: ele voltou ao trabalho quando diz em que
-  passo está («Passo N: …») antes de usar uma ferramenta, o que o leme pede a ele ao acordá-lo. Citar os
-  passos na mensagem que fecha a vez não conta. O núcleo que cai e volta reabre a conversa que estava
+  usar ferramenta, volta ao estado em que estava, com o resultado de antes. O núcleo que cai e volta reabre a conversa que estava
   aberta, para o texto que ficou na caixa ir ao mesmo trabalho. O «A fundo» e as
   imagens da caixa não vão ao trabalho: esperam a volta à conversa principal. A ferramenta
   `dizer_ao_trabalho` do cérebro põe a mensagem na mesma fila, só com as palavras do operador no turno
@@ -691,7 +688,9 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   declarou, nunca subir: o item que ele diz «em parte» ou «não feito» falta, com o motivo que ele deu, e, com uma
   decisão dele pendente, o trabalho fica em «precisa de você». Se o trabalho devolvido não volta, a
   conversa dele diz o que ficou sem fazer. Uma vez sem item nenhum não se confere. O item que já chegou a ele fecha (`Contract::close`): o pedido
-  seguinte é conferido sozinho, e o que ficou de fora só volta se ele o citar. Alternativa vista e
+  seguinte é conferido sozinho, e o que ficou de fora só volta se ele o citar numa mensagem que peça algo: só
+  perguntar («por que não rodou?») não pede. Quem não escreve nada ao operador ganha a frase de que terminou sem
+  resposta, e a pergunta que está na entrega só deixa de ir junto se uma linha da mensagem já termina em «?». Alternativa vista e
   recusada: um teto de palavras cobrado pelo núcleo, com campos separados na entrega. Deixava o texto
   curto e o modelo com cara de formulário; o briefing diz como falar. Enquanto isso a tarefa segue `rodando`, com a linha do que o leme faz. O que
   ficou de fora termina em «pronto em parte» (o estado `sem conclusão`), com o item e o motivo. Dali, o
@@ -1034,8 +1033,8 @@ fica contaminado, como com o texto. O núcleo não decodifica imagem.
 análise que o modelo abre ou segue no turno recebe as que ainda não foram a ela, antes do texto da
 mensagem. As de um fio do Slack o modelo lê direto e não passam pelo núcleo.
 
-**A tarefa na conversa:** o começo dela não aparece, porque a barra já a mostra: o passo de agora, os que faltam e, até
-dois trabalhos rodando, o plano inteiro. O fim entra na conversa quando acontece, como um resultado: o resumo, os
+**A tarefa na conversa:** o começo dela não aparece, porque a barra já a mostra: o que ela faz agora e, numa pesquisa,
+os passos do plano dela. O fim entra na conversa quando acontece, como um resultado: o resumo, os
 arquivos, os PRs e, no «pronto em parte», a lista do pedido com o que faltou. Quando a conversa segue, ele vira uma linha
 que abre com um clique; os que terminam em seguida ficam juntos, com os quatro últimos à vista. A pergunta de um trabalho
 fica junto da caixa, em âmbar, com as opções que ele deu e uma linha para responder com as próprias palavras; o clique
@@ -1045,7 +1044,7 @@ enquanto ele pensa, e a resposta inteira.
 
 **A barra** tem três grupos: «Precisa de você» (as perguntas, os cartões e os pedidos sem resposta), «Em andamento» (com
 as análises e o que está agendado) e «Hoje» (as terminadas nas últimas 16 h). Com três ou mais rodando, cada uma é uma
-linha, e o círculo diz quanto do plano já foi. «Hoje» mostra as que cabem na janela, e «Mostrar as N» o resto. Os PRs que
+linha, e o círculo enche com o tempo desde o pedido. «Hoje» mostra as que cabem na janela, e «Mostrar as N» o resto. Os PRs que
 esperam o operador vêm do vigia e ficam atrás da porta «Pull requests», com a conta.
 
 **Enquanto pensa**, o timão gira na linha do passo e na marca da barra, e uma palavra à toa (`app/src/words.ts`) troca a

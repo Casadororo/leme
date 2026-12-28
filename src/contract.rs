@@ -204,8 +204,23 @@ impl Contract {
                 .collect()
         };
         let asked = long(&new);
+        // Perguntar o porquê não pede que se faça o que ficou de fora. «Consegue rodar agora?» pede.
+        // ponytail: só o «por que…?» conta como pergunta; o resto conta como pedido.
+        let asked_why = |line: &str| {
+            let line = line.trim().to_lowercase();
+            let line = line.trim_start_matches("e ").trim_start_matches("mas ");
+            line.ends_with('?')
+                && ["por que", "por quê", "porque", "pq "]
+                    .iter()
+                    .any(|w| line.starts_with(w))
+        };
+        let lines = new.replace(". ", ".\n").replace("! ", "!\n");
+        let only_asks = (lines.replace("? ", "?\n").lines())
+            .filter(|l| !l.trim().is_empty())
+            .all(asked_why);
         let cited = |s: &Step| {
-            s.state == "falhou"
+            !only_asks
+                && s.state == "falhou"
                 && (new.contains(s.label.trim_end_matches('.'))
                     || long(&s.label).intersection(&asked).count() >= 2)
         };
@@ -1309,6 +1324,31 @@ mod tests {
         c.turn(Some("a base liberou, pode rodar a conferência"));
         c.take_new();
         assert_eq!(c.list(), "5. Rodar a conferência na base de homologação\n");
+
+        // Perguntar sobre o que ficou de fora não o traz de volta; pedir depois da pergunta, sim.
+        let out = "Rodar a conferência na base de homologação";
+        c.close(&[step(out, "falhou")]);
+        c.turn(Some("Por que não deu para rodar a conferência?"));
+        c.take_new();
+        assert_eq!(c.list(), "6. Por que não deu para rodar a conferência?\n");
+        c.close(&[step("Por que não deu para rodar a conferência?", "feito")]);
+        c.turn(Some(
+            "Por que não deu para rodar a conferência na base? Roda agora.",
+        ));
+        c.take_new();
+        assert_eq!(c.list(), format!("7. {out}\n"));
+
+        // Pedido em forma de pergunta traz o item de volta.
+        c.close(&[step(out, "falhou")]);
+        c.turn(Some("Consegue rodar a conferência na base agora?"));
+        c.take_new();
+        assert_eq!(c.list(), format!("8. {out}\n"));
+        c.close(&[step(out, "falhou")]);
+        c.turn(Some(
+            "Por que não rodou a conferência na base? Consegue rodar agora?",
+        ));
+        c.take_new();
+        assert_eq!(c.list(), format!("9. {out}\n"));
     }
 
     /// O fim é segurado duas vezes e depois solto; com um comando ainda rodando ou com a entrega feita,
