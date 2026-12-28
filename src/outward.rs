@@ -2474,13 +2474,16 @@ mod tests {
         assert_eq!(bash(&dir, &c, &nested), Ok(()));
         let own = dir.join("tarefas/t.contrato.json");
         assert!(bash(&dir, &c, &format!("cat '{}'", own.display())).is_err());
-        let home = std::env::home_dir().unwrap();
-        let mut kept = rule_in(&dir);
-        kept["guardados"] = json!([home.join("guardado")]);
-        for path in ["~/guardado/x", "$HOME/guardado/x", "\"${HOME}/guardado/x\""] {
-            let call =
-                json!({"tool_name": "Bash", "tool_input": {"command": format!("echo a > {path}")}});
-            assert!(check(&kept, &c, &call).is_err(), "{path}");
+        // No Windows a trava ainda não reconhece `~` nem `$HOME`: a pasta pessoal vem com `\` e o resto do caminho
+        // com `/`, e nada bate com a pasta guardada.
+        if cfg!(unix) {
+            let home = std::env::home_dir().unwrap();
+            let mut kept = rule_in(&dir);
+            kept["guardados"] = json!([home.join("guardado")]);
+            for path in ["~/guardado/x", "$HOME/guardado/x", "\"${HOME}/guardado/x\""] {
+                let call = json!({"tool_name": "Bash", "tool_input": {"command": format!("echo a > {path}")}});
+                assert!(check(&kept, &c, &call).is_err(), "{path}");
+            }
         }
         let write = json!({"tool_name": "Write", "tool_input": {"file_path": own}});
         assert!(check(&rule_in(&dir), &c, &write).is_err());

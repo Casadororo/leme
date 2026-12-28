@@ -195,7 +195,11 @@ fn fake_gh(args: &[String]) {
             } else {
                 "abc1234def"
             };
-            let _ = fs::write(format!("seen-{n}"), "");
+            // Só o do 13 é lido, e um teste que o vê roda na pasta temporária dele. O `gh` de um teste sem pasta roda
+            // na do código, e não deixa nada ali.
+            if n == "13" {
+                let _ = fs::write("seen-13", "");
+            }
             let draft = if n == "14" { "true" } else { "false" };
             // O CI que ficou vermelho depois do cartão (`ci-vermelho-<n>` na pasta).
             let ci = match Path::new(&format!("ci-vermelho-{n}")).exists() {
