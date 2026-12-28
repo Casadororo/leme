@@ -1223,6 +1223,14 @@ pub fn withdraw(c: &Connection, cfg: &Config, id: i64, reason: &str) -> Res<Stri
 
 /// O operador traz de volta o cartão que o leme tirou: ele espera a decisão como antes.
 pub fn restore(c: &Connection, cfg: &Config, id: i64) -> Res<()> {
+    // Só há um cartão de versão: o núcleo pode ter feito outro depois que este saiu.
+    if get(c, id)?.kind == release::KIND {
+        for other in waiting(c)? {
+            if get(c, other)?.kind == release::KIND {
+                return Err("já há um cartão de versão esperando: decida aquele".into());
+            }
+        }
+    }
     let n = c.execute(
         &format!(
             "UPDATE proposal SET status = 'pendente', decided_at = NULL, result = NULL,

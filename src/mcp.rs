@@ -1802,6 +1802,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// O cartão de versão é um só: o tirado não volta se já há outro esperando.
+    #[test]
+    fn a_version_card_does_not_come_back_beside_another() {
+        let cfg = crate::fronts::tests::config("mcp-versao-volta");
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        actions::open_turn(&cfg, "geral", "publica a versão").unwrap();
+        let card = || {
+            let a = json!({"texto": "notas"});
+            actions::propose(&c, &cfg, crate::release::KIND, &a, "", true).unwrap()
+        };
+        let old = card();
+        actions::withdraw(&c, &cfg, old, "vou publicar depois").unwrap();
+        let new = card();
+        let said = actions::restore(&c, &cfg, old).unwrap_err().to_string();
+        assert!(said.contains("já há um cartão de versão"), "{said}");
+        actions::decide(&c, &cfg, new, "recusada").unwrap();
+        actions::restore(&c, &cfg, old).unwrap();
+        actions::close_turn(&cfg);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// `substitui`: o novo entra e o antigo sai na mesma gravação; se o antigo já se decidiu, nada é
     /// proposto.
     #[test]

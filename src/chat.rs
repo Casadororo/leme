@@ -1718,6 +1718,14 @@ impl<'a> Chat<'a> {
                 }
                 // T3: o nome do alvo digitado é o Enter dele.
                 typed if actions::confirm(&actions::get(&self.c, id)?) == Some(typed.trim()) => {
+                    // A espera vale para o nome também: o cartão que trocou este tem o mesmo nome de alvo.
+                    if self.early() {
+                        self.note(
+                            Level::Dim,
+                            "o cartão acabou de aparecer: leia e tecle de novo",
+                        );
+                        return Ok(false);
+                    }
                     return self
                         .decide(id, Choice::Approve, Some(typed.into()))
                         .map(|_| false);
@@ -9442,6 +9450,17 @@ pub mod tests {
             .collect();
         assert_eq!(seen.last(), Some(&format!("cartão {old}")), "{seen:?}");
         assert!(seen.contains(&format!("tirada {old}")), "{seen:?}");
+
+        // O merge do mesmo PR tem o mesmo nome: quem o digitava para o antigo não aprova o novo.
+        actions::open_turn(&cfg, "geral", "faz o merge").unwrap();
+        let args = json!({"alvo": "acme/loja#12"});
+        let old = actions::propose(&r.c, &cfg, "merge", &args, "", true).unwrap();
+        read(&mut r, old);
+        let new = actions::propose_over(&r.c, &cfg, "merge", &args, "", true, Some(old)).unwrap();
+        actions::close_turn(&cfg);
+        r.take_cards(old, "geral", "").unwrap();
+        r.handle("acme/loja#12").unwrap();
+        assert_eq!(actions::get(&r.c, new).unwrap().status, "pendente");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
