@@ -9,6 +9,8 @@
 #[path = "../src/fake_cli.rs"]
 #[allow(dead_code)]
 mod fake_cli;
+#[path = "../src/fake_github.rs"]
+mod fake_github;
 
 use serde_json::{Value, json};
 use std::path::PathBuf;

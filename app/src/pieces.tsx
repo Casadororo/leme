@@ -1,7 +1,7 @@
 // O que se diz de uma tarefa em toda a tela: os estados e as palavras deles, as contas («2 trabalhos») e as peças pequenas
 // que a conversa, a lateral e a ficha usam. O estado vem do núcleo.
 import { useEffect, useState } from 'react'
-import { render } from './markdown'
+import { gist, summary } from './markdown'
 import type { Pr } from './protocol/Pr'
 import type { Task } from './protocol/Task'
 import type { Told } from './protocol/Told'
@@ -19,6 +19,7 @@ const NAMES: Record<string, [string, string]> = {
   card: ['card', 'cards'],
   mensagem: ['mensagem', 'mensagens'],
   merge: ['merge', 'merges'],
+  versao: ['versão', 'versões'],
   tarefa: ['tarefa', 'tarefas'],
   fonte: ['fonte', 'fontes'],
   arquivo: ['arquivo', 'arquivos'],
@@ -77,11 +78,11 @@ export function toldState(m: Told, over: boolean): [string, string] {
 /** O resumo de uma tarefa vem do modelo em markdown (`docs/`, **negrito**): no tema de leitura, pelo
  * mesmo `render` da resposta, que escapa o HTML. */
 export function Summary({ text, className = 'summary' }: { text: string; className?: string }) {
-  return <div className={`${className} md`} dangerouslySetInnerHTML={{ __html: render(text) }} />
+  return <div className={`${className} md`} dangerouslySetInnerHTML={{ __html: summary(text) }} />
 }
 
 /** Uma tarefa numa linha, embaixo do nome dela: o passo de agora, a espera ou como terminou. */
-export const sub = (t: Task) => (t.state === 'rodando' ? (t.progress ?? 'rodando') : t.state === ASKS ? 'precisa de você' : (t.summary ?? t.state))
+export const sub = (t: Task) => (t.state === 'rodando' ? (t.progress ?? 'rodando') : t.state === ASKS ? 'precisa de você' : (t.summary ? gist(t.summary) : t.state))
 
 /** O link do que uma ação criou ou enviou: «Abrir no <lugar>», com o host ao passar o mouse (o rótulo
  * é só texto). Abre no navegador pelo caminho dos outros links. */

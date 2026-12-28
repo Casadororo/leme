@@ -41,7 +41,7 @@ export function updateButton(u: Update | undefined, open: () => void) {
 /** O que acontece, ao reiniciar, com o que está em andamento (o que o núcleo faz ao fechar: `chat.rs`, `stop`). */
 export function stopping(busy: boolean, tasks: Task[], analyses: SessionRow[]): string[] {
   const run = (kind: string) => tasks.some((t) => t.state === 'rodando' && t.kind === kind)
-  const acting = tasks.some((t) => t.state === 'rodando' && !['trabalho', 'pesquisa', 'analise'].includes(t.kind))
+  const acting = tasks.some((t) => t.state === 'rodando' && !['trabalho', 'pesquisa', 'analise', 'versao'].includes(t.kind))
   return [
     busy && 'A resposta em andamento para no meio; o leme retoma o seu pedido quando reabrir.',
     run('pesquisa') && 'A pesquisa em andamento para e não recomeça sozinha.',

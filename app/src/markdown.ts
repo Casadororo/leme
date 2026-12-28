@@ -13,6 +13,25 @@ const raw = (t: Token) => {
   if ('escaped' in t) t.escaped = false
 }
 
+const anchor = (href: string, title: string, inner: string) => `<a href="${esc(href)}" title="${esc(title)}" target="_blank" rel="noopener noreferrer">${inner}</a>`
+
+/** Um endereço solto, num nome curto: `dono/repo#12` num PR ou issue do GitHub; no resto, o site inteiro e o começo do
+ * caminho. O endereço completo fica ao passar o mouse. */
+function short(href: string): string {
+  const pr = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:pull|issues)\/(\d+)$/.exec(href)
+  if (pr) return `${pr[1]}#${pr[2]}`
+  try {
+    const { host, pathname, search, hash } = new URL(href)
+    let rest = `${pathname}${search}${hash}`.replace(/^\/$/, '')
+    // O acento volta a ser letra, a não ser que venha junto um espaço ou um caractere que não aparece.
+    const said = decodeURI(rest)
+    if (!/[\p{C}\p{Z}]/u.test(said)) rest = said
+    return host + (rest.length > 32 ? `${rest.slice(0, 31)}…` : rest)
+  } catch {
+    return href
+  }
+}
+
 const options: MarkedExtension = {
   gfm: true,
   // Uma quebra de linha é uma quebra de linha, como na tela de antes e no Obsidian.
@@ -20,15 +39,30 @@ const options: MarkedExtension = {
   walkTokens: raw,
   renderer: {
     html: ({ text }) => esc(text),
-    link({ href, title, tokens }) {
-      const text = this.parser.parseInline(tokens)
+    link({ href, title, tokens, raw }) {
+      // Um link dentro do nome de outro (um `dono/repo#12`) viraria dois.
+      const text = this.parser.parseInline(tokens).replace(/<\/?a\b[^>]*>/g, '')
       if (!/^(https?|mailto):/i.test(href)) return text
-      return `<a href="${esc(href)}" title="${esc(title || href)}" target="_blank" rel="noopener noreferrer">${text}</a>`
+      return anchor(href, title || href, !raw.startsWith('[') && /^https?:/i.test(href) ? esc(short(href)) : text)
     },
     image: ({ href, text }) => `<span class="img">[imagem: ${esc(text)}] ${esc(href)}</span>`,
   },
 }
-const md = new Marked(options)
+// ponytail: pasta e extensão de código ficam de fora por lista; só os repositórios que o leme conhece seria exato.
+const PR = /^(?!(?:src|app|apps|lib|libs|docs?|tests?|e2e|crates|packages|and|e)\/)([A-Za-z0-9-]+\/(?![\w.-]*\.(?:md|html|css|rs|[cm]?[jt]sx?|json|toml|ya?ml|rb|py|go|java|sh|sql|txt)#)[\w.-]+)#(\d+)$/
+
+// `dono/repo#12` leva ao PR (o GitHub manda de lá à issue, se for uma). Só na resposta: no cartão do Slack o código
+// chega como código, sem link.
+const md = new Marked(options, {
+  renderer: {
+    codespan({ text }) {
+      const pr = PR.exec(text)
+      if (!pr) return false
+      const href = `https://github.com/${pr[1]}/pull/${pr[2]}`
+      return anchor(href, href, `<code>${text}</code>`)
+    },
+  },
+})
 
 // O cartão do Slack: o endereço de um link fica à vista.
 const slack = new Marked(options, {
@@ -54,6 +88,14 @@ export function message(sent: string): string | null {
   return read(seen) === read(sent) ? html : null
 }
 
+/** As notas de uma versão (o cartão «Publicar a versão»), formatadas como a janela de atualização as mostra. `null` se a
+ * formatação esconderia alguma palavra, como o endereço de um link: aí o cartão mostra o texto cru. */
+export function notes(text: string): string | null {
+  const html = render(text)
+  const seen = new DOMParser().parseFromString(html, 'text/html').body.textContent ?? ''
+  return read(seen) === read(text) ? html : null
+}
+
 /** O HTML de `text`. Uma cerca de código aberta é código até o fim; o resto do que ainda chega passa antes por `tidy`.
  * `words` muda só as palavras: nem o código nem o endereço de um link. */
 export function render(text: string, words?: (s: string) => string): string {
@@ -64,6 +106,26 @@ export function render(text: string, words?: (s: string) => string): string {
   }
   return md.parse(text, { async: false, walkTokens })
 }
+
+/** O HTML de um resumo que o núcleo cortou («…»): sem a marca que ficou aberta nem o endereço pela metade. */
+export function summary(text: string): string {
+  if (!text.endsWith('…')) return render(text)
+  const [, body, space] = /^([^]*?)(\s*)…$/.exec(text)!
+  // Com um espaço antes do «…», o que veio antes está inteiro. E uma tabela cortada numa linha só não vira nada: fica
+  // como veio.
+  const whole = space ? body : tidy(body.replace(/https?:\/\/[^\s)]*$/, '')) || body
+  return render(`${whole}${space}…`)
+}
+
+const ENTITY: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"' }
+
+/** O resumo numa linha só de texto, sem as marcas, para onde ele não é desenhado. */
+export const gist = (text: string): string =>
+  summary(text)
+    .replace(/<[^>]*>/g, '')
+    .replace(/&(#(\d+)|amp|lt|gt|quot);/g, (_, name, code) => (code ? String.fromCharCode(Number(code)) : ENTITY[name]))
+    .replace(/\s+/g, ' ')
+    .trim()
 
 /** As notas de um release, que o GitHub manda em HTML, como texto simples com as marcas de título e de lista, que o
  * markdown desenha. Lidas num documento inerte: nada carrega nem roda, e nenhuma tag delas chega à página. */

@@ -605,7 +605,9 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   as palavras dele no turno, e o núcleo confere (`order::work`; as condições estão em
   `.claude/rules/seguranca.md`, «Quando a palavra do operador basta»). Sem isso, a ferramenta recusa e
   nada vira cartão: a ideia do leme é uma frase de oferta no fim da resposta. Com texto de
-  terceiros na conversa, vira cartão com o briefing e o Enter. O que um impedimento de fora segura (a pasta fechada, o
+  terceiros na conversa, começa direto só a ordem completa dele (`order::his`: uma leitura à parte, sem
+  ferramentas, que vê só o que ele escreveu), com as palavras dele como pedido e o que o cérebro escreveu como
+  contexto não conferido; o resto vira cartão com o briefing e o Enter. O que um impedimento de fora segura (a pasta fechada, o
   CLI que falhou) também fica num cartão, que é o pedido esperando: o núcleo o lembra ao cérebro a cada
   mensagem (`order::reminder`), e só o cérebro, ou o Enter, o começa. O evento `trabalho` («comecei «x» no
   dono/repo», a frente) vai ao livro e à conversa, e o trabalho vira a tarefa
@@ -712,6 +714,18 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
 - **Parar:** `/parar <id>` (o «Parar» da ficha) e a ferramenta `parar_tarefa` do cérebro,
   só com as palavras do operador no turno. A pesquisa recebe `<id>.parar` e devolve o que tinha; o
   trabalho, `claude stop` e o estado `parado`. Card, mensagem e merge aprovados não se param no meio.
+- **Publicar a versão** (`src/release.rs`): T2, só no repositório do leme. A ferramenta `propor_versao` anota o
+  pedido em `versao.json`, e uma thread do núcleo lê o GitHub (a última release, o que entrou na principal, os
+  testes), pede as notas a um modelo sem ferramenta e propõe o cartão. O Enter cria a tag anotada pela API, com
+  as notas na mensagem, e a mesma thread acompanha o workflow pela tarefa `versao`. O cartão também nasce
+  sozinho quando o PR de um «Melhorar o leme» entra na principal.
+  - *Por que as notas na mensagem da tag:* a release nasce já com elas, num passo só. Editar a release depois
+    (`gh release edit`) é um segundo passo que pode falhar calado, e um `CHANGELOG.md` pediria um PR antes de
+    cada versão.
+  - *Por que a API, e não `git push` da tag:* não mexe no clone, que várias sessões usam, e não depende do
+    remoto nem da credencial do `git` da pasta.
+  - *Por que consultar, e não `gh run watch`:* a consulta retoma depois de o leme fechar, e não segura um
+    processo.
 - **Card:** T2, sempre cartão com o texto e o quadro exatos e o Enter. Não há mapa de quadros: o
   modelo escolhe o quadro a cada pedido, pelos quadros que existem agora (lendo o conector) e pela
   memória (`recall`: onde cards parecidos foram parar e os quadros que o operador trocou), e o

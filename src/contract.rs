@@ -62,6 +62,8 @@ pub struct Contract {
     /// O que ele mandou no mesmo turno e não pediu este trabalho: o revisor lê, para o caso de corrigir o
     /// pedido, mas nada daqui vira item.
     pub junto: String,
+    /// O trecho da mensagem que pediu o trabalho: por ele a mesma ordem não começa duas vezes (`order::twins`).
+    pub ordem: String,
     pub itens: Vec<Item>,
     /// A vez de agora: sobe a cada vez que o leme acorda o agente. A entrega de uma vez que já fechou
     /// fica no registro e não conta.

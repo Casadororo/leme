@@ -3,7 +3,7 @@
 //! novo na hora de executar e o log de ações só de acréscimo.
 
 use crate::config::Config;
-use crate::{Res, db, time};
+use crate::{Res, db, release, time};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::hash::{Hash, Hasher};
@@ -25,8 +25,9 @@ pub enum Tier {
 pub fn tier(kind: &str) -> Tier {
     match kind {
         "trabalho" | "regra" | "conferencia" | "pesquisa" => Tier::T1,
-        // Liberar a pasta de um repositório e começar: sempre o Enter daquele cartão.
-        "envio" | "card" | "liberar" => Tier::T2,
+        // Liberar a pasta de um repositório e começar: sempre o Enter daquele cartão. Publicar a versão do leme é como
+        // enviar: um texto que outras pessoas leem, que se edita, e o que se vê é o que sai.
+        "envio" | "card" | "liberar" | release::KIND => Tier::T2,
         _ => Tier::T3,
     }
 }
@@ -81,13 +82,15 @@ impl Done {
 pub enum Halt {
     Cancelled,
     Unsure(String),
+    /// O que o cartão mostrava já não vale, e nada foi feito: ele volta a esperar, com o motivo.
+    Stale(String),
 }
 
 impl std::fmt::Display for Halt {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Halt::Cancelled => f.write_str("cancelado antes de escrever"),
-            Halt::Unsure(why) => f.write_str(why),
+            Halt::Unsure(why) | Halt::Stale(why) => f.write_str(why),
         }
     }
 }
@@ -182,6 +185,7 @@ pub fn verbs(kind: &str) -> (&'static str, &'static str, &'static str) {
         "trabalho" => ("Subir", "Subindo…", "Subiu"),
         "liberar" => ("Liberar de vez", "Liberando…", "Começou"),
         "merge" => ("Fazer merge", "Fazendo merge…", "Merge feito"),
+        release::KIND => ("Publicar", "Publicando…", "Publicação começou"),
         "regra" => ("Mudar", "Mudando…", "Mudou"),
         "conferencia" => ("Rodar", "Rodando…", "Rodou"),
         "pesquisa" => ("Pesquisar", "Começando…", "Começou"),
@@ -835,9 +839,17 @@ pub fn contaminate(cfg: &Config) -> Res<()> {
 /// Marca contaminado o turno do arquivo `path` (`turn_file`), e a conversa dele, já: um núcleo que cai
 /// no meio do turno a retoma com o texto dentro.
 pub fn contaminate_at(path: &Path) -> Res<()> {
+    taint(path, true)
+}
+
+/// `outside`: o turno leu de fora (Slack, card, web, PR) e não só a memória. Só o aviso do cartão olha isso.
+fn taint(path: &Path, outside: bool) -> Res<()> {
     let mut session = String::new();
     edit_turn(path, |t| {
         t["contaminado"] = true.into();
+        if outside {
+            t["fora"] = true.into();
+        }
         // Com outra origem no turno, a conferência deixa de ser a única (`check_needs_enter`).
         t["so_conferencia"] = false.into();
         session = t["sessao"].as_str().unwrap_or_default().into();
@@ -868,7 +880,7 @@ pub fn contaminate_as(cfg: &Config, what: Kept) -> Res<()> {
     match what {
         Kept::Clean => Ok(()),
         Kept::Checks => contaminate_by_check(cfg),
-        Kept::Others => contaminate(cfg),
+        Kept::Others => taint(&turn_path(cfg), false),
     }
 }
 
@@ -940,6 +952,8 @@ pub struct Proposal {
     pub args_hash: String,
     pub rationale: String,
     pub contaminated: bool,
+    /// O turno que escreveu o texto leu mensagens de fora, e não só a memória (`taint`).
+    pub outside: bool,
     /// O operador pediu a ação com as palavras dele no turno em que ela nasceu.
     pub asked: bool,
     pub status: String,
@@ -987,8 +1001,8 @@ pub fn record(
         ("trabalho" | "liberar", Some(id)) => Some(id.to_string()),
         _ => crate::order::asker(&t, ""),
     };
-    let pre = json!({"contaminado": contaminated, "turno": t["at"], "pedido": asked, "espera": true,
-        "de": from, "sessao": t["sessao"]});
+    let pre = json!({"contaminado": contaminated, "fora": t["fora"] == true, "turno": t["at"],
+        "pedido": asked, "espera": true, "de": from, "sessao": t["sessao"]});
     let tx = db::write(c)?;
     // Na mesma gravação: dos dois turnos que propõem ao mesmo tempo, um vê o do outro.
     let twins = beside(&tx, &t, kind)?;
@@ -1066,6 +1080,10 @@ pub fn get(c: &Connection, id: i64) -> Res<Proposal> {
                 args_hash: r.get(3)?,
                 rationale: r.get(4)?,
                 contaminated: pre["contaminado"] == true,
+                // Um cartão de antes deste campo avisa como avisava.
+                outside: pre["fora"]
+                    .as_bool()
+                    .unwrap_or(pre["contaminado"] == true),
                 asked: pre["pedido"] != false,
                 status: r.get(6)?,
                 at: pre["turno"].as_i64().unwrap_or(0),
@@ -1141,8 +1159,6 @@ pub fn propose_merge(
     s: &crate::tasks::Saved,
     args: &Value,
 ) -> Res<()> {
-    let pre = json!({"contaminado": false, "turno": time::now_ms(), "pedido": true, "espera": true,
-        "de": s.task.from, "sessao": "", "trabalho": s.task.id});
     let ws = s.task.ws.as_deref().unwrap_or("geral");
     let why = "o trabalho terminou, e o merge é seu";
     let tx = db::write(c)?;
@@ -1157,18 +1173,29 @@ pub fn propose_merge(
     if twin.is_some() {
         return Ok(());
     }
-    let id = insert(&tx, ws, "merge", args, why, &pre)?;
+    let place = (ws, s.task.from.as_deref(), &*s.task.id);
+    offer(c, cfg, tx, "merge", place, args, why)
+}
+
+/// Um cartão que é do núcleo, e não de um turno. `place`: a frente, a mensagem que o pediu, se houve uma, e quem o deixou
+/// (`from_jobs`).
+pub(crate) fn offer(
+    c: &Connection,
+    cfg: &Config,
+    tx: rusqlite::Transaction<'_>,
+    kind: &str,
+    (ws, from, job): (&str, Option<&str>, &str),
+    args: &Value,
+    why: &str,
+) -> Res<()> {
+    let pre = json!({"contaminado": false, "turno": time::now_ms(), "pedido": true, "espera": true,
+        "de": from, "sessao": "", "trabalho": job});
+    let id = insert(&tx, ws, kind, args, why, &pre)?;
     tx.commit()?;
-    crate::requests::link(
-        c,
-        s.task.from.as_deref(),
-        &format!("proposta:{id}"),
-        "cartao",
-        "",
-    );
+    crate::requests::link(c, from, &format!("proposta:{id}"), "cartao", "");
     log_action(
         cfg,
-        json!({"t": "proposta", "id": id, "at": time::now_ms(), "ws": ws, "kind": "merge", "args": args,
+        json!({"t": "proposta", "id": id, "at": time::now_ms(), "ws": ws, "kind": kind, "args": args,
             "motivo": why, "contaminado": false}),
     )
 }
@@ -1225,7 +1252,7 @@ pub fn decide(c: &Connection, cfg: &Config, id: i64, status: &str) -> Res<()> {
 
 /// `hash`: só se os argumentos ainda são estes. `why`: o que o cartão diz de uma decisão que não foi do
 /// operador.
-fn decide_as(
+pub(crate) fn decide_as(
     c: &Connection,
     cfg: &Config,
     id: i64,
@@ -1240,6 +1267,9 @@ fn decide_as(
     )?;
     if n == 0 {
         return Err(format!("a proposta {id} não está pendente").into());
+    }
+    if status == "recusada" && get(c, id)?.kind == release::KIND {
+        release::dropped(cfg)?;
     }
     log_action(
         cfg,
@@ -1301,6 +1331,10 @@ pub fn set_once(c: &Connection, id: i64, once: bool) -> Res<()> {
 /// itens e as palavras de antes cobrariam o que ele tirou.
 pub fn edit_text(c: &Connection, cfg: &Config, id: i64, text: &str) -> Res<()> {
     let text = plain_text(text)?;
+    let p = get(c, id)?;
+    if p.kind == release::KIND {
+        release::clean(cfg, &p.args, &text)?;
+    }
     edit(c, cfg, id, |a| {
         a["texto"] = text.as_str().into();
         // Só o trabalho tem as palavras; os itens já somem na primeira edição.
@@ -1360,8 +1394,9 @@ pub fn edit(c: &Connection, cfg: &Config, id: i64, change: impl FnOnce(&mut Valu
 }
 
 /// Executa uma aprovada: confere de novo as pré-condições (aprovada e com os argumentos que o
-/// operador viu) e grava `feita` ou `falhou` com o resultado. Duas paradas não são falha: o
-/// cancelamento antes da escrita (`Halt::Cancelled`) devolve a proposta a `pendente`, e a parada onde
+/// operador viu) e grava `feita` ou `falhou` com o resultado. Três paradas não são falha: o
+/// cancelamento antes da escrita (`Halt::Cancelled`) e o cartão que ficou para trás (`Halt::Stale`)
+/// devolvem a proposta a `pendente`, e a parada onde
 /// não se sabe se a escrita saiu (`Halt::Unsure`) a deixa `aprovada` com o motivo, e nenhum botão a
 /// refaz.
 pub fn execute(
@@ -1381,7 +1416,7 @@ pub fn execute(
     let (status, result) = match &ran {
         Ok(d) => ("feita", d.said.clone()),
         Err(e) => match e.downcast_ref::<Halt>() {
-            Some(Halt::Cancelled) => ("pendente", e.to_string()),
+            Some(Halt::Cancelled | Halt::Stale(_)) => ("pendente", e.to_string()),
             // Fica `aprovada`, o mesmo estado de um núcleo que caiu no meio: ninguém a aprova nem a
             // executa de novo, e o resultado guarda o motivo.
             Some(Halt::Unsure(_)) => ("aprovada", e.to_string()),
@@ -1549,6 +1584,7 @@ pub fn title(kind: &str) -> &str {
         "liberar" => "Liberar a pasta e começar",
         "card" => "Criar um card",
         "merge" => "Fazer merge",
+        release::KIND => "Publicar a versão",
         "regra" => "Mudar uma regra de trabalho",
         "conferencia" => "Rodar uma conferência",
         "pesquisa" => "Pesquisar na web",
@@ -1570,10 +1606,15 @@ pub fn headline(p: &Proposal) -> String {
 
 /// O que o operador pode trocar no cartão antes do Enter, além do texto.
 pub fn swap(p: &Proposal) -> Option<crate::chat::Swap> {
-    (p.kind == "card").then(|| crate::chat::Swap {
-        label: "Trocar quadro".into(),
-        key: "q".into(),
-        hint: "slug do quadro".into(),
+    let (label, key, hint) = match p.kind.as_str() {
+        "card" => ("Trocar quadro", "q", "slug do quadro"),
+        release::KIND => ("Trocar o número", "v", "outro número, como 1.2.0"),
+        _ => return None,
+    };
+    Some(crate::chat::Swap {
+        label: label.into(),
+        key: key.into(),
+        hint: hint.into(),
     })
 }
 
@@ -1605,6 +1646,9 @@ pub fn target(p: &Proposal) -> String {
     }
     if p.kind == "pesquisa" {
         return "buscadores e páginas da web".into();
+    }
+    if p.kind == release::KIND {
+        return p.args["versao"].as_str().unwrap_or("?").to_string();
     }
     crate::slack::place(&p.args)
 }
@@ -1652,6 +1696,8 @@ pub fn card_lines(p: &Proposal) -> Vec<String> {
         format!("digite {name} e Enter para aprovar · x recusa")
     } else if p.kind == "card" {
         "Enter cria · x recusa · e edita · q <quadro> troca o quadro".into()
+    } else if p.kind == release::KIND {
+        "Enter publica · x recusa · e edita · v <número> troca o número".into()
     } else {
         "Enter envia · x recusa · e edita".into()
     });
@@ -2034,6 +2080,26 @@ mod tests {
         decide(&c, &cfg, second, "recusada").unwrap();
         turn("geral", "d", old);
         put("card", "o frete").unwrap();
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O aviso do cartão é do que se leu de fora: a memória marca a conversa e não o acende (`outside`).
+    #[test]
+    fn the_notice_is_for_what_came_from_outside_and_the_mark_stays_for_memory() {
+        let cfg = config("actions-de-fora");
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        for (n, (read, outside)) in [(false, false), (true, true)].into_iter().enumerate() {
+            open_turn(&cfg, "pedidos", "avisa o time").unwrap();
+            contaminate_as(&cfg, Kept::Others).unwrap();
+            if read {
+                contaminate(&cfg).unwrap();
+            }
+            let args = json!({"canal": "C1", "texto": format!("bom dia {n}")});
+            let id = propose(&c, &cfg, "envio", &args, "", true).unwrap();
+            let p = get(&c, id).unwrap();
+            assert_eq!((p.contaminated, p.outside), (true, outside));
+        }
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

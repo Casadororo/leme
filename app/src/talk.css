@@ -23,13 +23,14 @@ button.cita:hover { color: var(--fg); }
 .respondida .balao { max-width: 100%; }
 .respondida button.cita { display: flex; align-items: center; gap: 6px; margin: 2px 0; }
 .respondida button.cita > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.recibo { display: inline-flex; align-items: center; gap: 5px; min-height: 22px; padding: 0 6px; font-size: var(--t-xs); color: var(--dim); }
+.recibo { flex-wrap: wrap; justify-content: flex-end; display: inline-flex; align-items: center; gap: 5px; min-height: 22px; padding: 0 6px; font-size: var(--t-xs); color: var(--dim); }
 button.recibo { border: 0; background: none; border-radius: 6px; }
 button.recibo:hover { background: var(--surface2); color: var(--fg); }
 .recibo.ok .ic { color: var(--ok); }
 .recibo.espera { color: var(--warn); line-height: 18px; }
 .recibo.erro { color: var(--fail); }
 .recibo button.link { font-size: inherit; }
+.recibo.com-parar { padding: 0; }
 .told-edit { width: min(480px, 60vw); display: flex; flex-wrap: wrap; gap: 8px; }
 .told-edit textarea { flex-basis: 100%; }
 /* As imagens: miniaturas na conversa e na caixa, e a grande num diálogo. */
@@ -74,6 +75,7 @@ button.foto { padding: 0; min-height: 0; border-radius: 9px; overflow: hidden; h
 .md input:checked { background: var(--ok-full); border-color: var(--ok-full); }
 .md input:checked::before { content: ''; display: block; width: 4px; height: 8px; margin: .5px auto 0; border: solid var(--surface); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 .md :not(pre) > code { background: var(--surface2); color: var(--code); padding: 1px 5px; border-radius: 5px; }
+.md a > code { color: var(--accent); }
 .md pre { background: var(--surface2); border-radius: 10px; padding: 12px 14px; overflow-x: auto; overflow-wrap: normal; font-size: 13px; line-height: 1.6; }
 .md blockquote { border-left: 3px solid var(--line); padding-left: 12px; color: var(--dim); margin: 4px 0 6px; }
 .md hr { width: 100%; margin: 6px 0; border: 0; border-top: 1px solid var(--line); }

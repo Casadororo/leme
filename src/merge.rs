@@ -8,7 +8,7 @@ use crate::config::Config;
 use serde_json::{Value, json};
 
 /// O `gh` (ou o de `LEME_GH`, nos testes e no demo), rodando na `run/` do leme.
-fn gh(cfg: &Config, args: &[&str]) -> Res<String> {
+pub(crate) fn gh(cfg: &Config, args: &[&str]) -> Res<String> {
     gh_in(&cfg.data_dir.join("run"), args)
 }
 
