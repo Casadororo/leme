@@ -180,10 +180,12 @@ const Lost = ({ m }: { m: Told }) => (
 )
 
 /** A pergunta de um trabalho, na conversa: a pergunta inteira, as opções que ele deu e a linha para responder com as
- * próprias palavras. Respondida (ou já não esperando), vira o que se disse, com a pergunta citada; a resposta que não
- * chegou a reabre, com o motivo. */
+ * próprias palavras. Respondida (ou já não esperando), vira o que se disse, com a pergunta citada numa linha que abre a
+ * pergunta inteira; a resposta que não chegou a reabre, com o motivo. */
 export function Ask({ e, t, open, answer, go }: { e: Event; t?: Task; open: boolean; answer: (id: string, text: string) => boolean; go: Open }) {
   const { sent, lost, going, say } = useSaid(`pergunta ${e.id}`, t, open, answer)
+  const [shown, setShown] = useState(false)
+  const moves = useContext(Moves)
   // Aberta, a pergunta é a de agora, como as opções: nunca o texto de uma com as respostas de outra.
   const question = (open && t?.summary) || e.line.split('precisa de você: ').slice(1).join('precisa de você: ') || e.line
   const title = t?.title ?? e.reference
@@ -195,9 +197,11 @@ export function Ask({ e, t, open, answer, go }: { e: Event; t?: Task; open: bool
   return (
     <div className="minha respondida" data-testid={`pergunta-${e.id}`} data-m={`r:${e.id}`} data-home="conversa">
       <div className="balao">
-        <span className="cita">
-          {title}: {question}
-        </span>
+        <button className="cita" aria-expanded={shown} title={shown ? 'Recolher a pergunta' : 'Ver a pergunta'} onClick={() => (setShown(!shown), moves())}>
+          <span>{shown ? title : `${title}: ${question}`}</span>
+          <Icon n="baixo" size={13} className="abre" />
+        </button>
+        {shown && <Summary className="cita" text={question} />}
         {said}
       </div>
       {/* Entregue, não precisa dizer mais nada a quem vê: o trabalho anda na barra. */}

@@ -45,7 +45,14 @@ test('o trabalho que precisa de você: a pergunta na barra e na conversa, a resp
 
     // Na conversa, a pergunta de antes está respondida, e a de agora espera, com o texto dela.
     await expect(past).toHaveCount(1)
-    await expect(past.getByRole('button')).toHaveCount(0)
+    // Respondida, ela é uma linha só, que abre a pergunta inteira e recolhe de novo.
+    const line = past.getByRole('button')
+    await expect(line).toHaveAttribute('aria-expanded', 'false')
+    expect((await past.locator('.balao').boundingBox())!.height).toBeLessThan(50)
+    await line.click()
+    await expect(past.locator('.cita.md')).toHaveText('Confiro também as pastas ocultas (.git e .claude) ou só as visíveis?')
+    await line.click()
+    await expect(past.locator('.cita.md')).toHaveCount(0)
     await expect(open).toHaveCount(1)
     await expect(open.locator('.q')).toHaveText('Voltando à pergunta: confiro também as pastas ocultas (.git e .claude) ou só as visíveis?')
 
