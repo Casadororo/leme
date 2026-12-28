@@ -870,10 +870,11 @@ obrigatória». Um «não faz bypass» na mensagem vence qualquer outra frase de
 parecido não libera bypass.
 
 **O que o leme não sabe conferir** (a configuração ou uma variável do repositório, a existência dele, uma escrita
-desconhecida pela API, o Slack por `curl`) não tem frase que libere: vira o botão «Libero: rodar uma vez, em
-acme/loja, o comando `…`». O clique vale para aquele comando, escrito igual, naquele repositório, uma vez, e o
-portão o gasta antes de rodar. O que ele não leria inteiro (variável, `$(…)`, `|`, arquivo, segredo, caractere
-invisível) continua recusado, com a instrução de escrever os valores na linha.
+desconhecida pela API) não tem frase que libere: vira o botão «Libero: rodar uma vez, em
+acme/loja, o comando `…`». O clique vale para aquele comando, escrito igual, naquele repositório, uma vez, até
+a próxima mensagem dele, e o portão o gasta antes de rodar. Só vai a botão um `gh` só, numa linha, com o
+repositório escrito e sem nada que o shell troque ou leia de arquivo; o resto continua recusado, com a instrução
+de como escrever.
 
 Medido em 28/12 sobre 387 chamadas de 24 conversas de trabalhos de verdade, passadas pela trava sem executar:
 34 recusas, 31 a um clique, 3 de forma de escrever (dois `git push` sem o nome da branch e um script que o

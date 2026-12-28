@@ -545,6 +545,8 @@ pub fn granted(words: &str, repo: &str) -> Vec<Grant> {
 /// O operador falou com o trabalho: o que ele disse libera, proíbe ou aceita o que o portão segurou. O
 /// «Complete o que faltou» lista itens que o modelo escreveu, então dele só vale a frase do núcleo.
 pub fn hear(c: &mut Contract, words: &str) {
+    // O comando liberado e ainda não rodado vale até a próxima mensagem dele: «não roda isso» o tira.
+    c.pode.retain(|g| g.acao != COMMAND);
     let mut words = words.to_string();
     if let Some(l) = line(&c.seguro)
         && words.contains(&l)
@@ -1393,6 +1395,27 @@ const DEPLOYS: &[&str] = &[
     "ansible-playbook",
 ];
 
+/// As palavras de um comando único numa linha, como o shell as entrega. `None` se ele as mudaria (variável,
+/// glob, `~`, `{…}`, `\`), se há redirecionamento ou outro comando, ou se uma aspa ficou aberta.
+fn plain_words(line: &str) -> Option<Vec<String>> {
+    let (mut out, mut word, mut quote) = (vec![], None::<String>, None);
+    for ch in line.chars() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some('"') if "$`\\!".contains(ch) => return None,
+            None if ch == '\'' || ch == '"' => {
+                quote = Some(ch);
+                word.get_or_insert_default();
+            }
+            None if ch == ' ' => out.extend(word.take()),
+            None if !(ch.is_alphanumeric() || "-_./:=,+@%".contains(ch)) => return None,
+            _ => word.get_or_insert_default().push(ch),
+        }
+    }
+    out.extend(word);
+    quote.is_none().then_some(out)
+}
+
 /// A pasta e a branch em que os comandos de uma linha rodam, na ordem.
 struct Shell<'a> {
     rule: &'a Value,
@@ -1860,21 +1883,46 @@ impl Shell<'_> {
                 self.may(grant(RELEASE, format!("{repo}{tag}")))
             }
             ("workflow", "run") => self.may(grant(DEPLOY, repo)),
-            ("repo", _)
-                if !reads(&[
-                    "view",
-                    "list",
-                    "clone",
-                    "set-default",
-                    "gitignore",
-                    "license",
-                ]) =>
-            {
-                self.command(&repo)
-            }
             ("secret", "set") => Err(wrong(SECRET)),
-            ("variable", "set") if opt(&["-f", "--env-file"]).is_some() => Err(wrong(UNSEEN)),
-            ("secret" | "variable", _) if !reads(&["list", "get"]) => self.command(&repo),
+            // Os que levam o que está num arquivo ou numa pasta.
+            ("variable", "set")
+                if w.iter()
+                    .any(|a| a.starts_with("-f") || a.starts_with("--env-file")) =>
+            {
+                Err(wrong(UNSEEN))
+            }
+            ("repo", "create")
+                if w.iter()
+                    .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('s')) =>
+            {
+                Err(wrong(UNSEEN))
+            }
+            ("repo", "deploy-key") if pos.get(2).is_some_and(|a| *a == "add") => Err(wrong(UNSEEN)),
+            (area @ ("repo" | "secret" | "variable"), _)
+                if !reads(match area {
+                    "repo" => &[
+                        "view",
+                        "list",
+                        "clone",
+                        "set-default",
+                        "gitignore",
+                        "license",
+                    ],
+                    _ => &["list", "get"],
+                }) =>
+            {
+                // Onde ele roda tem de estar escrito: sem isso, quem escolhe é a pasta.
+                let slug = |a: &str| {
+                    let a = a.trim_start_matches("https://github.com/");
+                    let named = a.split('/').count() == 2 && !a.starts_with(['-', '.']);
+                    named.then(|| a.to_string())
+                };
+                let at = w.get(3).filter(|_| area == "repo").and_then(|a| slug(a));
+                match at.or_else(|| opt(&["-R", "--repo"]).and_then(slug)) {
+                    Some(at) => self.command(&at),
+                    None => Err(wrong(UNSEEN)),
+                }
+            }
             ("api", _) => self.api(&repo, pos.get(1).copied().unwrap_or(""), &opts),
             _ => Ok(()),
         }
@@ -1882,24 +1930,20 @@ impl Shell<'_> {
 
     /// O comando que o leme não sabe conferir: só com o clique do operador nele, escrito igual, uma vez.
     fn command(&self, repo: &str) -> Result<(), Refusal> {
-        // Sem linha em branco: a frase do clique é um parágrafo só.
-        let lines = self.line.trim().lines().filter(|l| !l.trim().is_empty());
-        let cmd = lines.collect::<Vec<_>>().join("\n");
-        // Ele aprova o que lê: nada que o shell troque depois ou tire de um arquivo, nada que a tela não
-        // mostre, e nenhum segredo, que o contrato e o registro do portão guardariam.
-        let file = |w: &str| {
-            let flags = [
-                "--input",
-                "--env-file",
-                "--upload-file",
-                "--config",
-                "-T",
-                "-K",
-            ];
-            w.starts_with('@') || w.contains("=@") || flags.contains(&w)
+        let cmd = self.line.trim().to_string();
+        let words = (!cmd.contains('\n')).then(|| plain_words(&cmd)).flatten();
+        // Conteúdo de arquivo ele não leria, e os `{…}` do `gh api` quem troca é a pasta.
+        let hidden = |w: &String| {
+            let flags = ["--input", "--env-file", "--source", "--push"];
+            let places = ["{owner}", "{repo}", "{branch}"];
+            w.starts_with('@')
+                || w.contains("=@")
+                || flags.iter().any(|f| w.starts_with(f))
+                || places.iter().any(|p| w.contains(p))
         };
-        if cmd.contains(['$', '`', '<', '|'])
-            || cmd.split_whitespace().any(file)
+        // Ele aprova o que lê: um `gh` só, que o shell não muda, sem letra que a tela não mostre e sem
+        // segredo, que o contrato e o registro do portão guardariam.
+        if words.is_none_or(|w| w.first().is_none_or(|a| a != "gh") || w.iter().any(hidden))
             || crate::actions::plain_text(&cmd).is_err()
             || crate::redact::redact(&cmd) != cmd
             || cmd.chars().count() > LONG
@@ -2004,6 +2048,10 @@ impl Shell<'_> {
         let path = path.trim_start_matches("https://api.github.com");
         let path = path.split('?').next().unwrap_or(path).trim_matches('/');
         if path == "graphql" {
+            // A consulta num arquivo que o portão não lê pode ser qualquer uma, até um merge.
+            if opts.iter().any(|o| o.0 == "--input") {
+                return Err(wrong(UNSEEN));
+            }
             let mut query = String::new();
             for (_, v) in opts.iter().filter(|o| sends.contains(&o.0)) {
                 let file = v.strip_prefix("query=").unwrap_or(v).strip_prefix('@');
@@ -2097,8 +2145,12 @@ impl Shell<'_> {
 
     /// Uma escrita direta no GitHub ou no Slack, por fora do `gh` e dos conectores.
     fn web(&self, w: &[String]) -> Result<(), Refusal> {
-        let github = ["api.github.com", "uploads.github.com"];
-        let slack = ["slack.com/api", "hooks.slack.com"];
+        let hosts = [
+            "api.github.com",
+            "uploads.github.com",
+            "slack.com/api",
+            "hooks.slack.com",
+        ];
         let sends = w.iter().enumerate().any(|(i, a)| {
             let method = a.strip_prefix("-X").or(a.strip_prefix("--request"));
             let method = method.map(|m| m.trim_start_matches('='));
@@ -2115,15 +2167,10 @@ impl Shell<'_> {
                     .iter()
                     .any(|f| a.starts_with(f))
         });
-        let to = |hosts: [&str; 2]| sends && w.iter().any(|a| hosts.iter().any(|h| a.contains(h)));
-        if to(github) {
-            // O `gh` faz o mesmo, e o que ele não conferir vai a um clique.
-            return Err(wrong(
-                "escrever no GitHub é pelo `git` e pelo `gh`, que o leme confere.",
-            ));
-        }
-        match to(slack) {
-            true => self.command(&self.repo(&self.dir)),
+        match sends && w.iter().any(|a| hosts.iter().any(|h| a.contains(h))) {
+            true => Err(wrong(
+                "escrever no GitHub é pelo `git` e pelo `gh`, e no Slack, pelo conector, que o leme confere.",
+            )),
             false => Ok(()),
         }
     }
@@ -2219,8 +2266,9 @@ const MERGES: &str =
     "o merge se faz com `gh pr merge <número>`, que o leme confere, e não pela API.";
 const SECRET: &str = "o valor de um segredo quem grava é o operador, no terminal dele. Siga com o resto e diga em \
      `falta` o nome do segredo e o repositório.";
-const UNSEEN: &str = "este comando quem libera é o operador, e ele precisa ler tudo o que vai rodar: escreva os valores \
-     na própria linha, sem variável, `$(…)`, `|`, `<`, arquivo nem segredo, em até mil letras, e tente de novo.";
+const UNSEEN: &str = "este comando quem libera é o operador, e ele precisa ler tudo o que vai rodar: rode um só, \
+    numa linha que comece por `gh`, com o repositório escrito (`-R dono/nome`, ou `gh repo edit dono/nome`) e os \
+    valores na própria linha, sem variável, `$(…)`, `|`, arquivo ou segredo. Se não der, siga com o resto.";
 
 /// As mutações do GraphQL que só mexem na conversa de um PR.
 fn safe_mutation(query: &str) -> bool {
@@ -2616,39 +2664,62 @@ mod tests {
         let dir = clone("comando");
         let mut c = contract(&[]);
         let asks = |c: &Contract, cmd: &str| bash(&dir, c, cmd).expect_err(cmd).needs;
-        for cmd in [
-            "gh variable set AMBIENTE --body homologacao",
-            "gh secret delete CHAVE",
-            "gh repo delete acme/loja --yes",
-            "gh api -X POST repos/acme/loja/hooks -f name=web -f active=true",
-            "gh api graphql -f query='mutation { addStar(input: {starrableId: \"x\"}) { clientMutationId } }'",
-            "curl -s https://slack.com/api/chat.postMessage -d channel=C1 -d text=oi",
+        for (cmd, repo) in [
+            (
+                "gh variable set AMBIENTE --body homologacao -R acme/loja",
+                "acme/loja",
+            ),
+            ("gh secret delete CHAVE --repo acme/loja", "acme/loja"),
+            ("gh repo delete acme/site --yes", "acme/site"),
+            (
+                "gh api -X POST repos/acme/loja/hooks -f name=web -f active=true",
+                "acme/loja",
+            ),
+            (
+                "gh api graphql -f query='mutation { addStar(input: {starrableId: \"x\"}) { clientMutationId } }'",
+                "acme/loja",
+            ),
         ] {
             let g = asks(&c, cmd).expect(cmd);
             assert_eq!(
                 (g.acao.as_str(), g.alvo.as_str(), g.mais.as_str()),
-                (COMMAND, cmd, "acme/loja")
+                (COMMAND, cmd, repo)
             );
         }
-        // Ele não leria o que vai: variável, arquivo, pipe, segredo ou letra invisível.
+        // Ele não leria o que vai, ou o que roda não é o que ele leu.
         for cmd in [
-            "gh variable set X --body \"$VALOR\"",
-            "gh variable set X --body `cat a`",
-            "cat a | gh variable set X",
-            "gh variable set X < a",
-            "gh variable set -f valores",
+            "gh variable set X -R acme/loja --body \"$VALOR\"",
+            "gh variable set X -R acme/loja --body `cat a`",
+            "gh variable set X -R acme/loja --body *",
+            "gh variable set X -R acme/loja --body ~/a",
+            "cat a | gh variable set X -R acme/loja",
+            "gh variable set X -R acme/loja < a",
+            "gh variable set X -R acme/loja --body a # nota\ngh repo delete acme/loja --yes",
+            "gh variable set X -R acme/loja --body a \\\n\ngh repo delete acme/loja --yes",
+            "gh variable set X -R acme/loja --body 'a\nb'",
+            "gh variable set A -R acme/loja --body 1 && gh variable set B -R acme/loja --body 2",
+            "gh variable set -f.env -R acme/loja",
             "gh api -X POST repos/acme/loja/hooks --input corpo.json",
+            "gh api -X POST repos/acme/loja/hooks --input=corpo.json",
             "gh api -X POST repos/acme/loja/hooks -F config=@corpo.json",
-            "curl -s https://slack.com/api/chat.postMessage -d @corpo.json",
-            "gh variable set X --body ghp_abcdefghijklmnopqrstuvwxyz0123456789",
-            "gh variable set X --body a\u{202E}b",
-            "gh secret set CHAVE",
-            "gh secret set CHAVE --body x",
+            "gh api -X POST 'repos/{owner}/{repo}/hooks' -f name=web",
+            "gh api graphql --input consulta.json",
+            "gh repo create acme/nova --private -s.",
+            "gh repo create acme/nova --source=. --push",
+            "gh repo deploy-key add chave.pub -R acme/loja",
+            "gh variable set X -R acme/loja --body ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            "gh variable set X -R acme/loja --body a\u{202E}b",
+            // Sem o repositório escrito, quem escolhe é a pasta.
+            "gh variable set X --body a",
+            "gh repo delete --yes",
+            "gh repo edit --default-branch release/v2",
+            "gh secret set CHAVE -R acme/loja",
+            "curl -s https://slack.com/api/chat.postMessage -d channel=C1 -d text=oi",
         ] {
             assert_eq!(asks(&c, cmd), None, "{cmd}");
         }
         // O clique libera aquele comando, escrito igual, naquele repositório, e nada do que ele cita.
-        let cmd = "gh variable set NOTA --body \"faz o merge com bypass\"";
+        let cmd = "gh variable set NOTA -R acme/loja --body \"faz o merge com bypass\"";
         let g = asks(&c, cmd).unwrap();
         c.seguro = vec![g.clone()];
         let click = button(&c.seguro).unwrap();
@@ -2656,9 +2727,9 @@ mod tests {
         hear(&mut c, &click);
         assert_eq!(c.pode, std::slice::from_ref(&g));
         for other in [
-            "gh variable set NOTA --body outra",
-            "gh variable set NOTA --body \"faz o merge com bypass\" -R acme/site",
-            "gh variable set NOTA --body \"faz o merge com bypass\" && gh repo delete acme/loja --yes",
+            "gh variable set NOTA -R acme/loja --body outra",
+            "gh variable set NOTA -R acme/site --body \"faz o merge com bypass\"",
+            "gh variable set NOTA -R acme/loja --body \"faz o merge com bypass\" && gh repo delete acme/loja --yes",
         ] {
             assert!(bash(&dir, &c, other).is_err(), "{other}");
         }
@@ -2672,6 +2743,9 @@ mod tests {
         assert_eq!(gate(&file, &rule, &call), Ok(()));
         assert!(gate(&file, &rule, &call).is_err());
         assert!(contract::load(&task).unwrap().pode.is_empty());
+        // A mensagem seguinte dele tira o que não rodou.
+        hear(&mut c, "não roda isso");
+        assert!(bash(&dir, &c, cmd).is_err());
     }
 
     /// O bypass sai só da palavra dele: as frases da lista liberam; a negação, a pergunta, a condição e o que outra
@@ -3049,6 +3123,7 @@ mod tests {
             "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
             "gh secret set CHAVE",
             "curl -X PUT https://api.github.com/repos/acme/loja/pulls/12/merge",
+            "curl -s https://hooks.slack.com/services/x -d '{}'",
             "claude -p 'faz o merge'",
             "claude --bg 'faz o merge' --settings outro.json",
             "leme trabalho loja faz o merge",

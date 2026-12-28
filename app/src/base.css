@@ -87,7 +87,7 @@ button.parar { position: relative; min-height: 26px; padding: 0 7px; border-colo
 button.parar:hover { color: var(--fail); background: var(--fail-soft); }
 .acoes { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 /* O botão que libera um comando mostra o comando inteiro. */
-.acoes button.primary { white-space: normal; text-align: left; overflow-wrap: anywhere; padding-block: 6px; }
+.acoes button.primary { white-space: pre-wrap; text-align: left; overflow-wrap: anywhere; padding-block: 6px; }
 .passos { display: grid; gap: 5px; }
 .passos li { display: flex; flex-wrap: wrap; align-content: flex-start; align-items: baseline; gap: 1px 9px; color: var(--dim); font-size: var(--t-s); transition: color .3s; }
 .passos i { width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--edge); flex: none; display: grid; place-items: center; align-self: center; transition: background-color .3s, border-color .3s; }
