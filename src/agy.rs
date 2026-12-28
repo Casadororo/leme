@@ -715,6 +715,7 @@ mod tests {
             "/repo/tmp/local_secret.txt~",
             "/repo/secret.env.example",
             "/repo/.env.example/banco",
+            "/repo/.env/.env.example",
             "/repo/.env.example local",
             "/repo/.env bar.example",
         ] {
