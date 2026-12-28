@@ -29,6 +29,8 @@ type Props = {
   links: Linked[]
   /** O que dizer com nada em andamento. */
   idle: string
+  /** O leme pensa, responde ou faz o que se aprovou: o timão da marca gira. */
+  thinking: boolean
   /** A linha da atualização do app, quando há uma pronta. */
   update: ReactNode
   opened: string | null
@@ -55,7 +57,7 @@ function useHeight() {
   return h
 }
 
-export default function Sidebar({ tasks, needs, agenda, analyses, prs, pulls, front, links, idle, update, opened, wide, panel, widen, show, open, go, send, dismiss }: Props) {
+export default function Sidebar({ tasks, needs, agenda, analyses, prs, pulls, front, links, idle, thinking, update, opened, wide, panel, widen, show, open, go, send, dismiss }: Props) {
   const height = useHeight()
   const [all, setAll] = useState<Record<string, boolean>>({})
   const now = Date.now()
@@ -85,7 +87,7 @@ export default function Sidebar({ tasks, needs, agenda, analyses, prs, pulls, fr
     <nav className={`lateral ${wide ? 'larga' : ''}`} aria-label="o seu trabalho" data-testid="lateral">
       <header>
         <span className="marca-leme">
-          <Helm size={19} />
+          <Helm size={19} on={thinking} />
           <span>leme</span>
         </span>
         <Front front={front} links={links} send={send} />

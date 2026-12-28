@@ -414,6 +414,7 @@ export default function App() {
         front={chat.front}
         links={chat.links}
         idle={chat.busy ? 'Respondendo na conversa.' : acting ? 'Fazendo o que você aprovou.' : 'Nenhum trabalho em andamento.'}
+        thinking={chat.busy || acting}
         update={app?.ready && <p className="vazio" data-testid="versao-nova">Versão {app.ready} pronta: entra quando você fechar o leme</p>}
         opened={sheet}
         wide={wide}

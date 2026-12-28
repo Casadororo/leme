@@ -6,7 +6,7 @@ import { age, front, layout, nextAge, ofTask, replyId, spot, type Chat, type Ite
 import { Icon } from './icons'
 import { Fold, Helm } from './Mark'
 import { render, tidy } from './markdown'
-import { ASKS, ended } from './pieces'
+import { ASKS, ended, useTick } from './pieces'
 import { Thumb } from './pictures'
 import { Day, isToday } from './Day'
 import type { Goto } from './notify'
@@ -17,6 +17,7 @@ import type { Task } from './protocol/Task'
 import type { Told } from './protocol/Told'
 import { Stub, receipts, type Receipt } from './Receipt'
 import { Ask, Batch, Block, Notice, Notices, Question } from './Results'
+import { WORDS } from './words'
 
 /** Quando a janela abriu: a divisa entre a conversa de antes e a de agora. */
 const OPENED = new Date()
@@ -148,15 +149,29 @@ function Going({ chat, ws, named, halt }: { chat: Chat; ws: string; /** Não se 
   )
 }
 
-/** O que o cérebro faz agora, numa linha: o timão anda um raio a cada passo. */
-const Thinking = ({ tools = [] }: { tools?: string[] }) => (
-  <p className="passo" data-testid="live" role="status">
-    <Helm n={tools.length + 1} />
-    <span key={tools.length} className="entra">
-      {tools.at(-1) || 'pensando'}
-    </span>
-  </p>
-)
+/** O que o cérebro faz agora, numa linha: uma palavra à toa, que troca de tempo em tempo, e o último passo de verdade.
+ * O timão anda um raio a cada passo. Quem usa leitor de tela ouve só «pensando» e os passos. */
+const WORD_MS = 4000
+function Thinking({ tools = [] }: { tools?: string[] }) {
+  const [first] = useState(() => ({ at: Date.now(), word: Math.floor(Math.random() * WORDS.length) }))
+  useTick(true, WORD_MS)
+  const word = WORDS[(first.word + 7 * Math.floor((Date.now() - first.at) / WORD_MS)) % WORDS.length]
+  return (
+    <p className="passo" data-testid="live" role="status">
+      <Helm n={tools.length + 1} on />
+      <span key={word} className="entra palavra" data-testid="palavra" aria-hidden>
+        {word}…
+      </span>
+      {tools.length ? (
+        <span key={tools.length} className="entra">
+          {tools.at(-1)}
+        </span>
+      ) : (
+        <span className="sr-only">pensando</span>
+      )}
+    </p>
+  )
+}
 
 /** Quanto já se vê do que cada frente escreve agora: a resposta inteira, quando chega, continua dali em vez de pular para
  * o fim. Uma resposta curta não entra: o que falta dela é pouco. */
@@ -272,7 +287,7 @@ export function Answering({ t, talk, answer }: { t?: Task; talk: Told[]; answer:
   if (t?.state === 'rodando' || (mine && last.read === null)) {
     return (
       <p className="passo" data-testid="escrevendo" role="status">
-        <Helm />
+        <Helm on />
         {(!(mine && last.read === null) && t?.progress) || 'escrevendo…'}
       </p>
     )
