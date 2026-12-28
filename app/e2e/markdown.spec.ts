@@ -249,7 +249,7 @@ test('no app: o HTML de um texto aparece como texto, e a janela só roda o que �
 test('o cartão do Slack mostra a formatação sem esconder nada do que vai sair', async () => {
   const { page, main, close } = await launch({ inspect: true })
   const show = async (id: number, sent: string | null, text = sent) => {
-    const card = { t: 'proposal', id, ws: 'geral', at: 0, kind: sent ? 'envio' : 'card', title: 'Enviar no Slack', tier: 'T2', to: '#loja', text, sent, rationale: '', lines: [], boards: [], checks: [], bad: [], needs_enter: true, verb: 'Enviar', doing: 'Enviando', done: 'Enviado', summary: '', whole: true, tier_label: '', open: false }
+    const card = { t: 'proposal', id, ws: 'geral', at: 0, kind: sent ? 'envio' : 'card', title: 'Enviar no Slack', tier: 'T2', to: '#loja', text, sent, rationale: '', lines: [], boards: [], checks: [], bad: [], needs_enter: true, verb: 'Enviar', doing: 'Enviando', done: 'Enviado', summary: '', whole: true, tier_label: '', open: false, images: [] }
     await main(`require('electron').BrowserWindow.getAllWindows()[0].webContents.send('leme:out', ${JSON.stringify(card)})`)
     return page.getByTestId(`proposta-${id}`).getByTestId('texto-do-cartao')
   }

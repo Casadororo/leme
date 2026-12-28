@@ -134,6 +134,8 @@ button.redondo { position: absolute; right: 4px; top: 4px; width: 24px; min-heig
 .exact > p, .exact > .md > :is(p, pre) { white-space: pre-wrap; }
 .exact > p + p { margin-top: 10px; }
 .exact > .md > pre { overflow-wrap: anywhere; }
+.cartao .fotos { margin: 0 0 0 13px; }
+.cartao button.foto { height: 84px; }
 .edita, .told-edit textarea { width: 100%; border: 1px solid var(--accent); border-radius: var(--r); background: var(--bg); padding: 9px 12px; resize: none; field-sizing: content; max-height: 40vh; line-height: 1.5; outline: none; }
 .porques { display: grid; gap: 4px; }
 .porque { font-size: var(--t-s); color: var(--dim); overflow-wrap: anywhere; }

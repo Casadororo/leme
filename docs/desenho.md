@@ -617,6 +617,23 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   listagem ruim, ou a sessão que acaba de acordar, não é o fim dele. Se o Claude Code não confia na pasta (`Workspace not
   trusted`), nada começa e o leme diz ao operador para abrir `claude` nela uma vez. Clonar é outra
   ação.
+- **Melhorar o leme** (`src/improve.rs`): é um trabalho no repositório do próprio leme, achado entre os do
+  `repos.toml` pelo nome do pacote. O que muda: sempre cartão, com a frase do que muda e a foto que o operador
+  mandou; o briefing leva a cena (as últimas falas da tela, escolhidas pelo núcleo) e o pedido até o merge, sem
+  o cartão nem os fatos da frente; e uma trava confere o que sai (`.claude/rules/seguranca.md`). Sem o
+  repositório nas pastas, o cérebro só anota a reclamação, em uma frase.
+  - *Por que não um tipo novo de ação:* o cartão, a barra, a pasta por liberar, a conversa e a conferência já
+    são os do trabalho; um tipo à parte repetiria tudo isso para trocar um título.
+  - *Por que a trava compara com a principal:* só o `proibidos.txt` não conhece o cliente de hoje, e recusar
+    toda palavra da cena travaria o trabalho. O nome que a principal já tem é público; o que ela nunca teve e
+    está na cena veio dela.
+  - *Por que um `gh` na frente do verdadeiro:* ler o texto do comando não basta, porque o corpo do PR pode vir de
+    um `$(…)`, de um pipe ou de um script; recusar tudo isso travaria o jeito comum de abrir um PR.
+  - *Medido* com o Sonnet 5.6 (20 frases curtas, com e sem foto): 8 de 8 sobre o leme viraram o cartão, 7 de 7
+    sobre outra coisa não viraram, as 2 sem pista viraram «É no leme ou na loja?», e as 3 sem o repositório do
+    leme nas pastas foram só anotadas. A trava, com o push de 14 PRs reais do leme repetido contra uma conversa
+    inventada, deixou passar 12; os recusados foram um ícone novo fora de `docs/` e uma palavra do título técnico
+    do commit, que na medida fez as vezes da frase do cartão.
 - **A conversa com um trabalho:** o que o operador escreve na conversa dele, com ele rodando, parado
   numa pergunta ou já acabado, vai a ele sem cérebro (`tasks::tell`), e o que ele responde volta à mesma
   conversa. Ela fica em `tarefas/<id>.dizer.json`, na ordem: as mensagens do operador e as respostas do

@@ -452,6 +452,8 @@ export class Nucleo {
       whole,
       warn: p.kind === 'pasta' ? `Liberar deixa o leme trabalhar em ${p.to}: ele lê, muda e roda o que está nessa pasta, e as configurações do projeto passam a valer. Libere só uma pasta sua ou em que você confia.` : null,
       // O de agora primeiro, como o núcleo.
+      images: [],
+      scene: null,
       boards: p.boards ? [p.to, ...p.boards.filter((b) => b !== p.to)] : [],
       // Só o cartão de liberar a pasta oferece «Só desta vez».
       once: p.kind === 'pasta',

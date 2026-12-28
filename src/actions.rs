@@ -396,6 +396,11 @@ pub fn warning(p: &Proposal) -> Option<String> {
             }
             Some(out)
         }
+        // Quem escreveu a frase do cartão foi o modelo: ao lado dela, o que o operador disse de fato.
+        "trabalho" if p.contaminated && crate::improve::is(&p.args) => {
+            let said = p.args["disse"].as_str().unwrap_or_default();
+            Some(format!("{TAINT}. Você escreveu: «{said}»"))
+        }
         _ => taint_warning(p).map(String::from),
     }
 }
@@ -1291,9 +1296,12 @@ pub fn edit_text(c: &Connection, cfg: &Config, id: i64, text: &str) -> Res<()> {
         a["texto"] = text.as_str().into();
         // Só o trabalho tem as palavras; os itens já somem na primeira edição.
         if a["palavras"].is_string() {
-            // O que o trabalho pode sai do texto novo, e o cartão o mostra antes do Enter.
-            let may = crate::outward::granted(&text, a["repo"].as_str().unwrap_or_default());
-            a["pode"] = json!(may);
+            // O que o trabalho pode sai do texto novo, e o cartão o mostra antes do Enter. No «Melhorar o leme»,
+            // quem diz é o cartão, e não a frase.
+            if !crate::improve::is(a) {
+                let may = crate::outward::granted(&text, a["repo"].as_str().unwrap_or_default());
+                a["pode"] = json!(may);
+            }
             (a["itens"], a["palavras"]) = (Value::Null, text.into());
         }
     })
@@ -1312,7 +1320,8 @@ pub fn shown(p: &Proposal) -> String {
     };
     let may: Vec<crate::outward::Grant> =
         serde_json::from_value(p.args["pode"].clone()).unwrap_or_default();
-    if !may.is_empty() {
+    // O cartão «Melhorar o leme» já diz até onde vai.
+    if !may.is_empty() && !crate::improve::is(&p.args) {
         out += &format!(
             "\n\nSem perguntar de novo, ele faz: {}.",
             crate::outward::list(&may)
@@ -1542,6 +1551,7 @@ pub fn headline(p: &Proposal) -> String {
         .as_str()
         .and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty()));
     match (p.kind.as_str(), first) {
+        ("trabalho", _) if crate::improve::is(&p.args) => crate::improve::TITLE.into(),
         ("card", Some(f)) => crate::context::cut(f.trim_start_matches(['#', ' ']), 90),
         _ => title(&p.kind).into(),
     }
@@ -1560,6 +1570,9 @@ pub fn swap(p: &Proposal) -> Option<crate::chat::Swap> {
 pub fn target(p: &Proposal) -> String {
     if matches!(p.kind.as_str(), "trabalho" | "liberar") {
         let s = |k: &str| p.args[k].as_str().unwrap_or("?");
+        if crate::improve::is(&p.args) {
+            return s("nome").into();
+        }
         return format!("{} · {}", s("nome"), s("repo"));
     }
     if p.kind == "regra" {
@@ -1595,8 +1608,12 @@ pub fn detail(p: &Proposal) -> Option<String> {
 /// O cartão da proposta, como a REPL mostra.
 pub fn card_lines(p: &Proposal) -> Vec<String> {
     let t = tier(&p.kind);
+    let name = match crate::improve::is(&p.args) {
+        true => crate::improve::TITLE,
+        false => title(&p.kind),
+    };
     let mut out = vec![
-        format!("proposta {} · {} · {t:?}", p.id, title(&p.kind)),
+        format!("proposta {} · {name} · {t:?}", p.id),
         format!("  para: {}", target(p)),
     ];
     for l in shown(p).lines() {

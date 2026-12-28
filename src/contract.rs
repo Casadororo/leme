@@ -311,7 +311,7 @@ pub fn delivered(task: &Path, turn: u32) -> Option<Delivery> {
         .and_then(|v| serde_json::from_value(v["entrega"].clone()).ok())
 }
 
-fn path(task: &Path) -> PathBuf {
+pub(crate) fn path(task: &Path) -> PathBuf {
     task.with_extension("contrato.json")
 }
 
@@ -352,6 +352,7 @@ pub fn session_args(cfg: &Config, task: &Path, off: &[String]) -> Res<Vec<String
     let gate = task.with_extension("portao.json");
     platform::replace(&gate, &crate::outward::rule(cfg, task)?.to_string(), false)?;
     let mut rules = crate::outward::settings(&exe, &gate)?;
+    crate::improve::settle(&exe, task, &mut rules);
     platform::replace(
         &task.with_extension("trava.json"),
         &rules.to_string(),
@@ -876,6 +877,7 @@ pub fn forget(task: &Path) {
     ] {
         let _ = std::fs::remove_file(task.with_extension(ext));
     }
+    crate::improve::disarm(task);
 }
 
 /// Os itens como a tela os mostra: antes da conferência (`None`) e depois.

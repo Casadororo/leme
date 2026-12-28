@@ -450,6 +450,12 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   também quando você reabre o leme.
 
   ![O resultado de um trabalho «pronto em parte»: o resumo, a lista do pedido, com dois itens feitos e, em âmbar, o que faltou e por quê, e os botões «Pedir o que falta» e «Deixar como está»](docs/trabalho-em-parte.png)
+- **O leme se conserta.** Reclame dele como de qualquer programa, com um print e meia frase («isso aqui poderia
+  recolher»): se o repositório do leme está nas suas pastas, aparece o cartão «Melhorar o leme», com o que vai
+  mudar e a foto. O Enter leva até o merge, e uma trava confere o que sai, porque o repositório é público e a
+  sua conversa não. Sem o repositório, ele só anota.
+
+  ![O cartão «Melhorar o leme»: a frase do que vai mudar, a foto que o operador mandou, em miniatura, e os botões «Começar», «Editar» e «Recusar»](docs/melhorar-o-leme.png)
 - **Precisa de você, na conversa:** a pergunta do trabalho fica junto da caixa, em âmbar, com as opções que ele deu e
   uma linha para responder do seu jeito. Um clique responde ali mesmo, e o trabalho continua.
 - **Várias mensagens seguidas.** Mande a segunda sem esperar a primeira: ela entra na resposta em
