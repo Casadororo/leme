@@ -758,7 +758,8 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
     let limit = args["limite"].as_u64().unwrap_or(5).clamp(1, 20) as usize;
     match name {
         // O que o operador mandou guardar vem antes das rodadas, e o que a memória trouxe vai para o
-        // turno: o «lembrou N» da resposta abre o que pesou nela.
+        // turno: o «lembrou N» da resposta abre o que pesou nela, e a marca de texto de outras pessoas
+        // que cada lembrança leva passa para a conversa.
         "recall" => {
             let text = args["texto"].as_str().ok_or("falta texto")?;
             let kept = recall::kept(&c, text, KEPT)?;
@@ -766,6 +767,7 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             recall::widen(&c, &mut hits)?;
             let mut used = memory::facts_used(kept.iter().map(|(f, _)| &f.id));
             used.extend(memory::hits(&hits));
+            actions::contaminate_as(cfg, memory::mark(&c, cfg, &used)?)?;
             memory::used(cfg, &used)?;
             let written = recall::kept_text(cfg, &kept) + &recall::cards_of(&c, text)?;
             if !written.is_empty() && hits.is_empty() {
@@ -782,6 +784,7 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             if let Ok((info, hits)) = &found {
                 let mut used = memory::facts_used(info.facts.iter().map(|(f, _)| &f.id));
                 used.extend(memory::hits(hits));
+                actions::contaminate_as(cfg, memory::mark(&c, cfg, &used)?)?;
                 memory::used(cfg, &used)?;
             }
             Ok(recall::entity_text(cfg, &found))
@@ -803,13 +806,28 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             let skip = args["pular"].as_u64().unwrap_or(0) as usize;
             let out =
                 crate::ingest::conversation(cfg, session.as_deref(), skip, &recall::marked(&c)?)?;
-            actions::contaminate(cfg)?;
+            // A conversa do leme traz a marca que guarda. A de um trabalho, e a lista, não guardam nenhuma.
+            let kept = actions::kept(
+                &cfg.data_dir.join("run"),
+                session.as_deref().unwrap_or_default(),
+            );
+            actions::contaminate_as(cfg, kept)?;
             Ok(out)
         }
         "abrir_memoria" => {
-            let id = args["id"].as_str().ok_or("falta id")?;
-            Ok(recall::open(&c, cfg, id.trim())?
-                .unwrap_or_else(|| format!("não há rodada com o id {id}")))
+            let id = args["id"].as_str().map(str::trim).ok_or("falta id")?;
+            let m = memory::Memo {
+                kind: "trecho".into(),
+                id: id.into(),
+            };
+            // Da que «não vale mais» só volta o aviso.
+            if !recall::marked(&c)?.contains(id) {
+                actions::contaminate_as(cfg, memory::mark(&c, cfg, &[m])?)?;
+            }
+            Ok(
+                recall::open(&c, cfg, id)?
+                    .unwrap_or_else(|| format!("não há rodada com o id {id}")),
+            )
         }
         _ => Err(format!("ferramenta desconhecida: {name}").into()),
     }
@@ -943,7 +961,7 @@ fn remember(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
     let from = redact::redact(from).into_owned();
     let tainted = actions::third_party(t) && own.is_none();
     let source = match tainted {
-        true => format!("a partir de {from}"),
+        true => format!("{}{from}", recall::FROM),
         false => from,
     };
     let ws = t["ws"].as_str().unwrap_or_default();

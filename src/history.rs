@@ -363,9 +363,25 @@ const GIT: &[Git] = &[
     },
 ];
 
-/// Os nomes de arquivo de segredo que o cérebro e os trabalhadores não leem (`brain::SECRETS`).
+/// A palavra cita um arquivo de segredo (`brain::SECRETS`). Ela pode trazer mais do que o nome
+/// (`HEAD:.env`, `contents/.env?ref=main`), então basta conter um deles. O modelo do arquivo de ambiente só
+/// conta quando o nome acaba nele: em `.env.example/banco` e em `.env.example local` ele é só um pedaço.
 pub(crate) fn secret(word: &str) -> bool {
-    let w = word.replace('\\', "/").to_lowercase();
+    let w: String = word
+        .replace('\\', "/")
+        .to_lowercase()
+        .split('?')
+        .map(|part| {
+            let other = |c: char| !(c.is_alphanumeric() || "._-".contains(c));
+            let name = part.rsplit(other).next().unwrap_or_default();
+            let before = &part[..part.len() - name.len()];
+            match crate::brain::env_template(name) {
+                true => format!("{before}{}", name.replace(".env", "")),
+                false => part.into(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("?");
     crate::brain::SECRETS
         .iter()
         .map(|p| p.trim_start_matches("**/").replace('*', ""))

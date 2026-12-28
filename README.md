@@ -760,7 +760,8 @@ no `config.toml` (`comando_stt`, sem shell) e nunca vê o cartão.
 - Quando a ideia é do leme, ele a diz numa frase no fim da resposta («se for para corrigir já, abro
   um trabalho na loja que…»), sem cartão. «pode», «manda» ou «sim» na mensagem seguinte começam o
   trabalho como pedido seu; se você mudar de assunto, a oferta morre.
-- Quando a conversa leu texto de terceiros (Slack, web), o trabalho pedido vira um cartão com o briefing
+- Quando a conversa leu texto de terceiros (Slack, web, ou uma lembrança que o traz, como a de uma sessão
+  de trabalho), o trabalho pedido vira um cartão com o briefing
   exato: Enter (o botão «Subir») começa, `e` edita o briefing, `x` recusa.
 - O briefing vai num arquivo em `~/.local/share/leme/agentes/`: o pedido, o cartão e os fatos da
   frente, e as regras da rotina «Delegar a um agente em background» de `diretrizes/`.

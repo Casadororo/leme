@@ -246,36 +246,32 @@ pub fn hook_command(exe: &Path, rule: &Path) -> String {
     format!("{cmd} || printf '%s' '{deny}'")
 }
 
-/// Confere se um caminho aponta para um arquivo de segredo listado em `brain::SECRETS`.
+/// Confere se um caminho aponta para um arquivo de segredo (`brain::secrets`). O nome de uma pasta vale
+/// para tudo o que está nela (`.envs/producao/banco`).
 pub fn is_secret_path(path: &str) -> bool {
     let norm = path.replace('\\', "/").to_ascii_lowercase();
-    let norm = norm.trim_end_matches('/');
-    if norm.is_empty() {
-        return false;
-    }
-    if norm.ends_with("/tmp/local_secret.txt") || norm == "tmp/local_secret.txt" {
-        return true;
-    }
-    if norm.contains("/.kamal/secrets") || norm.starts_with(".kamal/secrets") {
-        return true;
-    }
-    let below = |dir: &str| norm.starts_with(dir) || norm.contains(&format!("/{dir}"));
-    if [".git/config", ".git/modules/", ".kube/config"]
-        .into_iter()
-        .any(below)
-    {
-        return true;
-    }
-    // O nome de uma pasta vale para tudo o que está nela (`.envs/producao/banco`).
-    norm.split('/').any(|name| {
-        let is = [".aws", ".netrc", "_netrc", ".npmrc", ".pypirc"];
-        let starts = [".env", "id_rsa", "id_ed25519"];
-        let ends = [".pem", ".key", ".p12", ".pfx"];
-        let has = [".tfvars", "kubeconfig", "credentials", "secret"];
-        is.contains(&name)
-            || starts.iter().any(|p| name.starts_with(p))
-            || ends.iter().any(|p| name.ends_with(p))
-            || has.iter().any(|p| name.contains(p))
+    let names: Vec<&str> = norm.split('/').filter(|n| !n.is_empty()).collect();
+    // Só o arquivo é modelo: o que está numa pasta com esse nome não é.
+    let template = names.last().is_some_and(|n| crate::brain::env_template(n));
+    let is = |pattern: &str, name: &str| {
+        let bare = pattern.trim_matches('*');
+        match (pattern.starts_with('*'), pattern.ends_with('*')) {
+            (true, true) => name.contains(bare),
+            (true, false) => name.ends_with(bare),
+            (false, true) => name.starts_with(bare),
+            (false, false) => name == bare,
+        }
+    };
+    crate::brain::secrets().iter().any(|p| {
+        let p = p.trim_start_matches("**/").trim_end_matches("/**");
+        let parts: Vec<&str> = p.split('/').collect();
+        let names = match template && p.contains(".env") {
+            true => &names[..names.len() - 1],
+            false => &names[..],
+        };
+        names
+            .windows(parts.len())
+            .any(|w| parts.iter().zip(w).all(|(p, n)| is(p, n)))
     })
 }
 
@@ -703,6 +699,25 @@ mod tests {
             "/repo/infra/prod.auto.tfvars.json",
             "/repo/infra/kubeconfig-prod.yaml",
             "/home/u/.kube/config",
+            "/repo/prod.env",
+            "/repo/config/prod.env.local",
+            "/repo/prod.env/banco",
+            "/repo/.env.bak",
+            "/repo/.env.example.local",
+            "/repo/prod.env~",
+            "/repo/loja.pem.bak",
+            "/repo/loja.PEM.old",
+            "/repo/loja.key~",
+            "/repo/loja.p12.bak2",
+            "/repo/loja.key.bak/chave",
+            "/home/u/.netrc.old",
+            "/repo/.npmrc.bak",
+            "/repo/tmp/local_secret.txt~",
+            "/repo/secret.env.example",
+            "/repo/.env.example/banco",
+            "/repo/.env/.env.example",
+            "/repo/.env.example local",
+            "/repo/.env bar.example",
         ] {
             assert!(is_secret_path(secret), "deveria bloquear: {secret}");
             // A mesma lista vale no comando do histórico.
@@ -716,6 +731,12 @@ mod tests {
             "/repo/src/config",
             "/repo/.github/workflows/ci.yml",
             "/repo/.gitconfig.md",
+            "/repo/.env.example",
+            "/repo/prod.env.sample",
+            "/repo/config/.env.production.template",
+            "/repo/src/environment.rs",
+            "/repo/notas.bak",
+            "/repo/planilha.old",
         ] {
             assert!(!is_secret_path(safe), "não deveria bloquear: {safe}");
             assert!(

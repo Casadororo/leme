@@ -139,7 +139,10 @@ fn serve_demo_talks_proposes_sends_and_stops_with_stdin() {
     assert_eq!(turn[1]["ws"], "geral");
     assert_eq!(turn[3]["id"], turn[0]["id"], "a resposta é a esta mensagem");
     assert_eq!(turn[6]["line"], "lembrou 3");
-    assert_eq!(turn[8]["contaminated"], false);
+    assert_eq!(
+        turn[8]["contaminated"], true,
+        "a lembrança é de uma sessão de trabalho"
+    );
     assert_eq!(turn[8]["ws"], "geral");
 
     s.send(json!({"t": "line", "text": "responde no fio do time que voltou por outro motivo"}));
