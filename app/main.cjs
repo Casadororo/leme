@@ -203,7 +203,7 @@ function needButtons() {
   const asked = win
   setTimeout(async () => {
     if (asked !== win || win.isDestroyed()) return
-    const there = await win.webContents.executeJavaScript('navigator.windowControlsOverlay.visible || !!document.fullscreenElement').catch(() => false)
+    const there = await win.webContents.executeJavaScript('(navigator.windowControlsOverlay.visible && navigator.windowControlsOverlay.getTitlebarAreaRect().width < innerWidth) || !!document.fullscreenElement').catch(() => false)
     if (there || asked !== win || win.isDestroyed() || win.isFullScreen()) return
     framed = true
     createWindow()

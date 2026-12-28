@@ -165,7 +165,7 @@ test('fotos da janela', async () => {
         // No display virtual, a foto é da tela: a da página não tem os botões.
         if (!screen) await page.screenshot({ path: file })
         else {
-          const b = (await main(`${win}.getContentBounds()`)) as { x: number; y: number; width: number; height: number }
+          const b = JSON.parse((await main(`JSON.stringify(${win}.getContentBounds())`)) as string) as { x: number; y: number; width: number; height: number }
           execFileSync('import', ['-window', 'root', '-crop', `${b.width}x${b.height}+${b.x}+${b.y}`, '+repage', file], { env: { ...process.env, DISPLAY: screen } })
         }
       }

@@ -5,11 +5,11 @@
 /* A barra que alarga empurra a folha da direita para o lugar: até ela pousar, a sombra, que é uma cópia dela, cobre o
  * vão que ficaria na beira da janela. */
 .folha.sobra { border-right-color: transparent; box-shadow: var(--sobra) 0 0 0 var(--bg2), var(--sobra) 0 0 1px var(--line); }
-/* A barra da janela: arrasta, menos no que se clica, e deixa à direita o lugar dos botões do sistema
- * (`env(titlebar-area-width)`). Em tela cheia ela some, e a folha volta a ter a margem de cima. */
+/* A barra da janela: arrasta, menos no que se clica, e deixa livre o lugar dos botões do sistema, que o GNOME pode pôr
+ * à direita ou à esquerda (`env(titlebar-area-x)` e `-width`). Em tela cheia ela some, e a folha volta a ter a margem de cima. */
 #root { display: flex; flex-direction: column; }
 #root > .corpo { flex: 1; height: auto; }
-.barra { flex: none; height: var(--bar); display: flex; align-items: center; gap: 6px; padding: 0 calc(100vw - env(titlebar-area-width, 100vw)) 0 18px; app-region: drag; user-select: none; }
+.barra { flex: none; height: var(--bar); display: flex; align-items: center; gap: 6px; padding: 0 calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)) 0 calc(env(titlebar-area-x, 0px) + 18px); app-region: drag; user-select: none; }
 .barra button { app-region: no-drag; }
 .corpo > .folha { margin-top: 0; }
 :root:fullscreen .barra { display: none; }
