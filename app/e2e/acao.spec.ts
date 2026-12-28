@@ -349,11 +349,12 @@ test('o cartão coberto não foi lido: com um painel ou a ficha por cima, o Ente
     await expect(waits).toBeVisible()
     await page.keyboard.press('Control+m')
     await expect(page.getByRole('dialog', { name: 'Memória' })).toHaveCount(0)
-    // Na janela estreita, a ficha fica por cima da conversa.
+    // Na janela estreita, a ficha fica por cima da conversa. A altura conta a barra da janela: o cartão cabe inteiro,
+    // e a tecla decide em vez de só levar até ele.
     await say(page, '/fundo por que a importação em lote duplica?')
     await is(row(page, 'pesquisa'), 'pronto')
     await openRow(row(page, 'pesquisa'))
-    await page.setViewportSize({ width: 700, height: 800 })
+    await page.setViewportSize({ width: 700, height: 840 })
     await reads(page)
     await box.focus()
     await box.press('Enter')

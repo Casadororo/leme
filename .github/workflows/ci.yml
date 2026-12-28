@@ -91,7 +91,7 @@ jobs:
       - run: env -u DISPLAY -u WAYLAND_DISPLAY npm --prefix app run test:e2e -- --shard=${{ matrix.part }}/4 --global-timeout=720000
         timeout-minutes: 15
       # The window buttons are the system's and only exist on a screen: a virtual one checks them and takes the pictures.
-      - if: matrix.part == 1
+      - if: matrix.part == 1 && !cancelled()
         run: |
           mkdir -p "$RUNNER_TEMP/janela"
           xvfb-run -a -s "-screen 0 1440x900x24" bash -c 'cd app && LEME_TELA=$DISPLAY LEME_FOTOS=$RUNNER_TEMP/janela npx --no-install playwright test janela -g "display virtual|fotos da janela"'
