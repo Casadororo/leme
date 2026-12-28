@@ -818,7 +818,9 @@ pub fn briefing(cfg: &Config, c: &Connection, args: &Value, copy: Option<&str>) 
             comentário, mover ou arquivar card, apagar) só com a ordem explícita no pedido acima. O leme \
             recusa merge, escrita na branch principal, release, deploy e escrita por conector que o \
             operador não pediu: não tente por outro caminho, faça o resto e diga na entrega que isso \
-            espera a liberação dele. Ao \
+            espera a liberação dele. Se o merge foi pedido e o GitHub o recusar só pela regra do repositório \
+            (falta aprovação, um check falhou), tente `gh pr merge <número> --admin`: o leme confere, e sem a \
+            liberação mostra a ele o botão. Ao \
             terminar, escreva o resultado concreto (o PR, o commit, a saída do teste) e o que ficou \
             pendente: o leme lê o fim desta conversa.\n\
             \n## Quando precisar do operador\n\nO operador não vê esta sessão nem um terminal: ele \
@@ -2065,13 +2067,17 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     }
     if !held.is_empty() {
         let what = outward::list(&held);
+        let button = match outward::button(&held) {
+            Some(_) => "O botão do fim",
+            None => "«Pedir o que falta»",
+        };
         text += &format!(
-            "\n\n**O leme segurou, porque não estava no seu pedido:** {what}. «Pedir o que falta» libera."
+            "\n\n**O leme segurou, porque não estava no seu pedido:** {what}. {button} libera."
         );
         wanted.push(Step {
             label: format!("Liberar {what}"),
             state: "falhou".into(),
-            note: Some("não estava no seu pedido, e «Pedir o que falta» libera".into()),
+            note: Some(format!("não estava no seu pedido, e {} libera", button.to_lowercase())),
         });
     }
     if let Some(q) = d.and_then(|d| d.decisao.as_ref()) {
@@ -2082,12 +2088,16 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     } else {
         tasks::OPEN
     };
-    // O resumo diz o que o trabalho fez; o que não se conferiu quem diz é o leme.
-    let summary = unchecked(
+    // O resumo diz o que o trabalho fez; o que não se conferiu quem diz é o leme, e o que o merge pulou também.
+    let mut summary = unchecked(
         summarize(cfg, path, &s.task.title, state, Some(&text)),
         unseen.len(),
         wanted.len(),
     );
+    for line in skipped(cfg, path, &c) {
+        text += &format!("\n\n{line}");
+        summary += &format!(" · {line}");
+    }
     if !unseen.is_empty() {
         text += &format!("\n\n**O que não consegui conferir:**\n{}", list(&unseen));
     }
@@ -2098,13 +2108,27 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         t.wanted = wanted;
         tasks::finish(&mut t.plan, t.state == "pronto");
     })?;
-    let merge = held.iter().find(|g| g.acao == outward::MERGE).cloned();
+    let merge = held.iter().find(|g| outward::merges(g)).cloned();
     (c.fechada, c.pronta, c.seguro) = (turn, true, held);
     keep(&c)?;
     if let Some(g) = merge {
-        failed(&s.task.id, offer_merge(cfg, path, &g.alvo));
+        failed(&s.task.id, offer_merge(cfg, path, &g));
     }
     Ok(())
+}
+
+/// «acme/loja#12 entrou sem a aprovação obrigatória.», de cada merge com bypass desta vez que o GitHub diz que
+/// entrou.
+fn skipped(cfg: &Config, path: &Path, c: &Contract) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for (repo, n, why) in outward::bypassed(path, c) {
+        let merged = crate::merge::one(cfg, &repo, n).is_ok_and(|(pr, _)| pr.state == "mergeado");
+        let line = format!("{repo}#{n} entrou {why}.");
+        if merged && !out.contains(&line) {
+            out.push(line);
+        }
+    }
+    out
 }
 
 /// Os itens que faltam, um por linha.
@@ -2255,7 +2279,7 @@ fn resume(cfg: &Config, path: &Path, text: &str, words: Option<&str>) -> Res<()>
                         }
                     }
                     c.turn(words);
-                    c.pode.iter().any(|g| g.acao == outward::MERGE)
+                    c.pode.iter().any(outward::merges)
                 })?;
                 if may {
                     crate::actions::drop_merge(&db::open(&cfg.db_path())?, cfg, &s.task.id)?;
@@ -2275,7 +2299,8 @@ fn resume(cfg: &Config, path: &Path, text: &str, words: Option<&str>) -> Res<()>
 
 /// O merge que o portão segurou vira o cartão «Fazer merge»: o do PR que ele tentou, ou o único aberto, e só
 /// de um que é do trabalho.
-fn offer_merge(cfg: &Config, path: &Path, held: &str) -> Res<()> {
+fn offer_merge(cfg: &Config, path: &Path, g: &outward::Grant) -> Res<()> {
+    let held = &*g.alvo;
     let s = tasks::load(path)?;
     let mut open = prs_of(cfg, &s, &folder(cfg, &s)).unwrap_or_default();
     open.retain(|p| !gone(p));
@@ -2286,7 +2311,11 @@ fn offer_merge(cfg: &Config, path: &Path, held: &str) -> Res<()> {
     else {
         return Ok(());
     };
-    let args = crate::merge::proposal(cfg, &pr.name)?;
+    let mut args = crate::merge::proposal(cfg, &pr.name)?;
+    if g.acao != outward::MERGE {
+        args = crate::merge::with_bypass(&args);
+        args["recusado"] = false.into();
+    }
     crate::actions::propose_merge(&db::open(&cfg.db_path())?, cfg, &s, &args)
 }
 

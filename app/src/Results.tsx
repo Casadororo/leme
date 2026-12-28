@@ -89,7 +89,7 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
           <>
             {t.rest && (
               <button className="primary" onClick={() => more.say(t.rest!)}>
-                Pedir o que falta
+                {t.rest_label ?? 'Pedir o que falta'}
               </button>
             )}
             <button onClick={() => does.dismiss(t.id) && (setOn(false), moves())}>Deixar como está</button>

@@ -3845,8 +3845,9 @@ impl<'a> Chat<'a> {
             }
             let stuck = agents::unborn(&s);
             let rest = tasks::rest(cfg, &s);
+            let label = rest.as_ref().and_then(|_| tasks::rest_label(cfg, &s));
             let mut t = s.task;
-            t.rest = rest;
+            (t.rest, t.rest_label) = (rest, label);
             if t.ended_at.is_some_and(|e| now - e > tasks::SHOWN_MS) {
                 continue;
             }
@@ -4544,7 +4545,16 @@ impl Chat<'_> {
                         Ok(actions::Done::new(said, None))
                     }
                     "card" => cards::create(&c, &cfg, p, Some(&watch)),
-                    "merge" => merge::run(&cfg, &p.args),
+                    "merge" => merge::run(&cfg, &p.args).map_err(|e| {
+                        // Recusado só por uma regra do repositório: o cartão volta oferecendo o bypass.
+                        let stale = matches!(e.downcast_ref(), Some(actions::Halt::Stale(_)));
+                        match stale && p.args["recusado"] != true {
+                            true => actions::rewrite(&c, &cfg, p.id, &merge::with_bypass(&p.args))
+                                .err()
+                                .unwrap_or(e),
+                            false => e,
+                        }
+                    }),
                     release::KIND => release::publish(&cfg, p),
                     "regra" => crate::rules::run(&cfg, &p.args),
                     "conferencia" => checked_run(&cfg, &p.args, task.as_deref()),
@@ -4601,6 +4611,7 @@ impl Chat<'_> {
                         let _ = back.send(id);
                     }
                     Some(actions::Halt::Stale(why)) => {
+                        end("parado", why, None);
                         tx.send(Out::Note {
                             level: Level::Warn,
                             text: why.clone(),
@@ -5020,6 +5031,9 @@ fn card_out(p: &actions::Proposal) -> Res<Out> {
         .collect();
     let (verb, doing, done) = match crate::improve::is(&p.args) {
         true if p.kind == "trabalho" => ("Começar", "Começando…", "Começou"),
+        _ if p.kind == "merge" && p.args["bypass"] == true => {
+            ("Fazer merge com bypass", "Fazendo merge…", "Merge feito")
+        }
         _ => actions::verbs(&p.kind),
     };
     Ok(Out::Proposal {

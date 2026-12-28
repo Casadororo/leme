@@ -167,6 +167,9 @@ pub struct Task {
     /// O trabalho que terminou em parte: o que «Pedir o que falta» manda a ele. Sem ele, não há o botão.
     #[serde(default)]
     pub rest: Option<String>,
+    /// O que esse botão diz quando o clique libera um bypass ou um comando. Sem ele, «Pedir o que falta».
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest_label: Option<String>,
     /// O fim (`ended_at`) que o operador deixou como está, em parte: se ele roda de novo, deixa de valer.
     #[serde(default)]
     #[cfg_attr(test, ts(type = "number | null"))]
@@ -608,11 +611,21 @@ pub fn rest(cfg: &Config, s: &Saved) -> Option<String> {
         if let Some(l) = free {
             text = match missing.is_empty() {
                 true => l,
-                false => format!("{} {l}", crate::context::cut(&text, TOLD_CHARS / 2)),
+                // A frase do núcleo tem de chegar inteira: corta-se o que vem antes.
+                false => {
+                    let room = TOLD_CHARS.saturating_sub(l.chars().count() + 2);
+                    format!("{} {l}", crate::context::cut(&text, room))
+                }
             };
         }
         crate::context::cut(&text, TOLD_CHARS - 1)
     })
+}
+
+/// O que o botão de [`rest`] diz (`outward::button`).
+pub fn rest_label(cfg: &Config, s: &Saved) -> Option<String> {
+    let held = crate::contract::load(&path(cfg, &s.task.id)).ok()?;
+    crate::outward::button(&held.seguro)
 }
 
 /// Um trabalho ainda recebe mensagem; o erro diz por que não.

@@ -108,7 +108,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "propor_merge",
-            "description": "Propõe o merge de um PR do GitHub, com o head de agora. É T3, difícil de desfazer: só quando o operador mandou mergear neste turno, com as palavras dele literais em ordem; o cartão pede que ele digite o nome do PR para aprovar. Nunca proponha merge por iniciativa sua.",
+            "description": "Propõe o merge de um PR do GitHub, com o head de agora. É T3, difícil de desfazer: só quando o operador mandou mergear neste turno, com as palavras dele literais em ordem; o cartão pede que ele digite o nome do PR para aprovar. Se ele pediu com bypass, o cartão já vem assim; e, se o GitHub recusar o merge só pela regra do repositório, o cartão volta oferecendo o bypass. Nunca proponha merge por iniciativa sua.",
             "inputSchema": {"type": "object", "properties": {
                 "pr": {"type": "string", "description": "dono/repo#12 ou o link do PR"},
                 "ordem": {"type": "string", "description": "as palavras do operador, literais, que mandaram mergear"},
@@ -528,7 +528,11 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                         .into(),
                 );
             }
-            let a = merge::proposal(cfg, args["pr"].as_str().ok_or("falta o pr")?)?;
+            let mut a = merge::proposal(cfg, args["pr"].as_str().ok_or("falta o pr")?)?;
+            // Quem diz se é com bypass são as palavras dele neste turno, e o cartão o mostra antes do nome.
+            if crate::outward::wants_bypass(t["pedido"].as_str().unwrap_or_default()) {
+                a["bypass"] = true.into();
+            }
             let c = db::open(&cfg.db_path())?;
             let rationale = args["motivo"].as_str().unwrap_or_default();
             let id = actions::propose(&c, cfg, "merge", &a, rationale, true)?;

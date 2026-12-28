@@ -379,6 +379,10 @@ pub fn taint_warning(p: &Proposal) -> Option<&'static str> {
 pub fn warning(p: &Proposal) -> Option<String> {
     match p.kind.as_str() {
         "envio" => crate::slack::warning(&p.args),
+        "merge" if p.args["bypass"] == true => Some(match p.args["recusado"] == true {
+            true => "o GitHub recusou o merge pela regra do repositório: agora o merge passa por cima dela".into(),
+            false => "este merge passa por cima das regras do repositório".into(),
+        }),
         "pesquisa" => Some(
             "esta pergunta vai para buscadores e páginas da web, e o leme leu textos de outras fontes \
              antes de escrevê-la: confira se não leva nada que não pode sair"
@@ -1379,6 +1383,19 @@ pub fn edit(c: &Connection, cfg: &Config, id: i64, change: impl FnOnce(&mut Valu
     )
 }
 
+/// Troca os argumentos do cartão que está rodando e vai voltar a esperar (`Halt::Stale`): ele volta pedindo
+/// de novo a decisão, agora sobre o que mostra. A troca vai para o log de ações.
+pub fn rewrite(c: &Connection, cfg: &Config, id: i64, args: &Value) -> Res<()> {
+    c.execute(
+        "UPDATE proposal SET args = ?2, args_hash = ?3 WHERE id = ?1 AND status = 'aprovada'",
+        params![id, args.to_string(), hash(args)],
+    )?;
+    log_action(
+        cfg,
+        json!({"t": "edicao", "id": id, "at": time::now_ms(), "args": args}),
+    )
+}
+
 /// Executa uma aprovada: confere de novo as pré-condições (aprovada e com os argumentos que o
 /// operador viu) e grava `feita` ou `falhou` com o resultado. Três paradas não são falha: o
 /// cancelamento antes da escrita (`Halt::Cancelled`) e o cartão que ficou para trás (`Halt::Stale`)
@@ -1586,6 +1603,7 @@ pub fn headline(p: &Proposal) -> String {
     match (p.kind.as_str(), first) {
         ("trabalho", _) if crate::improve::is(&p.args) => crate::improve::TITLE.into(),
         ("card", Some(f)) => crate::context::cut(f.trim_start_matches(['#', ' ']), 90),
+        ("merge", _) if p.args["bypass"] == true => "Fazer merge com bypass".into(),
         _ => title(&p.kind).into(),
     }
 }
