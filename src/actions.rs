@@ -396,6 +396,11 @@ pub fn warning(p: &Proposal) -> Option<String> {
             }
             Some(out)
         }
+        // Quem escreveu a frase do cartão foi o modelo: ao lado dela, o que o operador disse de fato.
+        "trabalho" if p.contaminated && crate::improve::is(&p.args) => {
+            let said = p.args["disse"].as_str().unwrap_or_default();
+            Some(format!("{TAINT}. Você escreveu: «{said}»"))
+        }
         _ => taint_warning(p).map(String::from),
     }
 }
@@ -1457,6 +1462,7 @@ pub fn headline(p: &Proposal) -> String {
         .as_str()
         .and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty()));
     match (p.kind.as_str(), first) {
+        ("trabalho", _) if crate::improve::is(&p.args) => crate::improve::TITLE.into(),
         ("card", Some(f)) => crate::context::cut(f.trim_start_matches(['#', ' ']), 90),
         _ => title(&p.kind).into(),
     }
@@ -1475,6 +1481,9 @@ pub fn swap(p: &Proposal) -> Option<crate::chat::Swap> {
 pub fn target(p: &Proposal) -> String {
     if matches!(p.kind.as_str(), "trabalho" | "liberar") {
         let s = |k: &str| p.args[k].as_str().unwrap_or("?");
+        if crate::improve::is(&p.args) {
+            return s("nome").into();
+        }
         return format!("{} · {}", s("nome"), s("repo"));
     }
     if p.kind == "regra" {
@@ -1510,8 +1519,12 @@ pub fn detail(p: &Proposal) -> Option<String> {
 /// O cartão da proposta, como a REPL mostra.
 pub fn card_lines(p: &Proposal) -> Vec<String> {
     let t = tier(&p.kind);
+    let name = match crate::improve::is(&p.args) {
+        true => crate::improve::TITLE,
+        false => title(&p.kind),
+    };
     let mut out = vec![
-        format!("proposta {} · {} · {t:?}", p.id, title(&p.kind)),
+        format!("proposta {} · {name} · {t:?}", p.id),
         format!("  para: {}", target(p)),
     ];
     for l in shown(p).lines() {

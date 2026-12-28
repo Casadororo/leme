@@ -10,6 +10,7 @@ import { Fold } from './Mark'
 import { message } from './markdown'
 import { OpenLink } from './pieces'
 import { Moves } from './Mover'
+import { Thumb } from './pictures'
 import type { Choice } from './protocol/Choice'
 
 type Decide = (id: number, choice: Choice, text?: string) => void
@@ -99,6 +100,14 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
           <Text p={p} />
         </blockquote>
       )}
+      {/* A foto que o operador mandou com o pedido: por ela ele vê que o leme entendeu de que tela se fala. */}
+      {waiting && p.images.length > 0 && (
+        <div className="fotos">
+          {p.images.map((x, i) => (
+            <Thumb key={x} id={x} n={i + 1} />
+          ))}
+        </div>
+      )}
       {waiting && ((chose && !pick) || expanded) && (
         <div className="porques">
           {p.rationale && <p className="porque why">Por quê: {p.rationale}</p>}
@@ -117,6 +126,12 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
             </li>
           ))}
         </ul>
+      )}
+      {expanded && p.scene && (
+        <details className="ids">
+          <summary>o que vai junto</summary>
+          <p>{p.scene}</p>
+        </details>
       )}
       {expanded && p.detail && (
         <details className="ids">
@@ -270,8 +285,8 @@ function told(p: Proposal): [string, string] {
       return [p.done, p.to]
     case 'trabalho':
     case 'liberar':
-      // O destino de um trabalho é «nome · pasta».
-      return ['Trabalho começou', `em ${p.to.split(' · ').at(-1)}`]
+      // O destino de um trabalho é «nome · pasta»; o de uma melhoria do leme, só o nome.
+      return p.scene ? [p.done, p.to] : ['Trabalho começou', `em ${p.to.split(' · ').at(-1)}`]
     case 'merge':
       return [place, 'entrou']
     default:

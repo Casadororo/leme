@@ -145,7 +145,15 @@ opens: string | null,
 /**
  * O cartão nasce aberto: um T3, ou um texto cujo escondido menciona todo mundo.
  */
-open: boolean, } | { "t": "running", id: number, cancel: boolean, } | { "t": "decided", id: number, status: string, line: string, 
+open: boolean, 
+/**
+ * As fotos do operador que vão com o pedido, pelo id (`images.rs`).
+ */
+images: Array<string>, 
+/**
+ * O que vai junto do pedido para o trabalho entender a cena, em «ver tudo» (`improve.rs`).
+ */
+scene: string | null, } | { "t": "running", id: number, cancel: boolean, } | { "t": "decided", id: number, status: string, line: string, 
 /**
  * O link do que a ação criou ou enviou (o card, a mensagem, o PR).
  */

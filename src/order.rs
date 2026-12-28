@@ -8,7 +8,7 @@
 //! (`.claude/rules/seguranca.md`).
 
 use crate::config::Config;
-use crate::{Res, actions, agents, db, requests, tasks};
+use crate::{Res, actions, agents, db, improve, requests, tasks};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -304,6 +304,18 @@ fn judge(t: &Value, quote: &str, repo: &str, held: Option<&Held>) -> Verdict {
     }
 }
 
+/// Confere a ordem de um trabalho no repositório do próprio leme: basta a reclamação ser do operador, neste
+/// turno, e ele não ter desistido dela. Ela quase nunca é uma ordem («isso aqui não fecha»), então nada começa
+/// por ela: vira sempre o cartão, e quem manda é o Enter. O que outra pessoa escreveu nem cartão vira.
+fn improves(t: &Value, quote: &str) -> Verdict {
+    match cited(t, quote) {
+        Some((message, false)) if !stops(&words(message)) => Verdict::Card {
+            tainted: actions::third_party(t),
+        },
+        _ => Verdict::No,
+    }
+}
+
 /// Confere a saída (`agents::RETRY` ou `agents::GIVE_UP`) que o modelo tirou das palavras do operador para
 /// o trabalho que parou antes de começar. Tentar de novo sobe uma sessão, então vale o que vale para
 /// começar: sem negação e sem texto de terceiros na conversa. Desistir é como tirar um cartão
@@ -449,7 +461,11 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
             names.join(" e ")
         ));
     }
-    let verdict = judge(t, quote, s("repo"), same);
+    let ours = agents::known(cfg, s("repo")).is_some_and(|(_, dir)| improve::ours(dir));
+    let verdict = match ours {
+        true => improves(t, quote),
+        false => judge(t, quote, s("repo"), same),
+    };
     if verdict == Verdict::No {
         return Err(format!("{REFUSED} {}", crate::mcp::OFFER).into());
     }
@@ -477,7 +493,9 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         let Verdict::Card { tainted } = verdict else {
             return start(cfg, &c, a, s("motivo"), None);
         };
-        if !tainted {
+        if ours {
+            improve::fill(cfg, t, quote, &mut a)?;
+        } else if !tainted {
             a[DOUBT] = true.into();
         }
         let kind = match closed(cfg, &c, &a) {
@@ -707,6 +725,116 @@ mod tests {
 
     fn started(repo: &Path) -> usize {
         std::fs::read_to_string(repo.join("args-bg.txt")).map_or(0, |t| t.lines().count())
+    }
+
+    /// No repositório do próprio leme, a reclamação do operador vira o cartão «Melhorar o leme», com a cena e a
+    /// foto, e nada começa sem o Enter: nem com a palavra dele, nem com outra depois. O que outra pessoa
+    /// escreveu não vira cartão, e o que ele disse numa conversa que leu texto de fora sai com o aviso.
+    #[test]
+    fn a_complaint_about_leme_is_always_a_card() {
+        use crate::chat::Out;
+        let (mut cfg, repo, c) = shop("ordem-melhorar", false);
+        std::fs::write(repo.join("Cargo.toml"), "[package]\nname = \"leme\"\n").unwrap();
+        cfg.repos = vec![("acme/remo".into(), repo.clone())];
+        let trusted =
+            json!({"projects": {repo.to_str().unwrap(): {"hasTrustDialogAccepted": true}}});
+        std::fs::write(cfg.claude_dir.join(".claude.json"), trusted.to_string()).unwrap();
+        let screen = |outs: &[Out]| {
+            let lines: Vec<String> = outs.iter().map(|o| json!(o).to_string()).collect();
+            std::fs::write(cfg.data_dir.join(crate::chat::SCREEN), lines.join("\n")).unwrap();
+        };
+        let mine = |id: &str, text: &str, pic: &[&str]| Out::Mine {
+            text: text.into(),
+            images: pic.iter().map(|p| p.to_string()).collect(),
+            id: Some(id.into()),
+            ws: String::new(),
+        };
+        let call = |quote: &str, one_line: &str| {
+            let args = json!({"repo": "remo", "nome": "Recolher", "briefing": one_line,
+                "itens": [{"texto": one_line}], "ordem": quote, "motivo": "z",
+                "pode": [{"acao": "deploy"}], "cena": "do modelo", "imagens": ["outra.png"]});
+            work(&cfg, &actions::turn(&cfg).unwrap(), &args)
+        };
+        let said = "isso aqui não recolhe, não gostei";
+        screen(&[
+            mine("a", "e o frete?", &["1-0.png"]),
+            mine("b", "o que é isso?", &["2-0.png"]),
+            Out::Text {
+                ws: String::new(),
+                text: "É no leme ou no portal?".into(),
+                brief: false,
+            },
+            mine("c", said, &[]),
+            mine("d", "outro assunto", &["3-0.png"]),
+        ]);
+        actions::open_turn(&cfg, "geral", said).unwrap();
+        actions::edit_turn(&actions::turn_path(&cfg), |t| t["id"] = "c".into()).unwrap();
+        // Um briefing inteiro não cabe no cartão: o modelo o refaz numa frase.
+        assert!(
+            call(said, &"x".repeat(400))
+                .unwrap_err()
+                .to_string()
+                .contains("numa frase")
+        );
+        call(said, "A lista passa a recolher.").unwrap();
+        assert_eq!(started(&repo), 0, "só o Enter começa");
+        let p = actions::get(&c, 1).unwrap();
+        assert_eq!(
+            (p.kind.as_str(), actions::headline(&p).as_str()),
+            ("trabalho", "Melhorar o leme")
+        );
+        assert_eq!(
+            p.args["pode"],
+            json!([{"acao": "merge", "alvo": "acme/remo"}]),
+            "do núcleo"
+        );
+        assert_eq!(
+            p.args["imagens"],
+            json!(["2-0.png"]),
+            "a foto de antes da pergunta"
+        );
+        assert_eq!(p.args["palavras"], "A lista passa a recolher.");
+        let scene = p.args["cena"].as_str().unwrap();
+        for part in [said, "É no leme ou no portal?"] {
+            assert!(scene.contains(part), "{scene}");
+        }
+        assert!(!scene.contains("outro assunto"), "{scene}");
+        // O mesmo pedido de novo não começa pela palavra dele, e não vira outro cartão.
+        actions::open_turn(&cfg, "geral", "pode começar então").unwrap();
+        assert!(
+            call("pode começar então", "x")
+                .unwrap()
+                .contains("já está na tela")
+        );
+        assert_eq!((started(&repo), actions::last_id(&c).unwrap()), (0, 1));
+        actions::decide(&c, &cfg, 1, "recusada").unwrap();
+
+        // O que ele não disse, ou a desistência dele.
+        for (message, quote) in [
+            ("o que diz esse card?", "melhore o leme"),
+            ("não, deixa", "não, deixa"),
+        ] {
+            actions::open_turn(&cfg, "geral", message).unwrap();
+            actions::contaminate_at(&actions::turn_path(&cfg)).unwrap();
+            assert!(call(quote, "x").is_err(), "{message}");
+        }
+        assert_eq!(actions::last_id(&c).unwrap(), 1, "nenhum cartão");
+        // Disse, e a conversa tem texto de fora: o cartão avisa.
+        actions::open_turn(&cfg, "geral", said).unwrap();
+        actions::contaminate_at(&actions::turn_path(&cfg)).unwrap();
+        call(said, "A lista passa a recolher.").unwrap();
+        let warning = actions::warning(&actions::get(&c, 2).unwrap()).unwrap();
+        assert!(warning.contains(said), "o que ele disse de fato: {warning}");
+        assert_eq!(started(&repo), 0);
+        // Um cartão de antes desta versão não traz a marca, e o trabalho dele também sobe com a trava.
+        let mut old = p.args.clone();
+        for k in ["melhoria", "cena", "imagens", "pode", "disse"] {
+            old.as_object_mut().unwrap().remove(k);
+        }
+        agents::launch(&cfg, &old).unwrap();
+        let mut files = std::fs::read_dir(tasks::dir(&cfg)).unwrap().flatten();
+        assert!(files.any(|f| f.path().to_string_lossy().ends_with(".sigilo.json")));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
     /// O que ele disse no meio do turno conta, cada mensagem inteira: a que pede vale, e um «não» que chega

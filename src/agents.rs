@@ -685,17 +685,19 @@ pub(crate) fn jobs_on(cfg: &Config) -> Res<()> {
     Ok(())
 }
 
+/// O repositório do `repos.toml` com este nome, com ou sem o dono.
+pub fn known<'a>(cfg: &'a Config, repo: &str) -> Option<&'a (String, PathBuf)> {
+    let same = |k: &str| k == repo || k.rsplit('/').next() == Some(repo);
+    cfg.repos.iter().find(|(k, _)| same(k))
+}
+
 /// O pedido de começar um trabalho, conferido: o repositório do `repos.toml` e a pasta dele, o nome,
 /// o briefing (`texto`, que o operador pode editar no cartão), o modelo e a frente.
 pub fn launch_args(cfg: &Config, args: &Value, ws: &str) -> Res<Value> {
     jobs_on(cfg)?;
     let s = |k: &str| args[k].as_str().map(str::trim).filter(|v| !v.is_empty());
     let repo = s("repo").ok_or("falta repo")?;
-    let Some((full, dir)) = cfg
-        .repos
-        .iter()
-        .find(|(k, _)| k == repo || k.rsplit('/').next() == Some(repo))
-    else {
+    let Some((full, dir)) = known(cfg, repo) else {
         let known: Vec<&str> = cfg.repos.iter().map(|(k, _)| k.as_str()).collect();
         return Err(format!(
             "não conheço «{repo}»; os repositórios são: {}",
@@ -725,12 +727,16 @@ pub fn launch_args(cfg: &Config, args: &Value, ws: &str) -> Res<Value> {
     );
     let name = crate::actions::plain_text(name)?;
     crate::actions::plain_text(&Contract::new("", &args["itens"]).list())?;
-    Ok(json!({
+    let mut out = json!({
         "repo": full, "pasta": dir, "nome": name.chars().take(60).collect::<String>(),
         "texto": crate::actions::plain_text(text)?, "tipo": kind, "modelo": s("modelo").unwrap_or(model),
         "esforco": s("esforco").unwrap_or(effort), "frente": ws, "palavras": words,
         "junto": s("junto").unwrap_or_default(), "itens": args["itens"],
-    }))
+    });
+    if crate::improve::ours(dir) {
+        out["melhoria"] = true.into();
+    }
+    Ok(out)
 }
 
 /// O briefing em arquivo (D42): o pedido, o contexto da frente, como trabalhar e como pedir o
@@ -774,7 +780,9 @@ pub fn briefing(cfg: &Config, c: &Connection, args: &Value, copy: Option<&str>) 
         },
         s("texto")
     );
-    if !ws.is_empty() && (!card.trim().is_empty() || !facts.is_empty()) {
+    // O repositório do leme é público: a frente e os fatos dela não vão com uma melhoria dele.
+    if !crate::improve::is(args) && !ws.is_empty() && (!card.trim().is_empty() || !facts.is_empty())
+    {
         out += &format!("\n## O contexto da frente «{ws}»\n\n");
         let card = card.trim();
         out += &card[..card.floor_char_boundary(4000)];
@@ -1100,6 +1108,12 @@ pub fn bg(
 /// tarefa `trabalho:<id>`, que o painel mostra e `watch` acompanha. Devolve a linha do resultado.
 pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
     jobs_on(cfg)?;
+    // Quem diz que é o repositório do leme é a pasta: um cartão de antes desta versão não traz a marca.
+    let mut args = args.clone();
+    if crate::improve::ours(Path::new(args["pasta"].as_str().unwrap_or_default())) {
+        args["melhoria"] = true.into();
+    }
+    let args = &args;
     let s = |k: &str| args[k].as_str().unwrap_or_default();
     let items = Contract::new("", &args["itens"]).list();
     for shown in [s("nome"), s("texto"), &items] {
@@ -1138,6 +1152,13 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
     let mut brief = briefing(cfg, &c, args, copy.as_deref())?;
     if let Some(c) = &contract {
         brief += &contract::brief(c);
+    }
+    if crate::improve::is(args) {
+        let scene = file.with_extension("cena.md");
+        crate::platform::replace(&scene, &redact::redact(s("cena")), false)?;
+        brief += &crate::improve::brief(cfg, args, &scene);
+        let exe = contract::lasting_exe(cfg)?;
+        crate::improve::arm(cfg, &exe, &path, args, [&file, &scene])?;
     }
     f.write_all(brief.as_bytes())?;
     let prompt = format!(
@@ -1208,6 +1229,7 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
     );
     if !out.status.success() {
         let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(file.with_extension("cena.md"));
         contract::forget(&path);
         return Err(refused(s("pasta"), said.trim()));
     }

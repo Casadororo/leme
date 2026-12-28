@@ -304,7 +304,7 @@ pub fn delivered(task: &Path, turn: u32) -> Option<Delivery> {
         .and_then(|v| serde_json::from_value(v["entrega"].clone()).ok())
 }
 
-fn path(task: &Path) -> PathBuf {
+pub(crate) fn path(task: &Path) -> PathBuf {
     task.with_extension("contrato.json")
 }
 
@@ -346,6 +346,7 @@ pub fn session_args(cfg: &Config, task: &Path, off: &[String]) -> Res<Vec<String
     if !off.is_empty() {
         rules["disabledMcpjsonServers"] = json!(off);
     }
+    crate::improve::settle(&exe, task, &mut rules);
     platform::replace(&mcp, &server.to_string(), false)?;
     platform::replace(&settings, &rules.to_string(), false)?;
     let arg = |p: PathBuf| p.to_string_lossy().into_owned();
@@ -360,19 +361,27 @@ pub fn session_args(cfg: &Config, task: &Path, off: &[String]) -> Res<Vec<String
 }
 
 /// O executável do leme que continua no lugar com o app fechado: o trabalho vive mais que ele. O AppImage
-/// se monta numa pasta que some com o app, então dele se guarda uma cópia por versão.
+/// se monta numa pasta que some com o app, então dele se guarda uma cópia por versão. O nome vem do
+/// conteúdo: a versão do pacote do núcleo não muda a cada release, e por ela a cópia de um leme anterior
+/// ficaria valendo, sem as travas de agora.
 // ponytail: a cópia da versão anterior fica (~20 MB cada); limpar as antigas se pesar.
-fn lasting_exe(cfg: &Config) -> Res<PathBuf> {
+pub(crate) fn lasting_exe(cfg: &Config) -> Res<PathBuf> {
     let exe = std::env::current_exe()?;
     if std::env::var_os("APPIMAGE").is_none() {
         return Ok(exe);
     }
-    let dir = cfg.data_dir.join("bin");
-    let copy = dir.join(format!("leme-{}", env!("CARGO_PKG_VERSION")));
+    keep_copy(&exe, &cfg.data_dir.join("bin"))
+}
+
+fn keep_copy(exe: &Path, dir: &Path) -> Res<PathBuf> {
+    use std::hash::Hasher;
+    let mut h = std::hash::DefaultHasher::new();
+    h.write(&std::fs::read(exe)?);
+    let copy = dir.join(format!("leme-{:016x}", h.finish()));
     if !copy.is_file() {
-        platform::create_dir_private(&dir)?;
+        platform::create_dir_private(dir)?;
         let tmp = dir.join(format!("leme.{}.novo", std::process::id()));
-        std::fs::copy(&exe, &tmp)?;
+        std::fs::copy(exe, &tmp)?;
         std::fs::rename(&tmp, &copy)?;
     }
     Ok(copy)
@@ -847,6 +856,7 @@ pub fn forget(task: &Path) {
     ] {
         let _ = std::fs::remove_file(task.with_extension(ext));
     }
+    crate::improve::disarm(task);
 }
 
 /// Os itens como a tela os mostra: antes da conferência (`None`) e depois.
@@ -1046,6 +1056,26 @@ mod tests {
             {"id": 1, "estado": "feito", "prova": "relatorios/export.py"},
             {"id": 2, "estado": "nao_feito", "falta": "a base está ocupada"},
         ]})
+    }
+
+    /// Atualizado o app, os trabalhos usam o núcleo novo; o mesmo núcleo não se copia de novo.
+    #[test]
+    fn an_updated_app_leaves_a_new_copy() {
+        let dir = std::env::temp_dir().join(format!("leme-copia-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (exe, bin) = (dir.join("leme"), dir.join("bin"));
+        std::fs::write(&exe, "velho").unwrap();
+        let old = keep_copy(&exe, &bin).unwrap();
+        assert_eq!(keep_copy(&exe, &bin).unwrap(), old);
+        std::fs::write(&exe, "novo").unwrap();
+        let new = keep_copy(&exe, &bin).unwrap();
+        assert_eq!(std::fs::read_to_string(new).unwrap(), "novo");
+        assert_eq!(
+            std::fs::read_to_string(old).unwrap(),
+            "velho",
+            "o trabalho de antes segue com o dele"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Sem a lista do cérebro, o pedido é um item só com as palavras inteiras.
