@@ -296,6 +296,7 @@ export default function App() {
   const dismiss = useCallback((id: string) => tell({ t: 'dismiss', id }), [tell])
   const again = useCallback((id: string) => tell({ t: 'again', id }), [tell])
   const answer = useCallback((id: string, text: string) => tell({ t: 'answer', id, text }), [tell])
+  const next = useCallback((id: string, text: string) => tell({ t: 'next', id, text }), [tell])
   // Edita (com texto) ou tira (sem) a mensagem que a tarefa ainda não leu.
   const retell = useCallback((id: string, n: number, text?: string) => tell({ t: 'told', id, n, text }), [tell])
 
@@ -333,7 +334,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', key)
   }, [wide, show, openSheet, stop, voice.asked, voice.close])
 
-  const does = useMemo<Does>(() => ({ decide, halt, send, go: setWant, recall, invalid, answer, dismiss, again, retell: (n, text) => !!sheetNow.current && retell(sheetNow.current, n, text) }), [decide, halt, send, recall, invalid, answer, dismiss, again, retell])
+  const does = useMemo<Does>(() => ({ decide, halt, send, go: setWant, recall, invalid, answer, next, dismiss, again, retell: (n, text) => !!sheetNow.current && retell(sheetNow.current, n, text) }), [decide, halt, send, recall, invalid, answer, next, dismiss, again, retell])
 
   // A conversa principal, e a da tarefa aberta ao lado.
   const rows = useRows(chat.items, chat.tasks)

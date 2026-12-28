@@ -665,7 +665,8 @@ impl Opened {
 /// A nota do que não se conferiu fica no registro: na tela ela não vai, e o item não aparece como feito.
 fn hide_unchecked(wanted: &mut [tasks::Step]) {
     for item in wanted {
-        if item.state != "falhou" && item.note.take().is_some() {
+        // A de uma etapa que ficou para depois diz o que ela espera.
+        if item.state != "falhou" && item.state != "depois" && item.note.take().is_some() {
             item.state = "depois".into();
         }
     }
@@ -745,6 +746,8 @@ pub enum In {
     /// O que o operador diz a um trabalho sem abrir a conversa dele: a resposta à pergunta, na conversa ou
     /// na ficha.
     Answer { id: String, text: String },
+    /// O botão da próxima etapa de um trabalho: `text` é o que ele mostrava (`Task::next`).
+    Next { id: String, text: String },
     /// Edita (com `text`) ou tira (sem) a mensagem `n` que o operador deixou para a tarefa e que ela
     /// ainda não leu (`tasks::retell`).
     Told {
@@ -1524,6 +1527,23 @@ impl<'a> Chat<'a> {
             }
             In::Answer { id, text } => {
                 self.say_to(&id, &text)?;
+                Ok(false)
+            }
+            In::Next { id, text } => {
+                // Abrir um trabalho demora: fora daqui, como o de um cartão.
+                let (cfg, tx, acting) = (self.cfg.clone(), self.tx.clone(), self.acting.clone());
+                let ws = self.about.clone();
+                acting.fetch_add(1, Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    if let Err(e) = agents::start_stage(&cfg, &id, &text) {
+                        tx.send(Out::Note {
+                            ws,
+                            level: Level::Warn,
+                            text: db::say(&e.to_string()),
+                        });
+                    }
+                    acting.fetch_sub(1, Ordering::SeqCst);
+                });
                 Ok(false)
             }
             In::Told { id, n, text } => {
@@ -3880,8 +3900,10 @@ impl<'a> Chat<'a> {
             let stuck = agents::unborn(&s);
             let rest = tasks::rest(cfg, &s);
             let label = rest.as_ref().and_then(|_| tasks::rest_label(cfg, &s));
+            let (s_next, note) = (tasks::waiting_stage(cfg, &s), tasks::stage_note(cfg, &s));
             let mut t = s.task;
             (t.rest, t.rest_label) = (rest, label);
+            (t.next, t.next_note) = (s_next, note);
             if t.ended_at.is_some_and(|e| now - e > tasks::SHOWN_MS) {
                 continue;
             }

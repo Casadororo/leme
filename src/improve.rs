@@ -239,8 +239,10 @@ fn quoted(path: &Path) -> String {
 pub fn arm(cfg: &Config, exe: &Path, task: &Path, args: &Value, papers: [&Path; 2]) -> Res<()> {
     let hooks = hooks_dir(task);
     let repos: Vec<&str> = cfg.repos.iter().map(|(k, _)| k.as_str()).collect();
+    // A etapa seguinte traz no `texto` o que ele disse na conversa do trabalho: o que ele aprovou é a `frase`.
+    let asked = args.get("frase").unwrap_or(&args["texto"]);
     let rule = json!({
-        "clone": args["pasta"], "frase": args["texto"], "briefing": papers[0], "cena": papers[1],
+        "clone": args["pasta"], "frase": asked, "briefing": papers[0], "cena": papers[1],
         "contrato": crate::contract::path(task), "vista": seen(cfg)?, "repos": repos,
         "proprio": args["repo"], "ganchos": hooks,
         "proibidos": cfg.conf_dir.join("proibidos.txt"),
@@ -941,6 +943,8 @@ fn names(rule: &Value) -> Result<Told, String> {
     let mut told = Told::default();
     told.take(&read("cena")?, true);
     told.take(&strings(&contract["palavras"]), true);
+    // O que ele disse na conversa do trabalho de uma etapa anterior chega ao seguinte aqui.
+    told.take(contract["junto"].as_str().unwrap_or_default(), true);
     told.take(&strings(&rule["vista"]), false);
     told.take(&strings(&rule["repos"]), false);
     let asked = flat(rule["frase"].as_str().unwrap_or_default());
@@ -1172,6 +1176,43 @@ mod tests {
         let rule =
             serde_json::from_str(&std::fs::read_to_string(rule_path(&task)).unwrap()).unwrap();
         (cfg, clone, task, rule)
+    }
+
+    /// Na etapa seguinte de uma melhoria, o que ele aprovou é a frase do cartão e o texto do botão: o que só
+    /// disse na conversa do trabalho anterior, que o pedido da etapa leva, continua sem sair.
+    #[test]
+    fn a_next_stage_still_holds_back_what_he_only_told_the_job() {
+        let (cfg, clone, task, rule) = armed("sigilo-etapa", Path::new("leme"));
+        let said = "o caso do estorno também";
+        let text = format!("{ASKED}\n\nDepois do pedido, ele disse:\n\n{said}");
+        let brief = cfg.data_dir.join("brief.md");
+        std::fs::write(&brief, &text).unwrap();
+        let args = json!({"pasta": clone, "repo": "dona/remo", "texto": text,
+            "frase": format!("{ASKED}\n\nMostrar o botão Agrupar")});
+        let scene = cfg.data_dir.join("cena.md");
+        arm(&cfg, Path::new("leme"), &task, &args, [&brief, &scene]).unwrap();
+        let mut talk = crate::contract::load(&task).unwrap();
+        talk.junto = said.into();
+        crate::contract::save(&task, &talk).unwrap();
+        let rule: Value = match std::fs::read_to_string(rule_path(&task)) {
+            Ok(r) => serde_json::from_str(&r).unwrap(),
+            Err(_) => rule,
+        };
+        let base = ok(&clone, &["rev-parse", "HEAD"]);
+        let out = |body: &str| {
+            ok(&clone, &["reset", "-q", "--hard", &base]);
+            std::fs::write(clone.join("b.rs"), body).unwrap();
+            ok(&clone, &["add", "."]);
+            ok(&clone, &["commit", "-qm", "feat: x"]);
+            let head = ok(&clone, &["rev-parse", "HEAD"]);
+            let to = "refs/heads/feat/recolher";
+            push(
+                &rule,
+                &format!("refs/heads/x {head} {to} {}\n", "0".repeat(40)),
+            )
+        };
+        assert_eq!(out("// o botão Agrupar\n"), Ok(()));
+        assert!(out("// o estorno\n").is_err());
     }
 
     /// O que veio da conversa, da janela, da lista do operador ou do `repos.toml` não sai num push: no código

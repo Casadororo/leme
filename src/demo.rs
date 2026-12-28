@@ -410,8 +410,18 @@ fn demo_deliver(jobs: &Path, id: &str) {
             false => json!({"id": i.id, "estado": "feito", "prova": "está na resposta"}),
         })
         .collect();
-    let _ = crate::contract::deliver(task, c.vez, &json!({"itens": items}));
+    let mut delivery = json!({"itens": items});
+    if c.itens.iter().any(|i| i.texto == STAGED) {
+        delivery["etapas"] = json!([
+            "Mostrar o prazo de entrega no resumo do pedido",
+            "Avisar o cliente por e-mail quando o prazo mudar"
+        ]);
+    }
+    let _ = crate::contract::deliver(task, c.vez, &delivery);
 }
+
+/// O item do trabalho que só faz a primeira parte e declara as outras.
+const STAGED: &str = "Gravar o prazo de entrega no pedido";
 
 fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
     std::fs::create_dir_all(jobs)?;
@@ -601,6 +611,36 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
                     2900,
                     "Pronto: a raiz da loja tem 3 itens (README.md, src/ e docs/). Não mudei nada."
                         .into(),
+                ),
+            ],
+        );
+    } else if name.contains("no resumo do pedido") {
+        std::fs::write(jobs.join(format!("{id}.fim")), (now + 3000).to_string())?;
+        demo_script(
+            demo_dir,
+            jobs,
+            &id,
+            now,
+            &[
+                (0, "MEIO:Lendo o resumo do pedido.".into()),
+                (
+                    2900,
+                    "O resumo do pedido agora mostra o prazo de entrega, e o teste passa.".into(),
+                ),
+            ],
+        );
+    } else if name.contains("prazo de entrega") {
+        std::fs::write(jobs.join(format!("{id}.fim")), (now + 3000).to_string())?;
+        demo_script(
+            demo_dir,
+            jobs,
+            &id,
+            now,
+            &[
+                (0, "MEIO:Lendo a proposta do prazo de entrega.".into()),
+                (
+                    2900,
+                    "A proposta tem três partes, e fiz a primeira: o prazo de entrega é gravado no pedido, e o teste passa.".into(),
                 ),
             ],
         );
@@ -1126,6 +1166,13 @@ fn demo_worker(demo_dir: &Path, loja: &Path, args: &[String]) -> Res<()> {
         "Revisou o export e achou a data em mês/dia/ano. A conferência do fechamento não rodou: a base de homologação está ocupada."
     } else if line.contains("resume para o painel") && line.contains("Anotado") {
         "Conferiu só as pastas visíveis da raiz (README.md, src/ e docs/), como pedido, sem mudar nada."
+    } else if line.contains("resume para o painel") && line.contains("prazo de entrega é gravado")
+    {
+        "Fez a primeira das três partes: o prazo de entrega é gravado no pedido, e o teste passa."
+    } else if line.contains("resume para o painel")
+        && line.contains("resumo do pedido agora mostra")
+    {
+        "O resumo do pedido agora mostra o prazo de entrega, e o teste passa."
     } else if line.contains("resume para o painel") {
         "Contou 3 itens na raiz da loja (README.md, src/ e docs/), sem mudar nada."
     } else {
@@ -1777,6 +1824,16 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                     n,
                     "Deixei para o trabalho das settings: vai na próxima pausa dele.",
                 );
+            } else if line.contains("proposta do prazo") {
+                step(n, "comecar_trabalho");
+                demo_mcp(
+                    &exe,
+                    "comecar_trabalho",
+                    json!({"repo":"acme/loja","nome":"prazo de entrega","briefing":"Realize a proposta do prazo de entrega.","ordem":"começa um trabalho","motivo":"o operador pediu",
+                        "itens":[{"texto":STAGED,"conferir":"o teste passa"},
+                            {"texto":"Mostrar o prazo de entrega no resumo do pedido","depois":true,"pergunta":"em dias úteis ou corridos?"}]}),
+                );
+                say(n, "Comecei o trabalho do prazo de entrega na acme/loja.");
             } else if line.contains("fechamento") {
                 step(n, "comecar_trabalho");
                 demo_mcp(

@@ -266,3 +266,21 @@ test('o trabalho em parte: pedir o que falta uma vez só, ou deixar como está, 
     await removeDir(demo)
   }
 })
+
+test('a próxima etapa: o botão diz o texto, a pergunta e o merge, e o clique começa só ela', async () => {
+  const { page, close } = await launch()
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await say(page, 'começa um trabalho para a proposta do prazo de entrega e leva até o merge')
+    const next = page.getByRole('button', { name: 'Começar a próxima: Mostrar o prazo de entrega no resumo do pedido' })
+    await expect(next).toBeVisible({ timeout: 45_000 })
+    await expect(page.getByText('Antes, você decide: em dias úteis ou corridos? · Vai até o merge.')).toBeVisible()
+    await expect(row(page, 'trabalho')).toHaveCount(1)
+    await next.click()
+    await expect(row(page, 'trabalho')).toHaveCount(2, { timeout: 20_000 })
+    await expect(next).toHaveCount(0)
+    await expect(page.getByText('começou num trabalho novo')).toBeVisible()
+  } finally {
+    await close()
+  }
+})
