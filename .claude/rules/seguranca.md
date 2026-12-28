@@ -255,7 +255,8 @@ O que elas cobrem, as medidas e o que fica de fora estão em `docs/desenho.md`, 
 - **A recusa não vira pergunta.** O trabalho segue e entrega; o leme mostra o que segurou, e um clique libera
   aquilo e nada mais.
 - **O trabalho não escreve a própria permissão:** os arquivos da pasta `tarefas/` e o `travas.toml` são recusados,
-  e outra sessão do Claude Code só sobe com as mesmas travas.
+  e outra sessão do Claude Code só sobe com as mesmas travas. **No Windows, pelo Bash, isso ainda não vale** para o
+  caminho escrito com `/`: a trava compara o texto, com `\`.
 - **Isto segura o caminho normal do modelo,** e não um script escrito para contornar.
 
 ## Melhorar o leme (`src/improve.rs`)

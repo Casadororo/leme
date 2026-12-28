@@ -924,7 +924,7 @@ pub const HURRY: &str = "pressa";
 pub const PATIENT: &str = "calma";
 /// O prazo de quem tem pressa, desde que o CLI subiu, e o mínimo depois de ele ficar pronto: uma máquina lenta não
 /// parece uma rede caída. Medido: com rede, pronto em 0,8 s e a resposta em 1,7 s; sem ela, pronto só em 2,6 s.
-const ANSWER: Duration = Duration::from_millis(5_500);
+pub(crate) const ANSWER: Duration = Duration::from_millis(5_500);
 const AFTER_READY: Duration = Duration::from_millis(2_500);
 
 /// Há rede? Uma pergunta curta ao Claude, numa sessão à parte. Um erro que é resposta dele (o limite da conta, o
