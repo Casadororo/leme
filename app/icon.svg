@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="fundo" x2="0" y2="1">
+      <stop stop-color="#303338" />
+      <stop offset="1" stop-color="#131416" />
+    </linearGradient>
+    <linearGradient id="timao" gradientUnits="userSpaceOnUse" x1="0" y1="190" x2="0" y2="834">
+      <stop stop-color="#a3c1fb" />
+      <stop offset="1" stop-color="#5a8af0" />
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="204" fill="url(#fundo)" />
+  <rect x="68" y="68" width="888" height="888" rx="200" fill="none" stroke="#fff" stroke-opacity=".1" stroke-width="8" />
+  <g fill="none" stroke="url(#timao)" stroke-width="50" stroke-linecap="round">
+    <circle cx="512" cy="512" r="196" />
+    <circle cx="512" cy="512" r="74" />
+    <path d="M512 214v224M512 586v224M214 512h224M586 512h224M301.300 301.300l158.400 158.400M564.300 564.300l158.400 158.400M301.300 722.700l158.400-158.400M564.300 459.700l158.400-158.400" />
+  </g>
+</svg>
