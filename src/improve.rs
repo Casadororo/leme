@@ -673,6 +673,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// Sem o repositório do leme nas pastas, o cérebro não ouve falar de cartão nem de conserto.
+    #[test]
+    fn without_its_repository_leme_only_takes_note() {
+        let mut cfg = config("sigilo-sem-repo");
+        assert!(!guide(&cfg).contains("comecar_trabalho") && guide(&cfg).contains("anotou"));
+        let dir = cfg.data_dir.join("remo");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"leme\"\n").unwrap();
+        cfg.repos = vec![("dona/remo".into(), dir)];
+        assert!(guide(&cfg).contains("`comecar_trabalho` com o repo «dona/remo»"));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// Nem pelo `gh`: o título, o corpo escrito no comando ou num arquivo, e um conector do GitHub. O caminho
     /// de um arquivo desta máquina não conta como o que sai, e ler continua livre.
     #[test]
