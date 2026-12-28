@@ -384,7 +384,9 @@ pub(crate) fn tools(cfg: &Config) -> Value {
             true => {
                 " O conector não tem aprovar nem recusar: quando o quadro decide movendo o card de coluna, use a coluna dele."
             }
-            false => "",
+            false => {
+                " Num card que espera a decisão de uma pessoa (em revisão, ou com pedido de decisão aberto), aprovar é `decisao` «aprovar», e devolver ou rejeitar é «recusar» com o que falta em `texto`, mesmo que ele diga «move»; `coluna` é para os outros destinos."
+            }
         };
         list.as_array_mut().unwrap().push(json!({
             "name": "mexer_no_card",

@@ -407,6 +407,28 @@ struct State {
     /// `null`: ninguém decidiu.
     decision: Value,
     url: Value,
+    waits: bool,
+    approve_to: Option<String>,
+    send_back_to: Option<String>,
+}
+
+/// O resultado grande não vem na resposta: o Claude Code o grava inteiro num arquivo e diz onde. Só vale o
+/// aviso dele (o de um card começa com `{`) apontando um `tool-results` da própria conta.
+fn whole(cfg: &Config, result: &str) -> Option<Value> {
+    if let Ok(v) = serde_json::from_str(result) {
+        return Some(v);
+    }
+    if !result.starts_with("Error: result (") && !result.starts_with("<persisted-output>") {
+        return None;
+    }
+    let (_, rest) = result.split_once("saved to")?;
+    let line = rest.trim_start_matches(':').trim_start().lines().next()?;
+    let path = std::fs::canonicalize(line.trim_end_matches('.')).ok()?;
+    let projects = std::fs::canonicalize(cfg.claude_dir.join("projects")).ok()?;
+    if !path.starts_with(projects) || !path.components().any(|c| c.as_os_str() == "tool-results") {
+        return None;
+    }
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
 fn look(cfg: &Config, id: &Value) -> Res<State> {
@@ -431,7 +453,7 @@ fn look(cfg: &Config, id: &Value) -> Res<State> {
     let card = out
         .results
         .iter()
-        .filter_map(|r| serde_json::from_str::<Value>(r).ok())
+        .filter_map(|r| whole(cfg, r))
         .find(|v| v[&k.read_column].is_string())
         .ok_or_else(|| format!("não li o card {n}: o conector não disse em que coluna ele está"))?;
     let text = |v: &Value| {
@@ -439,7 +461,12 @@ fn look(cfg: &Config, id: &Value) -> Res<State> {
             .unwrap_or_default()
             .replace(actions::invisible, "")
     };
+    let at = |p: &str| card.pointer(p).filter(|v| !v.is_null()).map(text);
     Ok(State {
+        // Em revisão, o quadro espera uma pessoa mesmo sem um pedido aberto.
+        waits: at(&k.waits).is_some() || card["role"] == "review",
+        approve_to: at(&k.approve_to).filter(|c| !c.is_empty()),
+        send_back_to: at(&k.send_back_to).filter(|c| !c.is_empty()),
         title: crate::context::cut(text(&card[&k.read_title]).trim(), 90),
         column: text(&card[&k.read_column]),
         decision: match &card[&k.read_decision] {
@@ -468,11 +495,10 @@ fn steps<'a>(cfg: &'a Config, args: &Value) -> Res<Vec<Step<'a>>> {
         input
     };
     let mut out = Vec::new();
-    let mut add = |tool: &'a str, field: &str, value: Value, act, thing| -> Res<()> {
+    let mut add = |tool: &'a str, input: Value, act, thing| -> Res<()> {
         if tool.is_empty() {
             return Err(format!("o cards.toml do leme não diz a ferramenta de {act}").into());
         }
-        let input = base(field, value);
         out.push(Step {
             tool,
             input,
@@ -481,11 +507,12 @@ fn steps<'a>(cfg: &'a Config, args: &Value) -> Res<Vec<Step<'a>>> {
         });
         Ok(())
     };
-    if let Some(text) = args["texto"].as_str().filter(|t| !t.trim().is_empty()) {
+    let text = args["texto"].as_str().filter(|t| !t.trim().is_empty());
+    // Ao recusar, o texto é a nota da decisão, e não um comentário à parte.
+    if let Some(text) = text.filter(|_| args["decisao"] != "recusar") {
         add(
             &k.comment,
-            &k.comment_field,
-            text.into(),
+            base(&k.comment_field, text.into()),
             "comentar",
             "a resposta",
         )?;
@@ -496,22 +523,22 @@ fn steps<'a>(cfg: &'a Config, args: &Value) -> Res<Vec<Step<'a>>> {
             "recusar" => &k.reject,
             _ => return Err(format!("decisão «{d}»: só «aprovar» ou «recusar»").into()),
         };
-        add(
-            &k.decide,
-            &k.decision_field,
-            value.as_str().into(),
-            "decidir",
-            "a decisão",
-        )?;
+        let mut input = base(&k.decision_field, value.as_str().into());
+        if let Some(text) = text.filter(|_| d == "recusar") {
+            input[&k.note_field] = text.into();
+        }
+        add(&k.decide, input, "decidir", "a decisão")?;
     }
     if let Some(col) = args["coluna"].as_str() {
-        add(
-            &k.move_to,
-            &k.column_field,
-            col.into(),
-            "mover",
-            "a mudança de coluna",
-        )?;
+        let (tool, input) = match args["espera"] == true {
+            true => {
+                let mut input = base(&k.decision_field, k.move_value.as_str().into());
+                input[&k.column_field] = col.into();
+                (&k.decide, input)
+            }
+            false => (&k.move_to, base(&k.column_field, col.into())),
+        };
+        add(tool, input, "mover", "a mudança de coluna")?;
     }
     if out.is_empty() {
         return Err("nada a fazer no card: passe a coluna, a resposta ou a decisão".into());
@@ -522,7 +549,8 @@ fn steps<'a>(cfg: &'a Config, args: &Value) -> Res<Vec<Step<'a>>> {
 /// A frase do que foi feito: «Card 12 foi para Pronto para merge».
 pub fn said(args: &Value) -> String {
     let mut parts = Vec::new();
-    if args["texto"].as_str().is_some_and(|t| !t.trim().is_empty()) {
+    if args["decisao"] != "recusar" && args["texto"].as_str().is_some_and(|t| !t.trim().is_empty())
+    {
         parts.push("respondido".to_string());
     }
     match args["decisao"].as_str() {
@@ -530,7 +558,7 @@ pub fn said(args: &Value) -> String {
         Some("recusar") => parts.push("recusado".into()),
         _ => {}
     }
-    if let Some(col) = args["coluna"].as_str() {
+    if let Some(col) = destination(args) {
         parts.push(format!("foi para {col}"));
     }
     let last = parts.pop().unwrap_or_default();
@@ -541,10 +569,15 @@ pub fn said(args: &Value) -> String {
     format!("Card {} {said}", number(&args["card"]))
 }
 
+/// Para onde o card vai: a coluna pedida, ou a que o quadro diz para o voto.
+fn destination(args: &Value) -> Option<&str> {
+    args["coluna"].as_str().or(args["para"].as_str())
+}
+
 /// O destino, para o cartão: de que coluna para qual, e o voto.
 pub fn change_target(args: &Value) -> String {
     let mut out = args["estava"].as_str().unwrap_or("?").to_string();
-    if let Some(col) = args["coluna"].as_str() {
+    if let Some(col) = destination(args) {
         out = format!("{out} → {col}");
     }
     if let Some(d) = args["decisao"].as_str() {
@@ -580,15 +613,39 @@ pub fn change_proposal(cfg: &Config, args: &Value) -> Res<Value> {
     steps(cfg, &out)?;
     let now = look(cfg, &id)?;
     let n = number(&id);
-    if out["coluna"]
-        .as_str()
-        .is_some_and(|c| c.to_lowercase() == now.column.to_lowercase())
-    {
+    let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+    let column = out["coluna"].as_str().map(String::from);
+    if column.as_deref().is_some_and(|c| same(c, &now.column)) {
         return Err(format!("o card {n} já está em «{}»: nada a mover", now.column).into());
     }
-    if out.get("decisao").is_some() && !now.decision.is_null() {
-        return Err(format!("o card {n} já foi decidido: {}", number(&now.decision)).into());
+    // Um card que espera uma pessoa só anda pela decisão: ir para o destino do aprovar ou do recusar é
+    // aprovar ou recusar, e o cartão diz isso.
+    if let Some(c) = column.filter(|_| now.waits && !cfg.cards.decide.is_empty()) {
+        let is = |to: &Option<String>| to.as_deref().is_some_and(|t| same(t, &c));
+        match (is(&now.approve_to), is(&now.send_back_to)) {
+            (true, _) => out["decisao"] = "aprovar".into(),
+            (false, true) => out["decisao"] = "recusar".into(),
+            _ => out["espera"] = true.into(),
+        }
     }
+    // Com voto, quem move é a decisão: a coluna do cartão é a que o quadro diz.
+    if let Some(d) = out["decisao"].as_str().map(String::from) {
+        out.as_object_mut().map(|o| o.remove("coluna"));
+        let to = match d.as_str() {
+            "aprovar" => now.approve_to,
+            _ => now.send_back_to,
+        };
+        if let Some(to) = to {
+            out["para"] = to.into();
+        }
+        if d == "recusar" && out["texto"].is_null() {
+            return Err(format!(
+                "para recusar o card {n}, o quadro pede o que falta: passe em texto"
+            )
+            .into());
+        }
+    }
+    steps(cfg, &out)?;
     out["titulo"] = now.title.into();
     out["estava"] = now.column.into();
     out["decidido"] = now.decision;
@@ -618,12 +675,12 @@ pub fn change(c: &Connection, cfg: &Config, p: &Proposal) -> Res<Done> {
     }
     if now.decision != args["decidido"] {
         return Err(format!(
-            "o card {n} mudou enquanto o cartão esperava: já há uma decisão ({}). Nada foi feito",
-            number(&now.decision)
+            "o card {n} mudou enquanto o cartão esperava: alguém já o decidiu. Nada foi feito"
         )
         .into());
     }
     let mut done: Vec<&str> = Vec::new();
+    let mut args = args.clone();
     for s in &steps {
         let prompt = format!(
             "Você é o escritor de cards do leme. Chame {} uma única vez, com exatamente estes \
@@ -638,10 +695,22 @@ pub fn change(c: &Connection, cfg: &Config, p: &Proposal) -> Res<Done> {
         )
         .and_then(|out| {
             let at = format!("no card {n}");
-            worker::written(&out, None, "o escritor", s.act, s.thing, &at)
+            worker::written(&out, None, "o escritor", s.act, s.thing, &at)?;
+            Ok(out.results)
         });
         match wrote {
-            Ok(_) => done.push(s.thing),
+            Ok(results) => {
+                done.push(s.thing);
+                // A coluna em que o card ficou é a que a escrita devolveu.
+                let column = results
+                    .iter()
+                    .filter_map(|r| whole(cfg, r))
+                    .find_map(|v| v[&cfg.cards.read_column].as_str().map(String::from));
+                if let Some(column) = column.filter(|c| c != was) {
+                    args["para"] = column.into();
+                    args.as_object_mut().map(|o| o.remove("coluna"));
+                }
+            }
             Err(e) if done.is_empty() => return Err(e),
             Err(e) => {
                 return Err(actions::Halt::Unsure(format!(
@@ -652,16 +721,14 @@ pub fn change(c: &Connection, cfg: &Config, p: &Proposal) -> Res<Done> {
             }
         }
     }
-    let said = said(args);
+    let said = said(&args);
     let link = actions::link_from(
         &json!({"url": args["url"]}).to_string(),
-        args,
+        &args,
         &cfg.cards.link_label,
     );
-    let memory = format!(
-        "O operador mandou, e {said}: «{}».",
-        args["titulo"].as_str().unwrap_or("?")
-    );
+    // Sem o título: ele é texto do quadro, e a memória com origem no leme não o leva.
+    let memory = format!("O operador mandou mexer no card: {said}.");
     let said = match remember(c, cfg, p, "leme", &memory) {
         Ok(()) => said,
         Err(e) => format!("{said} (a memória não o gravou: {e})"),
@@ -1046,7 +1113,18 @@ pub mod tests {
             (&mut cfg.cards.comment_field, "body"),
             (&mut cfg.cards.decision_field, "decision"),
             (&mut cfg.cards.approve, "approve"),
-            (&mut cfg.cards.reject, "reject"),
+            (&mut cfg.cards.reject, "send_back"),
+            (&mut cfg.cards.move_value, "move"),
+            (&mut cfg.cards.note_field, "note"),
+            (&mut cfg.cards.waits, "/decision_request"),
+            (
+                &mut cfg.cards.approve_to,
+                "/decision_request/decisions/approve_to",
+            ),
+            (
+                &mut cfg.cards.send_back_to,
+                "/decision_request/decisions/send_back_to",
+            ),
             (&mut cfg.cards.read_title, "title"),
             (&mut cfg.cards.read_column, "column"),
             (&mut cfg.cards.read_decision, "decision"),
@@ -1165,7 +1243,7 @@ pub mod tests {
                 None,
                 "estava em «Em revisão» e agora está em «Feito»",
             ),
-            ("Em revisão", Some("reject"), "já há uma decisão (reject)"),
+            ("Em revisão", Some("reject"), "alguém já o decidiu"),
         ] {
             board(&cfg, "Em revisão", None);
             let (said, ok) = ask(&cfg, "aprova esse", args.clone());
@@ -1180,9 +1258,10 @@ pub mod tests {
             assert!(e.contains(why) && e.ends_with("Nada foi feito"), "{e}");
             assert!(wrote(&cfg).is_empty());
         }
+        // A decisão de uma etapa antiga não impede a desta.
         board(&cfg, "Em revisão", Some("approve"));
         let (said, ok) = ask(&cfg, "aprova esse", args);
-        assert!(!ok && said.contains("já foi decidido"), "{said}");
+        assert!(ok, "{said}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -1240,6 +1319,96 @@ pub mod tests {
         partial.cards.move_to = String::new();
         partial.cards.comment = String::new();
         assert!(tool(&partial).is_none());
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Num card que espera uma pessoa, o quadro não deixa mover: tudo vai pela decisão. Ir para o destino
+    /// do aprovar é aprovar, recusar leva o que falta como nota, e outra coluna é a decisão de mover.
+    #[test]
+    fn a_card_waiting_for_a_person_moves_only_by_the_decision() {
+        use_fake_claude();
+        let cfg = with_changes("cards-espera");
+        let c = db::open(&cfg.db_path()).unwrap();
+        let waiting = json!({"id": 12, "title": "Rodada extra", "column": "Em revisão", "url": "",
+            "decision_request": {"decisions": {"approve_to": "Pronto para merge", "send_back_to": "Em andamento"}}});
+        std::fs::write(cfg.data_dir.join("cerebro/card.json"), waiting.to_string()).unwrap();
+        let proposed = |extra: Value| {
+            let mut args = json!({"card": 12, "ordem": "move o card lá", "motivo": "ele"});
+            args.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            change_proposal(&cfg, &args)
+        };
+        let calls = |a: &Value| -> Vec<(String, Value)> {
+            steps(&cfg, a)
+                .unwrap()
+                .into_iter()
+                .map(|s| (s.tool.rsplit("__").next().unwrap().to_string(), s.input))
+                .collect()
+        };
+        let decide = "decidir_card".to_string();
+
+        let a = proposed(json!({"coluna": "pronto para merge"})).unwrap();
+        assert_eq!(
+            change_target(&a),
+            "Em revisão → Pronto para merge · aprovar"
+        );
+        assert_eq!(
+            calls(&a),
+            [(
+                decide.clone(),
+                json!({"card_id": 12, "decision": "approve"})
+            )]
+        );
+        let a = proposed(json!({"decisao": "recusar", "texto": "falta o teste"})).unwrap();
+        assert_eq!(said(&a), "Card 12 recusado e foi para Em andamento");
+        assert_eq!(
+            calls(&a),
+            [(
+                decide.clone(),
+                json!({"card_id": 12, "decision": "send_back", "note": "falta o teste"})
+            )]
+        );
+        let e = proposed(json!({"decisao": "recusar"})).unwrap_err();
+        assert!(e.to_string().contains("o que falta"), "{e}");
+        let a = proposed(json!({"coluna": "Feito"})).unwrap();
+        assert_eq!(
+            calls(&a),
+            [(
+                decide,
+                json!({"card_id": 12, "decision": "move", "column": "Feito"})
+            )]
+        );
+        let _ = c;
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O card grande não cabe na resposta: o leme lê o arquivo que o aviso do Claude Code indica, e só um
+    /// `tool-results` da própria conta.
+    #[test]
+    fn a_big_card_is_read_from_the_file_the_cli_saved() {
+        let mut cfg = config("cards-grande");
+        cfg.claude_dir = cfg.data_dir.join("conta");
+        let dir = cfg.claude_dir.join("projects/p/s/tool-results");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("r.txt");
+        std::fs::write(&file, r#"{"column":"Feito"}"#).unwrap();
+        for said in [
+            format!(
+                "Error: result (200,138 characters) exceeds maximum allowed tokens. Output has been saved to {}.\nFormat: JSON",
+                file.display()
+            ),
+            format!(
+                "<persisted-output>\nOutput too large (195KB). Full output saved to: {}\n\nPreview",
+                file.display()
+            ),
+        ] {
+            assert_eq!(whole(&cfg, &said).unwrap()["column"], "Feito", "{said}");
+        }
+        let outside = cfg.data_dir.join("fora.txt");
+        std::fs::write(&outside, r#"{"column":"Feito"}"#).unwrap();
+        let said = format!("<persisted-output>\nsaved to: {}\n", outside.display());
+        assert!(whole(&cfg, &said).is_none());
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

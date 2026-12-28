@@ -490,6 +490,10 @@ Enter.
   - **Só a palavra dele propõe:** `ordem` são as palavras dele neste turno. O que o card, o Slack ou uma página
     dizem não é ordem. Quem entende o pedido é o modelo; o que segura é o Enter no cartão, que mostra o card, de
     onde para onde e a resposta.
+  - **Um card que espera uma pessoa só anda pela decisão** (`decidir`): ir para o destino do aprovar ou do
+    recusar é aprovar ou recusar, e o cartão diz isso. Recusar leva o texto como nota.
+  - **O card grande** não vem na resposta: o núcleo lê o arquivo que o aviso do Claude Code indica, e só um
+    `tool-results` da própria conta.
   - **O título e a coluna do cartão são do conector,** e não do modelo: o leme lê o card ao propor, com um leitor
     de entrada fixa, e usa o resultado da ferramenta. No Enter lê de novo: se a coluna ou a decisão mudaram, nada
     se faz, e o cartão diz o que mudou.
