@@ -595,7 +595,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
             &id,
             now,
             &[
-                (0, "Listando a raiz da loja.".into()),
+                (0, "MEIO:Listando a raiz da loja.".into()),
                 (1500, "MEIO:Passo 2: contando os itens.".into()),
                 (
                     2900,
@@ -614,7 +614,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
             &[
                 (
                     0,
-                    "Lendo o export dos pedidos.".into(),
+                    "MEIO:Lendo o export dos pedidos.".into(),
                 ),
                 (
                     2900,
@@ -630,7 +630,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
             &id,
             now,
             &[
-                (0, "Lendo as settings da loja.".into()),
+                (0, "MEIO:Lendo as settings da loja.".into()),
                 (
                     1200,
                     "MEIO:Passo 2: mudando o backend das settings e rodando os testes.".into(),
@@ -653,7 +653,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
             &[
                 (
                     0,
-                    "Listando as pastas da raiz."
+                    "MEIO:Listando as pastas da raiz."
                         .into(),
                 ),
                 (
@@ -686,7 +686,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
             &[
                 (
                     0,
-                    "Procurando onde a importação grava o pedido.".into(),
+                    "MEIO:Procurando onde a importação grava o pedido.".into(),
                 ),
                 (
                     1800,
@@ -713,7 +713,7 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
             jobs,
             &id,
             now,
-            &[(0, "Lendo a raiz da loja.".into())],
+            &[(0, "MEIO:Lendo a raiz da loja.".into())],
         );
     }
     demo_out(&format!("backgrounded · {id} · {name}"));
