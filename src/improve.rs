@@ -412,7 +412,8 @@ pub fn check(rule: &Value, call: &Value) -> Result<(), String> {
     {
         return Err(
             "o push deste trabalho passa pela conferência do leme, e este comando a pularia. \
-                    Rode o push sozinho, sem mexer nela."
+                    Rode o push sozinho, sem mexer nela. Se é só um texto que fala disso, grave-o num \
+                    arquivo e passe o caminho."
                 .into(),
         );
     }
@@ -420,7 +421,8 @@ pub fn check(rule: &Value, call: &Value) -> Result<(), String> {
     if has("gh") || words.iter().any(|w| other(w)) {
         if tool == "PowerShell" || clears || has("PATH") || words.iter().any(|w| other(w)) {
             return Err(
-                "rode o `gh` pelo nome, no Bash e sem mexer no PATH: é nele que o leme confere o que sai"
+                "rode o `gh` pelo nome, no Bash e sem mexer no PATH: é nele que o leme confere o que sai. Se é \
+                     só um texto que fala disso, grave-o num arquivo e passe o caminho."
                     .into(),
             );
         }
@@ -442,14 +444,23 @@ pub fn check(rule: &Value, call: &Value) -> Result<(), String> {
 /// O que um `gh` publica, conferido com os argumentos que ele recebeu de fato: o que está neles, nos arquivos
 /// que citam e na entrada. O que só lê passa. Devolve a entrada, se já a leu, para o `gh` de verdade.
 fn gh(rule: &Value, args: &[String]) -> Result<Option<Vec<u8>>, String> {
-    let noun = args.first().map_or("", String::as_str);
-    let plain = |a: &&String| !a.starts_with('-');
-    let verb = args.iter().skip(1).find(plain).map_or("", String::as_str);
-    const READS: [&str; 9] = [
-        "view", "list", "diff", "checks", "status", "watch", "download", "checkout", "clone",
+    let (noun, more) = command(args);
+    let (verb, _) = command(more);
+    const READS: [&str; 10] = [
+        "view", "list", "diff", "checks", "status", "watch", "download", "checkout", "clone", "get",
     ];
-    const NOUNS: [&str; 7] = ["", "auth", "browse", "help", "search", "status", "version"];
-    if NOUNS.contains(&noun) || noun.starts_with("--") || READS.contains(&verb) && noun != "api" {
+    const NOUNS: [&str; 9] = [
+        "",
+        "auth",
+        "browse",
+        "help",
+        "search",
+        "status",
+        "version",
+        "--version",
+        "--help",
+    ];
+    if NOUNS.contains(&noun) || READS.contains(&verb) && noun != "api" {
         return Ok(None);
     }
     let refused = || {
@@ -459,19 +470,29 @@ fn gh(rule: &Value, args: &[String]) -> Result<Option<Vec<u8>>, String> {
                 .into(),
         )
     };
+    // `-if`, `-dF`: a que leva o texto se esconde atrás da outra.
+    if let Some(a) = args.iter().find(|a| {
+        let letters = a.strip_prefix('-').unwrap_or_default();
+        let run = letters.chars().take_while(char::is_ascii_alphabetic);
+        run.skip(1).any(|c| c.eq_ignore_ascii_case(&'f')) && !letters.starts_with(['f', 'F'])
+    }) {
+        return Err(format!(
+            "escreva separadas as opções e o valor de «{a}», para dar para conferir"
+        ));
+    }
+    let graph = noun == "api" && args.iter().any(|a| a.trim_matches('/') == "graphql");
     match noun {
         "pr" | "issue" | "run" => {}
         "api" if api_reads(args) => return Ok(None),
         "api" => {
-            let all = args.join(" ").to_lowercase();
-            let on = |p: &str| args.iter().any(|a| a.contains(p));
-            let graph = args.iter().any(|a| a.trim_matches('/') == "graphql");
-            let writes = ["commitonbranch", "createref", "updateref", "release"];
-            let fine = match graph {
-                true => !writes.iter().any(|w| all.contains(w)),
-                false => on("/pulls") || on("/issues") || on("/actions/runs"),
+            // `repos/<dono>/<repo>/pulls/…`: o tipo é o quarto pedaço, e não um que apareça no caminho.
+            let routes = args.iter().map(|a| a.trim_start_matches('/'));
+            let mut routes = routes.filter(|a| a.starts_with("repos/")).peekable();
+            let own = |r: &str| {
+                let kind: Vec<_> = r.split('/').skip(3).collect();
+                matches!(kind[..], ["pulls" | "issues", ..] | ["actions", "runs", ..])
             };
-            if !fine {
+            if !graph && (routes.peek().is_none() || !routes.all(own)) {
                 return refused();
             }
         }
@@ -519,8 +540,25 @@ fn gh(rule: &Value, args: &[String]) -> Result<Option<Vec<u8>>, String> {
             None => return Err(format!("«{name}» não é texto, e só texto sai pelo `gh`")),
         }
     }
+    let writes = ["commitonbranch", "createref", "updateref"];
+    let low = text.to_lowercase();
+    if graph && writes.iter().any(|w| low.contains(w)) {
+        return refused();
+    }
     clean(rule, &text)?;
     Ok(typed)
+}
+
+/// O comando de um `gh` e o que vem depois dele, sem o `-R <dono/repo>` que pode vir antes.
+fn command(mut args: &[String]) -> (&str, &[String]) {
+    loop {
+        args = match args {
+            [r, _, more @ ..] if r == "-R" || r == "--repo" => more,
+            [r, more @ ..] if r.starts_with("-R") || r.starts_with("--repo=") => more,
+            [word, more @ ..] => return (word, more),
+            [] => return ("", args),
+        };
+    }
 }
 
 /// Um `gh api` só de leitura: sem campo nenhum, ou só com o GET dito.
@@ -591,6 +629,21 @@ pub fn push(rule: &Value, refs: &str) -> Result<(), String> {
         const LOST: &str = "não li o que ia sair";
         let args = ["rev-list", "--objects", sha, "--not", "--remotes=origin"];
         let list = git(rule, &args, "").ok_or(LOST)?;
+        // O arquivo só renomeado ou copiado não tem conteúdo novo, e não está naquela lista.
+        let names = [
+            "log",
+            "-c",
+            "-z",
+            "--format=",
+            "--name-only",
+            "--diff-filter=d",
+            sha,
+            "--not",
+            "--remotes=origin",
+        ];
+        let names = git(rule, &names, "").ok_or(LOST)?;
+        said += &String::from_utf8_lossy(&names).replace('\0', "\n");
+        said.push('\n');
         let list = String::from_utf8_lossy(&list);
         let list: Vec<(&str, &str)> = list
             .lines()
@@ -687,10 +740,11 @@ fn photo(rule: &Value, name: &str, body: &[u8]) -> Result<(), String> {
 fn clean(rule: &Value, text: &str) -> Result<(), String> {
     let mut bad = listed(rule, text)?;
     let said = flat(text);
-    let mut told: Vec<String> = names(rule)?.into_iter().filter(|n| has(&said, n)).collect();
+    let Told { all, sure } = names(rule)?;
+    let mut told: Vec<String> = all.into_iter().filter(|n| has(&said, n)).collect();
     if !told.is_empty() {
         let public = flat(&main_text(rule));
-        told.retain(|n| !has(&public, n));
+        told.retain(|n| leaks(&said, &public, n, sure.contains(n)));
     }
     bad.extend(told);
     match bad.is_empty() {
@@ -716,7 +770,7 @@ fn listed(rule: &Value, text: &str) -> Result<Vec<String>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("não li a lista do que não pode sair: {e}")),
     };
-    let (low, said) = (text.to_lowercase(), flat(text));
+    let (low, said) = (open(text).to_lowercase(), flat(text));
     let terms = list.lines().map(str::trim);
     let terms = terms.filter(|t| !t.is_empty() && !t.starts_with('#'));
     let found = terms.filter(|t| low.contains(t) || has(&said, spaced(t, false).trim()));
@@ -726,7 +780,38 @@ fn listed(rule: &Value, text: &str) -> Result<Vec<String>, String> {
 /// Um texto em palavras ([`spaced`]), duas vezes: uma separa também na maiúscula do meio e no número
 /// (`mockQuimbaya`, `card48213`), e a outra não.
 fn flat(text: &str) -> String {
+    let text = &open(text);
     spaced(text, true) + &spaced(text, false)
+}
+
+/// Um texto e, de novo, as linhas em que um JSON esconde uma letra (`Uni\u00e3o`) ou gruda a quebra de linha na
+/// palavra (`\nana`), com o que elas dizem.
+fn open(text: &str) -> String {
+    let mut out = String::from(text);
+    for line in text.lines().filter(|l| l.contains('\\')) {
+        out.push('\n');
+        let mut parts = line.split('\\');
+        out += parts.next().unwrap_or_default();
+        for p in parts {
+            let hex = p.strip_prefix('u').and_then(|h| h.get(..4));
+            let letter = hex.and_then(|h| u32::from_str_radix(h, 16).ok());
+            match (letter.and_then(char::from_u32), p.chars().next()) {
+                (Some(c), _) => {
+                    out.push(c);
+                    out += &p[5..];
+                }
+                (None, Some('n' | 'r' | 't')) => {
+                    out.push(' ');
+                    out += &p[1..];
+                }
+                _ => {
+                    out.push(' ');
+                    out += p;
+                }
+            }
+        }
+    }
+    out
 }
 
 /// As palavras de um texto, sem caixa nem acento, com um espaço de cada lado.
@@ -767,27 +852,44 @@ fn has(text: &str, name: &str) -> bool {
         && (text.contains(&format!(" {name} ")) || glued.len() >= 6 && text.contains(&glued))
 }
 
+/// O nome que está em `said` não é público. O que tem cara de nome só é público como palavra inteira:
+/// «Sinatura» não é o «assinatura» da principal, que por sua vez pode sair.
+fn leaks(said: &str, public: &str, name: &str, sure: bool) -> bool {
+    let known = |w: &str| public.contains(&format!(" {w} "));
+    let glued = name.replace(' ', "");
+    let there = || {
+        said.contains(&format!(" {name} "))
+            || said.split(' ').any(|w| w.contains(&glued) && !known(w))
+    };
+    !known(name) && (sure || !has(public, name)) && there()
+}
+
 /// O que veio do operador e não pode sair: toda palavra da cena e do que ele disse ao trabalho; e, do que mais
 /// a janela mostrava, do briefing e dos repositórios, a que tem cara de nome. A palavra da frase que ele
 /// aprovou no cartão pode sair, porque é o próprio pedido, a não ser que tenha cara de nome.
-fn names(rule: &Value) -> Result<HashSet<String>, String> {
+fn names(rule: &Value) -> Result<Told, String> {
     let read = |k: &str| {
         std::fs::read_to_string(rule[k].as_str().unwrap_or_default())
             .map_err(|_| "não li o registro da cena para comparar com o que ia sair")
     };
-    let contract = read("contrato").unwrap_or_default();
-    let contract: Value = serde_json::from_str(&contract).unwrap_or_default();
+    let contract: Value = serde_json::from_str(&read("contrato")?)
+        .map_err(|_| "não li o que o operador disse ao trabalho para comparar com o que ia sair")?;
     let mut told = Told::default();
     told.take(&read("cena")?, true);
     told.take(&strings(&contract["palavras"]), true);
-    told.take(&read("briefing")?, false);
     told.take(&strings(&rule["vista"]), false);
     told.take(&strings(&rule["repos"]), false);
     let asked = flat(rule["frase"].as_str().unwrap_or_default());
+    // «O botão Silenciar»: o rótulo que o pedido manda escrever, se nada além da frase diz que é um nome.
+    let words: Vec<&str> = asked.split_whitespace().collect();
+    let label = |w: &&[&str]| ["botao", "menu", "aba"].contains(&w[0]) && !told.sure.contains(w[1]);
+    let labels: HashSet<&str> = words.windows(2).filter(label).map(|w| w[1]).collect();
+    told.take(&read("briefing")?, false);
+    told.sure.retain(|n| !labels.contains(n.as_str()));
     let own = flat(rule["proprio"].as_str().unwrap_or_default());
-    let Told { mut all, sure } = told;
+    let Told { all, sure } = &mut told;
     all.retain(|n| !own.contains(&format!(" {n} ")) && (sure.contains(n) || !has(&asked, n)));
-    Ok(all)
+    Ok(told)
 }
 
 /// As palavras de um registro, na forma de [`flat`], e as que com certeza são nome.
@@ -943,7 +1045,7 @@ mod tests {
         std::fs::write(clone.join("icon.png"), b"\x89PNG velho").unwrap();
         std::fs::write(
             clone.join("a.rs"),
-            "// O Slack e o Portal, com a tecla Enter. O porto é seguro, e o cartão de um card não faz nada\n",
+            "// O Slack e o Portal, com a tecla Enter e a assinatura. O porto é seguro, e o cartão de um card não faz nada\n",
         )
         .unwrap();
         ok(&clone, &["add", "."]);
@@ -978,16 +1080,20 @@ mod tests {
             &scene,
             "Operador: o card 48213 da Quimbaya no Portal não recolhe, vi com a Doralice \
              (doralice@quimbaya.test) em https://portal.quimbaya.test/x. Enter não faz nada. É da União, da \
-             Porto Seguro, da XP e da zurique. Silenciar em 1366 também não",
+             Porto Seguro, da XP, da Sinatura, da zilda e da zurique. Silenciar em 1366 também não",
         )
         .unwrap();
-        std::fs::write(&brief, "Silenciar um aviso em 1366 passa a recolher.").unwrap();
+        std::fs::write(
+            &brief,
+            "Silenciar um aviso em 1366 passa a recolher, com o botão Agrupar.",
+        )
+        .unwrap();
         let pics = cfg.data_dir.join(crate::images::DIR);
         std::fs::create_dir_all(&pics).unwrap();
         std::fs::write(pics.join("1-0.png"), b"\x89PNG a foto").unwrap();
         let task = cfg.data_dir.join("trabalho_x.json");
         let args = json!({"pasta": clone, "repo": "dona/remo",
-            "texto": "Silenciar um aviso em 1366 passa a recolher."});
+            "texto": "Silenciar um aviso em 1366 passa a recolher, com o botão Agrupar."});
         arm(&cfg, exe, &task, &args, [&brief, &scene]).unwrap();
         let mut talk = crate::contract::Contract::new("x", &Value::Null);
         talk.palavras.push("o caso da Genoveva é igual".into());
@@ -1028,6 +1134,7 @@ mod tests {
         for fine in [
             "// O Portal de Exemplo recolhe com o Enter, no acme/loja, card 12\n",
             "// Silenciar, silenciado: 1366 px. Porto e seguro\n",
+            "// a assinatura; o botão Agrupar\n",
         ] {
             assert_eq!(code(fine), Ok(()), "{fine}");
         }
@@ -1054,6 +1161,9 @@ mod tests {
             "fn casa_rosa() {}",
             "// Valdirene",
             "// Genoveva",
+            "// Sinatura",
+            "{\"a\": \"Uni\\u00e3o\"}",
+            "{\"a\": \"x\\nzilda\"}",
         ] {
             assert!(code(&format!("{leak}\n")).is_err(), "{leak}");
         }
@@ -1108,6 +1218,11 @@ mod tests {
             commit(file, body, more);
             assert!(out(to).is_err(), "{what} saiu");
         }
+        // Só o nome é novo: o conteúdo a principal já tem.
+        ok(&clone, &["reset", "-q", "--hard", &base]);
+        ok(&clone, &["mv", "a.rs", "doralice.rs"]);
+        ok(&clone, &["commit", "-qm", "x"]);
+        assert!(out(to).unwrap_err().contains("doralice"));
         // Dizer ao git que o arquivo é binário não o esconde.
         commit("b.txt", b"da Quimbaya\n", &["-m", "x"]);
         std::fs::write(clone.join(".gitattributes"), "*.txt -diff\n").unwrap();
@@ -1120,9 +1235,14 @@ mod tests {
         ok(&clone, &["commit", "-qam", "fix: x"]);
         let why = out(to).unwrap_err();
         assert!(why.contains("«quimbaya»"), "{why}");
-        // Sem o registro para comparar, nada sai.
-        std::fs::remove_file(cfg.data_dir.join("cena.md")).unwrap();
-        assert!(out(to).unwrap_err().contains("registro"));
+        // Sem um registro para comparar, nada sai.
+        assert_eq!(code("// a lista\n"), Ok(()));
+        for paper in ["trabalho_x.contrato.json", "cena.md"] {
+            let (at, aside) = (cfg.data_dir.join(paper), cfg.data_dir.join("fora"));
+            std::fs::rename(&at, &aside).unwrap();
+            assert!(out(to).unwrap_err().contains("registro"), "{paper}");
+            std::fs::rename(&aside, &at).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -1154,6 +1274,8 @@ mod tests {
         let good = file("bom.md", b"A lista recolhe");
         let bad = file("ruim.md", b"Como a Quimbaya pediu");
         let pic = file("a.png", b"\x89PNG\xff a foto");
+        let tag = file("tag.graphql", b"mutation { createRef }");
+        let json = file("c.json", br#"{"body": "pedido da Uni\u00e3o"}"#);
         let call = |args: &[&str]| {
             let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
             gh(&rule, &args).map(|_| ())
@@ -1181,6 +1303,15 @@ mod tests {
             ],
             &["pr", "create", "--title", "feat: x", "--body-file", &good],
             &["pr", "comment", "12", &format!("-F{good}")],
+            &["-R", "dona/remo", "pr", "view", "quimbaya"],
+            &["config", "get", "git_protocol"],
+            &["pr", "comment", "12", "--body", "- refaz a lista"],
+            &[
+                "api",
+                "graphql",
+                "-f",
+                "query={ x { latestRelease { name } } }",
+            ],
             &[
                 "api",
                 "repos/dona/remo/issues/1/comments",
@@ -1258,6 +1389,20 @@ mod tests {
             &["gist", "create", &pic],
             &["release", "create", "v9.9.9", "--generate-notes"],
             &["workflow", "run", "release.yml"],
+            &["--repo", "dona/remo", "pr", "create", "--title", "Quimbaya"],
+            &["-Rdona/remo", "pr", "create", "--title", "Quimbaya"],
+            &["--repo=dona/remo", "release", "create", "v9.9.9"],
+            &["pr", "--title", "view", "create", "--body", "Quimbaya"],
+            &["pr", "create", "--title", "x", &format!("-dF{bad}")],
+            &["api", "repos/dona/remo/issues/1/comments", "-if", "body=x"],
+            &[
+                "api",
+                "repos/dona/remo/contents/pulls",
+                "-f",
+                "content=eA==",
+            ],
+            &["api", "graphql", "-F", &format!("query=@{tag}")],
+            &["api", "repos/dona/remo/issues/1/comments", "--input", &json],
         ] {
             assert!(call(leak).is_err(), "{leak:?}");
         }

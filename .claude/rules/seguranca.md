@@ -243,8 +243,8 @@ leme». O repositório é público, e a conversa que explica o pedido não é.
 - **A trava não é o briefing.** Quem diz que ela vale é a pasta, na hora de começar. São dois pontos, e nos dois
   ela vê o que sai de fato, venha de que comando ou programa vier:
   - **o `pre-push` do git** (`improve::push`), ligado por `core.hooksPath` no ambiente da sessão: lê cada commit,
-    nome e arquivo que o remoto não tem, inteiros (também o que um commit seguinte apaga e o que o git acha
-    binário), e o nome da branch. Tag, arquivo que não é texto nem imagem e imagem nova fora de `docs/` não vão;
+    nome e arquivo que o remoto não tem, inteiros (também o que um commit seguinte apaga, o que o git acha
+    binário e o nome de um arquivo só renomeado), e o nome da branch. Tag, arquivo que não é texto nem imagem e imagem nova fora de `docs/` não vão;
   - **um `gh` do leme na frente do verdadeiro** (`improve::gh`): recebe os argumentos depois do shell, com os
     arquivos que eles citam e a entrada. O que só lê passa. O que publica é só `pr`, `issue`, `run` e, na API, os
     PRs, as issues e as execuções: release, gist, workflow e conteúdo de arquivo são recusados. Quem o põe no PATH
@@ -254,12 +254,14 @@ leme». O repositório é público, e a conversa que explica o pedido não é.
     `gh`, a API por `curl`, um conector do GitHub que escreve, e qualquer `gh` sem aquela prova.
 - **O que não sai:** um termo do `proibidos.txt`; o que está na conversa, no que o operador disse ao trabalho, na
   janela que a foto pode mostrar (as últimas mensagens, os trabalhos, os PRs), no briefing ou no `repos.toml`, e
-  que a principal do repositório nunca teve; e a foto do operador. A comparação ignora caixa e acento, e acha o
-  nome colado a outra palavra. A palavra da frase que ele aprovou no cartão pode sair, se não tem cara de nome.
-  Na dúvida (o registro sumiu, o prazo estourou, o leme saiu do lugar), nada sai.
+  que a principal do repositório nunca teve; e a foto do operador. A comparação ignora caixa e acento, abre
+  o `\u00e3` de um JSON e acha o nome colado a outra palavra. O que tem cara de nome só é público se a principal
+  o tem como palavra inteira («Sinatura» não é o «assinatura» de lá). A palavra da frase que ele aprovou no
+  cartão pode sair, se não tem cara de nome ou é o rótulo de um botão, menu ou aba que só ela cita. Na dúvida (um
+  registro sumiu, o prazo estourou, o leme saiu do lugar), nada sai.
 - **O que ela não vê:** o que está escrito dentro de uma imagem nova, e a foto do operador recortada ou salva de
   novo; a palavra comum que é nome de alguém e que a principal já tem («Ana», «Vale»), que por isso vai no
-  `proibidos.txt`; e quem quiser driblá-la de propósito. No Windows, o `gh` do leme na frente do verdadeiro
+  `proibidos.txt`; o nome em minúsculas que só a janela mostrava, fora da cena; e quem quiser driblá-la de propósito. No Windows, o `gh` do leme na frente do verdadeiro
   ainda não foi provado: sem a prova da sessão, o `gh` é recusado.
 
 ## Liberar uma pasta (`src/trust.rs`)

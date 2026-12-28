@@ -47,9 +47,10 @@ fn the_real_gh_only_gets_what_may_leave() {
     std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(dir.join("cena.md"), "Operador: o caso da Quimbaya").unwrap();
     std::fs::write(dir.join("brief.md"), "A lista recolhe").unwrap();
+    std::fs::write(dir.join("contrato.json"), "{}").unwrap();
     let rule = dir.join("regra.json");
     let body = json!({"clone": dir, "frase": "A lista recolhe", "cena": dir.join("cena.md"),
-        "briefing": dir.join("brief.md"), "vista": "", "repos": [], "proprio": "dona/remo",
+        "briefing": dir.join("brief.md"), "contrato": dir.join("contrato.json"), "vista": "", "repos": [], "proprio": "dona/remo",
         "ganchos": hooks, "proibidos": dir.join("nada"), "imagens": dir.join("nada")});
     std::fs::write(&rule, body.to_string()).unwrap();
     let run = |what: &str, args: &[&str], typed: &str| {
