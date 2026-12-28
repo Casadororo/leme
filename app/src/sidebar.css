@@ -23,7 +23,7 @@ button.frente:hover { color: var(--fg); background: color-mix(in srgb, var(--fg)
 .item { position: relative; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0 10px; min-height: 31px; padding: 6px 6px 6px 10px; border-radius: 7px; }
 .item:hover { background: color-mix(in srgb, var(--fg) 5%, transparent); }
 .item.escolhido { background: color-mix(in srgb, var(--fg) 8%, transparent); }
-.item > .marca { margin-top: 1.5px; }
+.item > .marca { margin-top: 1.5px; pointer-events: none; }
 .item > .ponto { margin: 6px 4px 0; }
 .item b { font-weight: 450; font-size: var(--t-s); line-height: 19px; }
 .item .tempo { line-height: 19px; }
