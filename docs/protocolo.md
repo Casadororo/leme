@@ -12,7 +12,8 @@ Vale para o trabalho num repositório, a análise, a pesquisa e a conversa princ
    edita.
 2. O agente fala com o leme por ferramentas, com formato conferido na hora. O texto livre continua ao
    vivo, só para você ler.
-3. Toda vez que para, o agente entrega: a resposta para você e, item por item, o estado e a prova.
+3. Toda vez que para, o agente entrega, item por item, o estado e a prova. É um recibo para a máquina; o
+   que você lê é a última mensagem dele.
 4. Um revisor, que só lê, abre as provas e compara com as suas palavras.
 5. Falta algo que o agente consegue fazer? O leme devolve a ele. Falta algo que só você decide? O leme
    pergunta, com a recomendação dele.
@@ -22,11 +23,10 @@ Vale para o trabalho num repositório, a análise, a pesquisa e a conversa princ
 | Canal | O que leva | Quem usa |
 |:-|:-|:-|
 | Ferramenta do leme (MCP) | o que decide o estado do pedido: a entrega, o impedimento, a pergunta | o núcleo |
-| Texto livre, ao vivo | o que se lê enquanto o agente trabalha, com o plano e o passo de agora | você |
+| Texto livre, ao vivo | a linha do que ele faz agora e a resposta dele a você | você |
 
 Os dois saem na mesma vez, e um não atrasa o outro (medido: o texto começa em ~5 s, a entrega chega em
-~7 s). O núcleo nunca tira o estado de um item do texto livre, salvo quando a entrega falta. O plano («Plano:»,
-«Passo 2:») continua vindo dele, como hoje: é andamento, e não resultado.
+~7 s). O núcleo nunca tira o estado de um item do texto livre, salvo quando a entrega falta.
 
 ## O pedido
 
@@ -72,7 +72,6 @@ um id; o agente não os escreve.
 
 ```json
 {
-  "resposta": "Revisei o export e achei dois defeitos: …",
   "itens": [
     { "id": 1, "estado": "feito", "prova": "relatorios/export.py: a data sai em mês/dia/ano" },
     { "id": 2, "estado": "nao_feito", "falta": "a base de homologação está ocupada" },
@@ -89,8 +88,8 @@ um id; o agente não os escreve.
 }
 ```
 
-- **`resposta`** é o que você lê, inteira. É obrigatória, porque duas vezes nas provas o agente declarou
-  um texto que não tinha escrito. Na conversa principal ela não existe: lá a resposta é o texto ao vivo.
+- **A entrega não leva a resposta.** Você lê a mensagem que o agente escreve depois dela, do jeito dele. O
+  revisor recebe essa mensagem junto, e cobra o que ela diz trazer e não traz.
 - **`estado`** de cada item: `feito` ou `nao_se_aplica` (com a prova ou o motivo), `em_parte` ou
   `nao_feito` (com o que falta).
 - **`decisao`**: a pergunta, as opções com o efeito de cada uma e a recomendação. Só para o que é seu.
@@ -107,8 +106,8 @@ O agente parar não quer dizer que o pedido acabou.
 | rodando | em andamento | rodando |
 | parado | conferindo, ou esperando algo que passa sozinho | rodando, com uma linha: «conferindo», «espera a base liberar; tenta às 14:10» |
 | parado | completo | pronto |
-| parado | em parte, depois de o leme insistir | «Pronto em parte», com o que ficou de fora e por quê |
-| parado | feito, com item sem como conferir | pronto, com a linha do que o leme não conferiu |
+| parado | em parte, depois de o leme insistir | «Pronto em parte», com o item que falta na lista do pedido |
+| parado | feito, com item sem como conferir | pronto |
 | parado | precisa de você | precisa de você, com a pergunta |
 | caiu | falhou | falhou, com o motivo |
 | parado por você | cancelado | parado |
@@ -122,10 +121,11 @@ Uma por entrega, nunca uma por passo. O revisor é uma sessão do leme que só l
 recebe as suas palavras, os itens, a entrega e o que o leme viu o agente fazer: os comandos, com o fim da
 saída de cada um, e as chamadas aos conectores, com o começo da resposta. O card que o sistema respondeu
 estar em pronto é prova; o que o agente diz ter feito não é. Devolve, para cada item, `confirmado`, `falta`
-ou `sem_como_conferir`, e uma saída (abaixo). O `sem_como_conferir` não conta como confirmado: o pedido não
-fecha como completo, e a resposta que chega a você diz, numa linha do leme, qual item ele não conferiu e
-por quê («não conferi se o e-mail chegou: o leme não lê essa caixa»). Também não gasta uma volta, porque
-o agente não tem como resolver. As saídas:
+ou `sem_como_conferir`, e uma saída (abaixo). O `sem_como_conferir` não é defeito do trabalho: fica no
+registro, não gasta uma volta e não aparece na conversa. A conferência nunca fala com você.
+
+O item que já chegou a você fecha: o pedido seguinte é conferido sozinho, e o que ficou de fora só volta se
+ele o citar. As saídas:
 
 - **completo**: todo item confirmado, e a resposta chega a você.
 - **volta**: o agente consegue fazer o que falta. O leme devolve a ele só os itens que faltam e o que o
@@ -141,7 +141,7 @@ que não é autorização nova e não aprova nada por você. O que o revisor viu
 ordem. As permissões da sessão são as mesmas.
 
 **A volta para** depois de 2, ou antes, se a anterior não mudou nada (os mesmos itens faltando, os
-mesmos commits e arquivos). Aí o pedido fica «em parte» e a resposta diz o que falta.
+mesmos commits e arquivos). Aí o pedido fica «em parte», e quem diz o que falta é o agente.
 
 **A sua mensagem no meio** entra nas palavras do pedido e zera os dois tetos, porque muda o que se sabe.
 Depois do resultado, a conversa segue sem cobrança: uma pergunta se responde como hoje, e só uma vez em
@@ -159,7 +159,7 @@ espera o tempo dito, de 2 a 60 minutos, e tenta de novo, até 6 vezes. Depois di
 | **Ausente mesmo assim** (o agente recusou ou caiu) | «sem entrega»: o revisor lê o texto final, e nada conta como feito sem ele ver |
 | **Repetido**: a mesma entrega duas vezes | o mesmo recibo, sem duplicar; se o conteúdo mudou, vale a última da vez |
 | **Atrasado**: chega de uma vez que já fechou | fica no registro e não muda o estado |
-| **A conferência não rodou** (teto, erro) | vale o que o próprio agente disse que falta; o resto chega marcado como não conferido |
+| **A conferência não rodou** (teto, erro) | vale o que o próprio agente disse que falta; o resto fica marcado como não conferido na lista |
 | **O limite de uso acabou** na hora de conferir | o leme espera, como no impedimento que passa sozinho, e confere quando ele volta |
 | **O leme fechou no meio** | ao abrir, retoma do arquivo: confere a entrega que chegou, ou a espera que venceu |
 | **Agente preso num pedido do próprio Claude Code** (permissão, servidor do projeto a aprovar) | o leme diz a você o que ele espera, e nunca aprova no seu lugar |

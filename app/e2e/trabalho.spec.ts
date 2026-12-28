@@ -172,10 +172,10 @@ test('o pedido conferido: o leme devolve o que falta e só então traz o resulta
     await expect(items.locator('li.falta')).toHaveCount(1)
     await expect(items.locator('li').nth(1)).toContainText('a base de homologação está ocupada')
     await expect(page.locator('.event').filter({ hasText: 'trabalho terminou' })).toHaveCount(0)
-    // Na conversa dele: o que o leme devolveu, uma vez, e o resultado com o que ficou de fora.
+    // Na conversa dele, nada da conferência: só o que o trabalho disse, com o que ele não fez.
     await result.getByRole('button', { name: 'Abrir' }).click()
-    await expect(sheet.locator('.nota').filter({ hasText: 'O leme conferiu e devolveu o que falta' })).toHaveCount(1)
-    await expect(sheet.locator('.text').last()).toContainText('O que ficou de fora:')
+    await expect(sheet.getByText(/O leme conferiu|consegui conferir|não conferi|O que ficou de fora/)).toHaveCount(0)
+    await expect(sheet.locator('.resposta .text').last()).toContainText('a base de homologação está ocupada')
     await expect(sheet.locator('header p')).toHaveText(/levou .*, pronto em parte/)
   } finally {
     await close()

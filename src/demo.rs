@@ -351,32 +351,30 @@ fn demo_play(demo_dir: &Path, jobs: &Path, id: &str, now: i64) {
         return;
     };
     let mut rest = String::new();
-    for line in body.lines() {
+    let total = body.lines().count();
+    for (k, line) in body.lines().enumerate() {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             continue;
         };
         let at = v["at"].as_i64().unwrap_or(0);
         let text = v["text"].as_str().unwrap_or_default();
         if now >= at {
+            // A última fala vem depois da entrega, como no de verdade; salvo quando é uma pergunta.
+            if k + 1 == total && !jobs.join(format!("{id}.pergunta")).exists() {
+                demo_deliver(jobs, id);
+            }
             demo_tell(demo_dir, jobs, id, text);
         } else {
             rest.push_str(line);
             rest.push('\n');
         }
     }
-    let last = body.lines().last().filter(|_| rest.is_empty());
     let _ = std::fs::write(&path, rest);
-    // A última fala é a entrega, salvo quando é uma pergunta ao operador.
-    if let Some(v) = last.and_then(|l| serde_json::from_str::<Value>(l).ok())
-        && !jobs.join(format!("{id}.pergunta")).exists()
-    {
-        demo_deliver(jobs, id, v["text"].as_str().unwrap_or_default());
-    }
 }
 
-/// O trabalho do demo entrega ao leme como o de verdade (`contract.rs`): a última fala, com todo item
+/// O trabalho do demo entrega ao leme como o de verdade (`contract.rs`): todo item
 /// feito, menos o que depende da «base de homologação», que segue ocupada.
-fn demo_deliver(jobs: &Path, id: &str, text: &str) {
+fn demo_deliver(jobs: &Path, id: &str) {
     let Ok(task) = std::fs::read_to_string(jobs.join(format!("{id}.contrato"))) else {
         return;
     };
@@ -392,7 +390,7 @@ fn demo_deliver(jobs: &Path, id: &str, text: &str) {
             false => json!({"id": i.id, "estado": "feito", "prova": "está na resposta"}),
         })
         .collect();
-    let _ = crate::contract::deliver(task, c.vez, &json!({"resposta": text, "itens": items}));
+    let _ = crate::contract::deliver(task, c.vez, &json!({"itens": items}));
 }
 
 fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
