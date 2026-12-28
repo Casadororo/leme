@@ -166,7 +166,8 @@ núcleo, com teste.
   - **A etapa seguinte de um pedido** (`agents::next_stage`) abre um trabalho sem turno novo, com o que o
     operador já pediu: os itens dela foram gravados quando o primeiro trabalho começou, o briefing leva o
     pedido dele e nada que o trabalho anterior escreveu, a permissão é a que o pedido deu e ele não tirou
-    depois, e a pasta se confere de novo. Com uma pergunta, um «não» ou um «espera» dele na conversa do
+    depois (só o merge do PR que ele abrir: bypass e deploy não passam adiante), e a pasta se confere de novo.
+    Parado o anterior, ou com uma fala dele ainda por ler, nada começa. Com uma pergunta, um «não» ou um «espera» dele na conversa do
     trabalho, ou numa melhoria do leme, ela não começa sozinha. Cada etapa, a que começou e a que não, vai ao
     log de ações. Fica aberto: um «não» dito na conversa principal, que o modelo não repassar ao trabalho com
     `dizer_ao_trabalho`, não a segura.
