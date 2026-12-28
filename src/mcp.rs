@@ -701,8 +701,8 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
         }
         "comecar_trabalho" => {
             // T1: só quando o operador pediu (`order::work`); a ideia do leme nunca vira cartão. Direto
-            // com a conversa limpa; com texto de terceiros nela, cartão e Enter: o briefing é o cérebro que
-            // escreve. O que um impedimento de fora segura espera no cartão (`.claude/rules/seguranca.md`).
+            // com a conversa limpa; com texto de terceiros nela, só a ordem completa dele (`order::his`), e o
+            // resto é cartão. O que um impedimento de fora segura espera no cartão (`.claude/rules/seguranca.md`).
             let t = actions::require_turn(cfg)?;
             return crate::order::work(cfg, &t, args);
         }

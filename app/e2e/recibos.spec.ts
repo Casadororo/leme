@@ -18,7 +18,11 @@ test('o recibo segue o que nasceu da mensagem: o trabalho anda e termina, o cart
     await say(page, 'começa um trabalho na loja para contar os arquivos da raiz')
     const job = mine(page, 'contar os arquivos').getByTestId('recibo')
     await expect(job).toHaveText('virou trabalho', { timeout: 20_000 })
+    // Enquanto anda, a própria mensagem tem o «Parar»; terminado, ele sai.
+    const stop = mine(page, 'contar os arquivos').getByRole('button', { name: /^parar o trabalho/ })
+    await expect(stop).toBeVisible()
     await is(row(page, 'trabalho'), 'pronto', 30_000)
+    await expect(stop).toHaveCount(0)
     await expect(job).toHaveText('pronto')
     await job.click()
     await expect(page.getByTestId('ficha')).toBeVisible()
@@ -227,6 +231,17 @@ test('o recibo do cartão feito diz o que aconteceu', () => {
   expect(said('envio', 'Enviado', 'Ana Lima')).toBe('enviado para Ana Lima')
   expect(said('card', 'Card criado', 'Loja › Entrada')).toBe('card criado')
   expect(said('trabalho', 'Subiu', 'acme/loja')).toBe('virou trabalho')
+})
+
+test('a mensagem que abriu vários trabalhos leva cada um para o seu «Parar»', () => {
+  const chat = [
+    { t: 'mine', text: 'arruma o frete e o rodapé', id: uuid(1), images: [], ws: '' },
+    { t: 'fate', id: uuid(1), fate: 'trabalho', note: '', to: ['trabalho:1', 'trabalho:2'] },
+  ].reduce((c, o) => step(c, o as never), empty)
+  const task = (id: string) => ({ id, kind: 'trabalho', title: id, state: 'rodando', stop: '/parar', ended_at: null })
+  const tasks = { 'trabalho:1': task('trabalho:1'), 'trabalho:2': task('trabalho:2') } as never
+  const receipt = receipts(chat.items, { ...chat, tasks }).get(uuid(1))
+  expect([receipt?.say, receipt?.jobs?.map((j) => j.id)]).toEqual(['virou 2 trabalhos', ['trabalho:1', 'trabalho:2']])
 })
 
 test('a resposta que entra no meio da conversa não move a linha que se lê, acima nem abaixo dela', async () => {

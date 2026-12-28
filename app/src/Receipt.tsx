@@ -9,7 +9,10 @@ import type { Task } from './protocol/Task'
 import { look, share } from './tasks'
 
 /** `t`: a tarefa que nasceu, com o sinal dela. `card`: o clique leva a ele. `again`: a mensagem que se pode repetir. */
-export type Receipt = { say: string; icon?: string; tone?: 'ok' | 'espera' | 'erro'; t?: Task; card?: number; test?: string; again?: string }
+export type Receipt = { say: string; icon?: string; tone?: 'ok' | 'espera' | 'erro'; t?: Task; card?: number; test?: string; again?: string; /** Os vários trabalhos da mensagem. */ jobs?: Task[] }
+
+/** O trabalho começa sem cartão: enquanto anda, um clique na própria mensagem para. */
+const stoppable = (t: Task) => t.kind === 'trabalho' && !!t.stop && t.ended_at === null
 
 const FEMALE = ['pesquisa', 'analise', 'mensagem', 'versao']
 const NAME: Record<string, string> = { analise: 'análise', versao: 'versão' }
@@ -51,7 +54,7 @@ function of(f: Fate, c: Known, cards: Map<string, Card>): Receipt | null {
       const born = f.to.filter((id) => !id.startsWith('proposta:'))
       if (born.length > 1) {
         const kinds = new Set(born.map(kindOf))
-        return { say: `virou ${count(born.length, kinds.size === 1 ? [...kinds][0] : 'tarefa')}`, icon: 'seta' }
+        return { say: `virou ${count(born.length, kinds.size === 1 ? [...kinds][0] : 'tarefa')}`, icon: 'seta', jobs: mine }
       }
       const t = mine[0]
       return t ? { say: stands(t), t } : { say: `virou ${NAME[kindOf(born[0] ?? '')] ?? (kindOf(born[0] ?? '') || 'trabalho')}`, icon: 'seta' }
@@ -114,15 +117,29 @@ export function Stub({ r, open, go, again }: { r: Receipt; open: (line: string) 
   )
   const what = { className: `recibo ${r.tone ?? ''}`, 'data-testid': r.test ?? 'recibo' }
   if (t?.open || card !== undefined) {
-    return (
+    const stub = (
       <button {...what} title={t?.title} onClick={() => (t?.open ? open(t.open) : go({ k: 'card', id: String(card) }))}>
         {body}
       </button>
+    )
+    if (!t || !stoppable(t)) return stub
+    return (
+      <span className="recibo com-parar">
+        {stub}
+        <button className="link" aria-label={`parar o trabalho ${t.title}`} onClick={() => open(t.stop!)}>
+          Parar
+        </button>
+      </span>
     )
   }
   return (
     <span {...what}>
       {body}
+      {r.jobs?.filter(stoppable).map((j) => (
+        <button key={j.id} className="link" aria-label={`parar o trabalho ${j.title}`} onClick={() => open(j.stop!)}>
+          Parar «{j.title}»
+        </button>
+      ))}
       {r.again && (
         <button className="link" onClick={() => again(r.again!)}>
           Tentar de novo
