@@ -2343,7 +2343,8 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     let done = missing.is_empty() && c.antes.iter().chain(&fresh).all(|i| i.state != "falhou");
     let left = c.later();
     // Com uma fala dele ainda por ler, quem decide é a vez que a ler: a etapa continua para depois.
-    let unread = tasks::told(path).iter().any(|t| t.read.is_none());
+    let unread = (tasks::told(path).iter())
+        .any(|t| t.from.is_none() && t.read.is_none() && t.error.is_none());
     if done
         && !unread
         && let Some(first) = left.first()
@@ -2352,7 +2353,7 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
             .and_then(|d| d.decisao.as_ref())
             .map(|q| q.pergunta.as_str()));
         // Um «não» dele no meio do caminho pode ser sobre as etapas de depois.
-        let back = since(&c).any(|w| crate::order::holds_back(w));
+        let back = since(&c).any(|w| crate::order::holds_back(&w));
         let args = next_stage(&c);
         let name = first.label.trim_end_matches('.').to_string();
         let mut began = String::new();
@@ -2374,8 +2375,18 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
             }
             let jobs = tasks::all(cfg).len();
             // O leme diz como foi o começo, que nem sempre é «comecei»; sem tarefa, não há o que acompanhar.
-            match launch(cfg, &args) {
-                Ok(said) if tasks::all(cfg).len() > jobs => {
+            let outcome = launch(cfg, &args);
+            // Gravado na hora, mesmo que ele tenha falado nesse meio e a vez tenha mudado: senão o fim
+            // seguinte daria a etapa por não começada, e ela rodaria duas vezes.
+            let born = tasks::all(cfg).len() > jobs;
+            contract::edit(path, |now| {
+                now.abrindo = false;
+                if born {
+                    now.depois.clear();
+                }
+            })?;
+            match outcome {
+                Ok(said) if born => {
                     began = said;
                     None
                 }
@@ -2458,9 +2469,14 @@ fn skipped(cfg: &Config, path: &Path, c: &Contract) -> Vec<String> {
 const STAGE: &str = "\n\n## A etapa deste trabalho\n\n";
 
 /// O que o operador disse na conversa do trabalho, depois do pedido. A frase de «Pedir o que falta» é do núcleo,
-/// com os nomes dos itens, que o modelo escreveu: não conta.
-fn since(c: &Contract) -> impl Iterator<Item = &String> {
-    (c.palavras.iter().skip(1)).filter(|w| !w.starts_with(tasks::REST))
+/// com os nomes dos itens, que o modelo escreveu: não conta, mas o que ele digitou junto dela conta.
+fn since(c: &Contract) -> impl Iterator<Item = String> {
+    c.palavras.iter().skip(1).filter_map(|w| {
+        let his: Vec<&str> = (w.split("\n\n"))
+            .filter(|p| !p.starts_with(tasks::REST))
+            .collect();
+        Some(his.join("\n\n")).filter(|w| !w.is_empty())
+    })
 }
 
 /// Com o que abrir o trabalho da próxima etapa: o mesmo pedido, só com o que ainda falta dele.
@@ -2487,7 +2503,7 @@ fn next_stage(c: &Contract) -> Value {
     );
     // O que ele disse depois do pedido, na conversa de cada etapa, continua valendo nas seguintes.
     let mut said: Vec<String> = serde_json::from_value(a["ditas"].clone()).unwrap_or_default();
-    said.extend(since(c).cloned());
+    said.extend(since(c));
     if !said.is_empty() {
         let all = said.join("\n\n");
         text += &format!("\n\nDepois do pedido, ele disse:\n\n{all}");
@@ -4735,6 +4751,14 @@ mod tests {
             let one = json!({"id": 1, "estado": state, "prova": "a branch", "falta": "metade"});
             let turn = contract::load(&path).unwrap().vez;
             contract::deliver(&path, turn, &json!({"itens": [one]})).unwrap();
+            if then == "PERDIDA" {
+                let lost = Told {
+                    text: then.into(),
+                    error: Some("ele não a recebeu".into()),
+                    ..Told::default()
+                };
+                tasks::heard_as(&path, lost).unwrap();
+            }
             let done = finish_turn(&cfg, &path, ended(&repo, "Importei."));
             let next: Vec<Saved> = (tasks::all(&cfg).into_iter())
                 .filter(|t| t.task.id != done.task.id)
@@ -4774,6 +4798,11 @@ mod tests {
         assert_eq!((done.task.state.as_str(), next.len()), (tasks::OPEN, 0));
         assert_eq!(done.task.wanted[1].note.as_deref(), Some("não começou"));
         assert!(said.contains("veja na barra"), "{said}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+
+        // A mensagem que nunca chegou a ele não segura a etapa para sempre.
+        let (cfg, _, _, next, said) = run("etapa-perdida", Value::Null, "feito", "PERDIDA");
+        assert_eq!(next.len(), 1, "{said}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
 
         // A frase de «Pedir o que falta» é do núcleo: o «não» no nome de um item não segura nada.
