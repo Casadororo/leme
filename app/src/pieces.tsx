@@ -19,6 +19,7 @@ const NAMES: Record<string, [string, string]> = {
   card: ['card', 'cards'],
   mensagem: ['mensagem', 'mensagens'],
   merge: ['merge', 'merges'],
+  versao: ['versão', 'versões'],
   tarefa: ['tarefa', 'tarefas'],
   fonte: ['fonte', 'fontes'],
   arquivo: ['arquivo', 'arquivos'],
