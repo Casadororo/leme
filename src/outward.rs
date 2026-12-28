@@ -937,6 +937,8 @@ fn connector(
     if LOCAL.contains(&server)
         || LOCAL.iter().any(plugin)
         || free.iter().any(|f| f == tool || f == server)
+        // O Datadog separa: este só lê, e quem escreve é o `execute_code_write`.
+        || tool == "mcp__claude_ai_Datadog__execute_code"
     {
         return Ok(());
     }
@@ -3275,6 +3277,7 @@ mod tests {
             "mcp__claude_ai_Slack__slack_read_thread",
             "mcp__claude_ai_Slack__slack_search_public",
             "mcp__claude_ai_Slack__slack_search_public_and_private",
+            "mcp__claude_ai_Datadog__execute_code",
             "mcp__claude_ai_Slack__slack_get_file_upload_url",
             "mcp__claude_ai_Gmail__get_thread",
             "mcp__claude_ai_quadro__card",
@@ -3304,6 +3307,7 @@ mod tests {
             ("mcp__claude_ai_quadro__faz_algo", WRITE),
             ("mcp__outro__publish_page", WRITE),
             ("RemoteTrigger", WRITE),
+            ("mcp__claude_ai_Datadog__execute_code_write", WRITE),
             ("mcp__github__push_files", WRITE),
             ("mcp__notion__API-patch-page", WRITE),
             ("mcp__atlassian__transitionJiraIssue", WRITE),
