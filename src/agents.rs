@@ -2113,8 +2113,8 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     let turn = c.vez;
     let delivery = contract::delivered(path, turn);
     let d = delivery.as_ref();
-    if let Some(d) = d {
-        c.found(&d.etapas);
+    if let Some(e) = d.and_then(|d| d.etapas.as_ref()) {
+        c.found(e);
     }
     let said = a.last.as_deref().unwrap_or_default();
     let dir = folder(cfg, &s);
@@ -2502,6 +2502,12 @@ pub fn start_stage(cfg: &Config, id: &str, text: &str) -> Res<()> {
         );
     }
     contract::edit(&path, |c| c.abrindo = true)?;
+    // O clique começa só a próxima: as outras seguem esperando, também no trabalho novo, onde um «não» dito
+    // aqui já não se vê.
+    let mut c = c;
+    for i in &mut c.depois {
+        i["clique"] = true.into();
+    }
     if let Err(why) = open_stage(cfg, &path, &c)? {
         stage_log(cfg, &path, &c, Some(&why))?;
         return Err(why.into());
@@ -2591,7 +2597,8 @@ fn next_stage(c: &Contract) -> Value {
     let mut text = format!(
         "{card}{STAGE}Este pedido tem várias etapas, e outro trabalho cuidou das de antes: veja os PRs e \
          as branches do repositório antes de começar. A sua é só esta: {now}. Onde o texto acima falar em \
-         fazer outra etapa, ou em parar antes desta, vale o que está aqui."
+         fazer outra etapa, ou em parar antes desta, vale o que está aqui. \
+         Não declare em `etapas` o que os trabalhos de antes já fizeram."
     );
     if let Some(q) = question {
         text += &format!(
@@ -5086,6 +5093,23 @@ mod tests {
         let mut old = contract::load(&tasks::path(&cfg, &id)).unwrap();
         old.found(&["mostrar o frete".to_string()]);
         assert!(old.depois.is_empty());
+        // A que o próprio trabalho declarou e depois fez sai na entrega seguinte, com a lista vazia.
+        old.found(&["avisar".to_string()]);
+        assert!(old.list().contains("que você declarou"), "{}", old.list());
+        old.found(&[]);
+        assert!(old.depois.is_empty());
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+
+        // Depois de um clique, nada mais começa sozinho: um «não» dito no trabalho anterior não se perde.
+        let items = json!([{"texto": "Gravar o frete"},
+            {"texto": "Mostrar o frete", "depois": true, "pergunta": "onde?"},
+            {"texto": "Avisar por e-mail", "depois": true}]);
+        let (cfg, done) = job("clique-resto", items, Value::Null);
+        let id = done.task.id.clone();
+        start_stage(&cfg, &id, "Mostrar o frete").unwrap();
+        let new = others(&cfg, &id)[0].task.id.clone();
+        let theirs = contract::load(&tasks::path(&cfg, &new)).unwrap();
+        assert!(theirs.depois[0]["clique"] == true);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
 
         // A etapa limpa que o cérebro escreveu continua começando sozinha, e leva a achada.

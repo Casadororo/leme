@@ -171,7 +171,7 @@ núcleo, com teste.
   - **Sozinha, só a que o modelo escreveu numa conversa limpa** e sem pergunta, «não» ou «espera» dele na
     conversa do trabalho, fora de uma melhoria do leme. **Só com o clique** (`agents::start_stage`, `In::Next`,
     que o modelo não alcança): a escrita numa conversa com texto de outras pessoas, a que o próprio trabalho
-    declarou (`etapas` na entrega) e a que já ficou esperando uma vez. O botão leva o texto inteiro da etapa, o
+    declarou (`etapas` na entrega), a que já ficou esperando uma vez e todas as que vêm depois de um clique. O botão leva o texto inteiro da etapa, o
     núcleo só aceita o clique sobre o texto que está esperando, e a etapa é uma linha, sem caractere invisível.
     O clique começa só ela; a permissão não vem do texto, e o botão avisa quando ela leva o merge.
   - **O clique só vale para o que ele leu:** o «como se confere» de uma etapa que esperou o clique não vai ao

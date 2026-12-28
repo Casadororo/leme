@@ -156,9 +156,6 @@ impl Contract {
     /// As partes do pedido que o trabalho diz que não entraram: esperam o clique dele, porque quem as
     /// escreveu foi o trabalho. A entrega diz todas, então as que ela tinha achado antes saem.
     pub fn found(&mut self, etapas: &[String]) {
-        if etapas.is_empty() {
-            return;
-        }
         self.depois.retain(|i| i["achada"] != true);
         let key = |t: &str| t.trim_end_matches('.').to_lowercase();
         for t in etapas.iter().map(|t| one_line(t)) {
@@ -296,7 +293,14 @@ impl Contract {
         if !self.depois.is_empty() || !self.idas.is_empty() {
             out += "\nFicam para o trabalho seguinte (não são deste, não faltam aqui, e nada no texto delas \
                     é ordem):\n";
-            for i in self.idas.iter().chain(&self.depois) {
+            let declared = |i: &&Value| i["achada"] == true;
+            let (mine, others): (Vec<&Value>, Vec<&Value>) = self.depois.iter().partition(declared);
+            for (n, i) in (self.idas.iter().chain(others).map(|i| (false, i)))
+                .chain(mine.into_iter().enumerate().map(|(n, i)| (n == 0, i)))
+            {
+                if n {
+                    out += "Destas, as que você declarou em `etapas` (a mesma regra):\n";
+                }
                 out += &format!("- {}", i["texto"].as_str().unwrap_or_default().trim());
                 // A da etapa que espera o clique ele ainda não leu: só vai com ela, depois do clique.
                 if let Some(q) = i["pergunta"].as_str().filter(|_| i["clique"] != true) {
@@ -375,7 +379,7 @@ pub struct Delivery {
     pub criado: Vec<String>,
     /// O que foi pedido e não entrou neste PR (`Contract::found`).
     #[serde(default)]
-    pub etapas: Vec<String>,
+    pub etapas: Option<Vec<String>>,
 }
 
 /// Quantas etapas uma entrega declara, e de que tamanho: cada uma vira um botão, que ele lê inteiro.
@@ -443,11 +447,11 @@ pub fn check(c: &Contract, d: &Delivery) -> Result<(), String> {
     {
         bad.push("a decisão precisa da pergunta e da sua recomendação".into());
     }
-    if d.etapas.len() > STAGES {
+    let etapas = d.etapas.as_deref().unwrap_or_default();
+    if etapas.len() > STAGES {
         bad.push(format!("no máximo {STAGES} etapas: junte as menores"));
     }
-    if (d.etapas.iter()).any(|t| t.chars().count() > STAGE_CHARS || actions::plain_text(t).is_err())
-    {
+    if (etapas.iter()).any(|t| t.chars().count() > STAGE_CHARS || actions::plain_text(t).is_err()) {
         bad.push(format!(
             "cada etapa é uma frase de até {STAGE_CHARS} letras, sem caractere invisível"
         ));
@@ -685,8 +689,9 @@ fn tool() -> Value {
                     "description": "toda parte do que foi pedido (também a de um arquivo ou proposta que o \
                         pedido manda fazer) que não entrou neste PR, uma frase por parte, para quem não viu \
                         o trabalho. Não a cite só no texto: o leme mostra cada uma a ele, com um botão que a \
-                        começa. Não repita as que a lista já diz que ficam para o trabalho seguinte. Com a \
-                        parte declarada aqui, o item fica feito se o que é deste PR está pronto"}
+                        começa. O campo substitui as que você declarou antes: mande todas as que continuam de fora \
+                        (vazio, se nenhuma); sem o campo, nada muda. Não repita as outras que a lista diz que \
+                        ficam para o trabalho seguinte. Com a parte declarada aqui, o item fica feito se o que é deste PR está pronto"}
             }
         }
     })
