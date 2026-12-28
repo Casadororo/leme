@@ -338,7 +338,7 @@ export default function App() {
   const rows = useRows(chat.items, chat.tasks)
   const talk = sheet ? chat.talks[sheet] : undefined
   const sideOf = sheet ? chat.sides[sheet] : undefined
-  const sideItems = useMemo(() => (sheet ? [...talkItems(sheet, talk ?? []), ...(sideOf ?? [])] : []), [sheet, talk, sideOf])
+  const sideItems = useMemo(() => (sheet ? [...talkItems(sheet, talk ?? [], chat.fresh), ...(sideOf ?? [])] : []), [sheet, talk, sideOf, chat.fresh])
   const sideRows = useRows(sideItems, chat.tasks)
   const side = chat.side?.id === sheet ? chat.side : null
   // Ao religar, a tarefa some até o núcleo mandá-la de novo: a ficha fica como estava, com o foco e o que se escreve nela.

@@ -35,7 +35,7 @@ export type Item =
   /** `back`: a frente de onde a conversa saiu sem o operador pedir; a linha oferece voltar. */
   | { k: 'route'; ws: string; why: string; line: string; back?: string | null }
   /** `brief`: só uma frase de andamento antes de uma ferramenta. */
-  | { k: 'text'; id: string; text: string; brief?: boolean; ws?: string; /** O turno parou no meio: o que chegou aparece de uma vez. */ cut?: boolean }
+  | { k: 'text'; id: string; text: string; brief?: boolean; ws?: string; /** O turno parou no meio: o que chegou aparece de uma vez. */ cut?: boolean; /** Chegou com a ficha aberta: aparece no ritmo de leitura. */ fresh?: boolean }
   | { k: 'done'; turn: Turn }
   /** `edited`: o operador editou o texto e ele voltou do núcleo; pede o Enter de novo. `tap`: o clique
    * que a tela já mostra, antes de o núcleo responder. `run`: o núcleo confirmou que roda (`cancel`:
@@ -90,6 +90,9 @@ export type Chat = {
   sides: Record<string, Item[]>
   /** A conversa com cada trabalho aberto, pelo id, como o núcleo a guardou. */
   talks: Record<string, Told[]>
+  /** A ficha cuja conversa já chegou desde que abriu, e o número do que o trabalho disse depois disso. */
+  talked: string
+  fresh: number[]
   /** As mensagens que esperam o turno da frente delas, na ordem. */
   queue: Queued[]
   /** As configurações do app, como o núcleo as guardou; antes da primeira, nenhuma. */
@@ -117,7 +120,7 @@ export type Chat = {
   moves: number
 }
 
-export const empty: Chat = { items: [], live: {}, partial: {}, spoke: {}, turnWs: '', answers: {}, halted: {}, fates: {}, offline: false, front: 'geral', links: [], busy: false, tasks: {}, side: null, sides: {}, talks: {}, queue: [], settings: null, agenda: [], analyses: [], waiting: [], prs: [], prsAt: null, asking: [], rules: [], first: null, tapAt: 0, moves: 0 }
+export const empty: Chat = { items: [], live: {}, partial: {}, spoke: {}, turnWs: '', answers: {}, halted: {}, fates: {}, offline: false, front: 'geral', links: [], busy: false, tasks: {}, side: null, sides: {}, talks: {}, talked: '', fresh: [], queue: [], settings: null, agenda: [], analyses: [], waiting: [], prs: [], prsAt: null, asking: [], rules: [], first: null, tapAt: 0, moves: 0 }
 
 const replyIds = new WeakMap<object, string>()
 let replies = 0
@@ -319,7 +322,9 @@ function apply(c: Chat, o: Action): Chat {
     case 'front':
       return { ...c, front: o.ws, links: o.links }
     case 'side': {
-      const next = { ...c, side: o.id ? { id: o.id, task: o.task, note: o.note } : null }
+      // Outra ficha, ou a mesma reaberta: o que ela já tinha não é novo.
+      const same = o.id === c.side?.id
+      const next = { ...c, side: o.id ? { id: o.id, task: o.task, note: o.note } : null, talked: same ? c.talked : '', fresh: same ? c.fresh : [] }
       if (!c.side || c.side.id === o.id) return next
       // Ao fechar a ficha, o cartão dela que ainda espera vem para a principal: numa conversa fechada, nada diria que
       // ele espera.
@@ -353,8 +358,16 @@ function apply(c: Chat, o: Action): Chat {
     }
     case 'fate':
       return { ...c, fates: { ...c.fates, [o.id]: o } }
-    case 'talk':
-      return { ...c, talks: { ...c.talks, [o.id]: o.items } }
+    case 'talk': {
+      // A conversa vem inteira: o que não mudou segue o mesmo objeto, e só o que chegou se desenha.
+      const had = new Map((c.talks[o.id] ?? []).map((m) => [m.n, m]))
+      const items = o.items.map((m) => {
+        const was = had.get(m.n)
+        return was && JSON.stringify(was) === JSON.stringify(m) ? was : m
+      })
+      const said = c.talked === o.id ? items.filter((m) => m.from && !m.from.startsWith('leme:') && !had.has(m.n)) : []
+      return { ...c, talks: { ...c.talks, [o.id]: items }, talked: c.side?.id === o.id ? o.id : c.talked, fresh: said.length ? [...c.fresh, ...said.map((m) => m.n)] : c.fresh }
+    }
     case 'taskgone': {
       const tasks = { ...c.tasks }
       delete tasks[o.id]
@@ -584,11 +597,18 @@ export function plain(e: Event): string {
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
-/** A conversa com um trabalho, nos mesmos itens da principal. */
-export const talkItems = (id: string, talk: Told[]): Item[] =>
+/** Uma linha da conversa com um trabalho, como item da principal. */
+const talkItem = (id: string, m: Told, fresh: boolean): Item => {
+  if (m.from === null) return { k: 'mine', text: m.text, images: [], told: m }
+  // O que o próprio leme fez pelo operador: conferiu e devolveu, ou esperou e pediu de novo.
+  if (m.from.startsWith('leme:')) return { k: 'note', level: 'dim', text: m.text }
+  return { k: 'text', id: `${id}-${m.n}`, text: m.text, fresh }
+}
+/** Um item por mensagem guardada: o mesmo objeto enquanto ela não muda, e a linha dela não se desenha de novo. */
+const made = new WeakMap<Told, Item>()
+export const talkItems = (id: string, talk: Told[], fresh: number[]): Item[] =>
   talk.map((m) => {
-    if (m.from === null) return { k: 'mine', text: m.text, images: [], told: m }
-    // O que o próprio leme fez pelo operador: conferiu e devolveu, ou esperou e pediu de novo.
-    if (m.from.startsWith('leme:')) return { k: 'note', level: 'dim', text: m.text }
-    return { k: 'text', id: `${id}-${m.n}`, text: m.text }
+    let it = made.get(m)
+    if (!it || (it.k === 'text' && it.fresh !== fresh.includes(m.n))) made.set(m, (it = talkItem(id, m, fresh.includes(m.n))))
+    return it
   })

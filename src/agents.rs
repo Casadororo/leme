@@ -3118,6 +3118,30 @@ fn said(cfg: &Config, s: &Saved, list: &[Told]) -> String {
     )
 }
 
+/// A vez de um trabalho com a conversa aberta fechou: a passada de `refresh` é agora.
+static NOW: AtomicBool = AtomicBool::new(false);
+
+/// O que o trabalho com a conversa aberta disse desde a última olhada entra nela, sem esperar a passada de
+/// `refresh`: lê só o pedaço novo do transcript. O fim de uma vez continua sendo de `follow`, que aqui só se
+/// chama mais cedo.
+pub fn listen(cfg: &Config, last: &mut Last, path: &Path, s: &Saved) {
+    let Some(conversa) = s.conversa.as_deref() else {
+        return;
+    };
+    if cfg.backend != crate::config::Backend::Claude {
+        return;
+    }
+    let pasta = s.pasta.as_deref().unwrap_or_default();
+    let ended = |h: &Heard| h.end.as_ref().filter(|(_, over)| *over).map(|(m, _)| m.at);
+    let before = last.heard.get(conversa).and_then(ended);
+    if let Some(h) = last.hear(&cfg.claude_dir, pasta, conversa) {
+        if ended(h) > before {
+            NOW.store(true, Ordering::SeqCst);
+        }
+        failed(&s.task.id, tasks::heard(path, &h.said));
+    }
+}
+
 /// Uma passada: relê a lista do CLI (no Claude Code) e acompanha os trabalhos que ainda não
 /// acabaram; sem nenhum, nem lê. Devolve as threads dos fins (`follow`).
 pub fn refresh(cfg: &Config, last: &mut Last) -> Res<Vec<std::thread::JoinHandle<()>>> {
@@ -3309,7 +3333,7 @@ pub fn watch(cfg: &Config, quit: &AtomicBool) {
     let mut waits = false;
     while !quit.load(Ordering::SeqCst) {
         let every = if waits { Duration::from_secs(1) } else { EVERY };
-        if at.is_none_or(|t| t.elapsed() >= every) {
+        if NOW.swap(false, Ordering::SeqCst) || at.is_none_or(|t| t.elapsed() >= every) {
             at = Some(Instant::now());
             let _ = refresh(cfg, &mut last);
             if let Err(e) = crate::trust::close_once(cfg) {

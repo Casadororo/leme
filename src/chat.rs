@@ -53,6 +53,8 @@ pub const OFFLINE_EVERY: Duration = Duration::from_secs(20);
 static OFFLINE: AtomicBool = AtomicBool::new(false);
 /// Parado, o motor olha o banco por eventos novos (os vigias gravam de outra thread).
 const EVENTS_EVERY: Duration = Duration::from_secs(1);
+/// Com a conversa de um trabalho aberta, de quanto em quanto tempo se lê o que ele disse de novo.
+const LISTEN_EVERY: Duration = Duration::from_millis(250);
 /// Depois de falar com um trabalho na conversa dele, por quanto tempo a resposta não vira também uma
 /// linha na conversa principal.
 const TALKING_MS: i64 = 2 * 60_000;
@@ -863,6 +865,8 @@ pub struct Chat<'a> {
     held: Vec<String>,
     /// A conversa de cada trabalho aberto (na principal e na ficha), como a tela já a tem.
     talked: HashMap<String, Vec<tasks::Told>>,
+    /// Até onde se leu o transcript dos trabalhos abertos (`agents::listen`).
+    ears: agents::Last,
     /// A tarefa aberta numa conversa própria (`/abrir`), e a frente para onde se volta.
     opened: Option<Opened>,
     /// A ficha aberta ao lado (`In::Open`), como a tela já a tem.
@@ -1193,6 +1197,7 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
         .c
         .query_row("SELECT coalesce(max(id), 0) FROM event", [], |r| r.get(0))?;
     let (mut retired, mut looked) = (Instant::now(), Instant::now());
+    let mut listened = Instant::now();
     let mut quitting = false;
     // Os trabalhos que o leme começou: o estado deles pelo CLI, numa thread ao lado do motor (o fim
     // chama um modelo para o resumo e não pode prender a conversa), no app e na TUI.
@@ -1242,6 +1247,10 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
                     Err(e) => chat.note(Level::Warn, format!("erro: {e}")),
                 },
                 Err(RecvTimeoutError::Timeout) => {
+                    if listened.elapsed() >= LISTEN_EVERY {
+                        listened = Instant::now();
+                        chat.talk();
+                    }
                     if looked.elapsed() >= EVENTS_EVERY {
                         looked = Instant::now();
                         if let Err(e) = chat.retry() {
@@ -1377,6 +1386,7 @@ impl<'a> Chat<'a> {
             recorded: HashSet::new(),
             held: Vec::new(),
             talked: HashMap::new(),
+            ears: agents::Last::default(),
             side: None,
             about: String::new(),
             opened: None,
@@ -2576,6 +2586,7 @@ impl<'a> Chat<'a> {
             if s.task.kind != "trabalho" {
                 continue;
             }
+            agents::listen(self.cfg, &mut self.ears, &path, &s);
             let items = tasks::talk(&path, &s);
             if self.talked.get(&id) != Some(&items) {
                 self.talked.insert(id.clone(), items.clone());
@@ -8621,7 +8632,8 @@ pub mod tests {
     #[test]
     fn the_side_card_talks_without_touching_the_main_conversation() {
         brain::tests::use_fake_claude();
-        let (cfg, ids) = card_ready("ficha", &["Um\n\nA."]);
+        let (mut cfg, ids) = card_ready("ficha", &["Um\n\nA."]);
+        cfg.claude_dir = cfg.data_dir.join("conta");
         for name in ["pedidos", "fretes"] {
             let card = format!("# {name}\n\nA frente {name}.\n");
             std::fs::write(fronts::cards_dir(&cfg).join(format!("{name}.md")), card).unwrap();
@@ -8782,6 +8794,27 @@ pub mod tests {
         }
         r.input(to("trabalho:b", "e isto?")).unwrap();
         let outs = unbusy(&rx);
+        // O que ele escreve no transcript chega à conversa sem a passada do acompanhamento.
+        let projects = cfg.claude_dir.join("projects/loja");
+        std::fs::create_dir_all(&projects).unwrap();
+        let line = |kind: &str, id: &str, text: &str| {
+            serde_json::json!({"type": kind, "uuid": id, "sessionId": "s-b", "timestamp": "2026-12-28T12:00:00Z",
+                "message": {"role": kind, "content": [{"type": "text", "text": text}]}})
+            .to_string()
+        };
+        let lines = [
+            line("user", "u0", "o briefing"),
+            line("user", "u1", "e isto?"),
+            line("assistant", "a1", "Isto também."),
+        ];
+        std::fs::write(projects.join("s-b.jsonl"), lines.join("\n") + "\n").unwrap();
+        r.talk();
+        assert!(
+            unbusy(&rx)
+                .iter()
+                .any(|o| matches!(o, Out::Talk { id, items }
+            if id == "trabalho:b" && items.iter().any(|m| m.text == "Isto também.")))
+        );
         let of = |id: &str| {
             outs.iter().find_map(|o| match o {
                 Out::Note { text, ws, .. } if text.contains(id) => Some(ws.as_str()),

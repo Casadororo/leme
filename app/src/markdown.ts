@@ -125,3 +125,15 @@ export function tidy(text: string): string {
   }
   return [...lines, l].join('\n')
 }
+
+/** Põe `html` (o que `render` escreveu) em `box` trocando só o que mudou: no texto que cresce, o que já estava na tela não
+ * se refaz nem se mede de novo a cada quadro. */
+export function patch(box: Element, html: string) {
+  const next = document.createElement('template')
+  next.innerHTML = html
+  const want = Array.from(next.content.childNodes)
+  let i = 0
+  while (i < want.length && box.childNodes[i]?.isEqualNode(want[i])) i++
+  while (box.childNodes.length > i) box.lastChild!.remove()
+  box.append(...want.slice(i))
+}
