@@ -2972,6 +2972,7 @@ impl<'a> Chat<'a> {
         actions::edit_turn(&file, |t| {
             t["id"] = asker.clone().unwrap_or_default().into();
             t["cobra"] = (!charged.is_empty()).into();
+            t["volta"] = back.is_some().into();
             t["desde"] = since.into();
             t["ao_lado"] = others.clone().into();
         })?;
@@ -5048,7 +5049,8 @@ fn card_out(p: &actions::Proposal) -> Res<Out> {
         sent: (p.kind == "envio").then(|| slack::for_connector(&text)),
         text,
         rationale: p.rationale.clone(),
-        contaminated: p.contaminated,
+        // Num T2 ou T3 o Enter é a regra: a tela só avisa quando o turno leu de fora.
+        contaminated: p.contaminated && (t == actions::Tier::T1 || p.outside),
         needs_enter: actions::needs_enter(t, p.contaminated, p.asked),
         lines: actions::card_lines(p),
         confirm: actions::confirm(p).map(String::from),

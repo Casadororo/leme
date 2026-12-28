@@ -240,6 +240,22 @@ fn own_words(text: &str) -> Vec<(String, Whose)> {
     out
 }
 
+/// O que ele mesmo escreveu: sem o que está entre aspas, citado ou depois de «a Ana disse:» (`own_words`).
+pub fn own_text(text: &str) -> String {
+    let own = own_words(text)
+        .into_iter()
+        .filter(|(_, w)| *w != Whose::Told);
+    own.map(|(l, _)| l).collect::<Vec<_>>().join("\n")
+}
+
+/// O trecho está numa pergunta: «dá pra arrumar o frete?» não manda arrumar.
+pub fn asked_about(text: &str, quote: &str) -> bool {
+    use crate::order::quotes;
+    sentences(text)
+        .into_iter()
+        .any(|(s, asks)| asks && (quotes(&s, quote) || quotes(quote, &s)))
+}
+
 /// As frases, e se cada uma é uma pergunta.
 fn sentences(text: &str) -> Vec<(String, bool)> {
     let (mut out, mut now) = (vec![], String::new());
