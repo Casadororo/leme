@@ -522,6 +522,7 @@ pub fn check(rule: &Value, c: &Contract, call: &Value) -> Result<(), Refusal> {
     let mut shell = Shell {
         rule,
         c,
+        cwd: call["cwd"].as_str().unwrap_or(".").into(),
         dir: call["cwd"].as_str().unwrap_or(".").into(),
         branch: None,
         before: None,
@@ -1136,19 +1137,12 @@ const DEPLOYS: &[&str] = &[
     "ansible-playbook",
 ];
 
-/// A pasta que existe mais perto desta, que pode ser uma que só o shell sabe (`cd "$X"`, `cd -`) ou que a própria linha
-/// cria: dela se pergunta qual é a principal e o que é uma tag. Sem resposta, a principal com outro nome passaria por
-/// uma branch comum.
-fn near(dir: &Path) -> PathBuf {
-    let mut dir = dir.to_path_buf();
-    while !dir.is_dir() && dir.pop() {}
-    dir
-}
-
 /// A pasta e a branch em que os comandos de uma linha rodam, na ordem.
 struct Shell<'a> {
     rule: &'a Value,
     c: &'a Contract,
+    /// A pasta em que a chamada começou.
+    cwd: PathBuf,
     dir: PathBuf,
     /// A que a própria linha escolheu ou criou, com o repositório dela, e a de antes, para o `checkout -`.
     branch: Option<(PathBuf, String)>,
@@ -1331,6 +1325,18 @@ impl Shell<'_> {
         crate::agents::git(dir, args).filter(|s| !s.is_empty())
     }
 
+    /// Onde perguntar qual é a principal e o que é uma tag: na pasta que existe mais perto desta, que pode ser uma que
+    /// só o shell sabe (`cd "$X"`, `cd -`) ou que a própria linha cria. Fora de um repositório, na do começo. Sem
+    /// resposta, a principal com outro nome passaria por uma branch comum.
+    fn near(&self, dir: &Path) -> PathBuf {
+        let mut dir = dir.to_path_buf();
+        while !dir.is_dir() && dir.pop() {}
+        match self.ask(&dir, &["rev-parse", "--show-toplevel"]) {
+            Some(_) => dir,
+            None => self.cwd.clone(),
+        }
+    }
+
     /// O repositório da pasta (`dono/nome`), pelo remoto; sem um do GitHub, o do trabalho.
     fn repo(&self, dir: &Path) -> String {
         let url = self.ask(dir, &["remote", "get-url", "origin"]);
@@ -1416,7 +1422,7 @@ impl Shell<'_> {
     fn guarded(&self, dir: &Path, b: &str) -> bool {
         let head = || {
             self.ask(
-                &near(dir),
+                &self.near(dir),
                 &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
             )
         };
@@ -1495,7 +1501,7 @@ impl Shell<'_> {
             let name = to.strip_prefix("tags/").unwrap_or(to);
             let known = |kind: &str| {
                 let r = format!("refs/{kind}/{name}");
-                self.ask(&near(dir), &["rev-parse", "-q", "--verify", &r])
+                self.ask(&self.near(dir), &["rev-parse", "-q", "--verify", &r])
                     .is_some()
             };
             let is_tag = std::mem::take(&mut tag)
@@ -2277,6 +2283,8 @@ mod tests {
             "git checkout -b fix/prazo origin/main && git push -u origin fix/prazo",
             "git push",
             "cd app && npm test; cd - && git push -u origin feat/frete && gh pr create --fill",
+            "cd /tmp && ls; cd - && git push -u origin feat/frete",
+            "git worktree add ../fix -b fix/x && cd ../fix && git commit -m x && git push -u origin fix/x",
             "git push -u origin HEAD 2>&1 | tail -3",
             "git push origin HEAD:refs/heads/feat/frete --force-with-lease",
             "git push origin --delete feat/velha",
@@ -2349,6 +2357,9 @@ mod tests {
                     "cd app && npm test; cd - && git push origin develop",
                     "mkdir -p novo && cd novo && npm test; cd .. && git push origin HEAD:develop",
                     "cd run && npm test; cd - && git push origin HEAD:develop",
+                    "cd /tmp && ls; cd - && git push origin develop",
+                    "cd ~ && ls; cd - && git push origin develop",
+                    "git worktree add ../fix -b fix/x && cd ../fix && git commit -m x && git push origin HEAD:develop",
                     "pushd app; npm test; popd; git push origin HEAD:develop",
                     "cd \"$X\" && git push origin HEAD:develop",
                 ][..],
@@ -2372,6 +2383,7 @@ mod tests {
                     "git push --tags",
                     "git tag entrega && git push origin entrega",
                     "cd app; cd - && git push origin pronta",
+                    "cd /tmp; cd - && git push origin pronta",
                     "gh release create v1.0.0 --notes x",
                     "npm publish --access public",
                     "docker push acme/loja:1",
