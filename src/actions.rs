@@ -1254,6 +1254,9 @@ pub(crate) fn decide_as(
     if n == 0 {
         return Err(format!("a proposta {id} não está pendente").into());
     }
+    if status == "recusada" && get(c, id)?.kind == release::KIND {
+        release::dropped(cfg)?;
+    }
     log_action(
         cfg,
         json!({"t": "decisao", "id": id, "at": time::now_ms(), "status": status}),

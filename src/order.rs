@@ -320,7 +320,9 @@ fn improves(t: &Value, quote: &str) -> Verdict {
 /// adiamento. Numa conversa que leu texto de outras pessoas, elas ainda têm de falar disso: senão a página que ele
 /// mandou ler, e o «ok» dele a outra coisa, fariam o cartão aparecer.
 pub fn publishes(t: &Value, quote: &str) -> bool {
-    const SPEAKS: [&str; 6] = ["public", "vers", "release", "lança", "lanca", "atualiz"];
+    const SPEAKS: [&str; 7] = [
+        "public", "versão", "versao", "versões", "release", "lança", "lanca",
+    ];
     let Some((message, false)) = cited(t, quote) else {
         return false;
     };

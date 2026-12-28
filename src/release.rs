@@ -576,6 +576,11 @@ fn step(cfg: &Config, c: &Connection, repo: &str) -> Res<Duration> {
     Ok(LATER)
 }
 
+/// O cartão saiu sem Enter: o pedido que ainda esperava por ele sai junto, senão voltaria com as mesmas mudanças.
+pub fn dropped(cfg: &Config) -> Res<()> {
+    remember(cfg, |s| s.pedido = None)
+}
+
 fn ws_of(t: Option<&Task>) -> String {
     t.and_then(|t| t.ws.clone())
         .unwrap_or_else(|| crate::fronts::GERAL.into())
@@ -1232,9 +1237,15 @@ mod tests {
             assert!(ask(&cfg, quote).is_err(), "{message}");
         }
         // Com texto de outra pessoa na conversa, o «ok» a outra coisa não basta.
-        say(&cfg, "ok, pode fazer isso");
-        actions::contaminate(&cfg).unwrap();
-        assert!(ask(&cfg, "pode fazer isso").is_err());
+        for message in [
+            "ok, pode fazer isso",
+            "atualiza o card",
+            "compara um versus o outro",
+        ] {
+            say(&cfg, message);
+            actions::contaminate(&cfg).unwrap();
+            assert!(ask(&cfg, message).is_err(), "{message}");
+        }
         say(&cfg, "publica a versão nova");
         assert!(
             ask(&cfg, "publica a versão nova")
@@ -1283,7 +1294,15 @@ mod tests {
             again.args["texto"],
             "- **Texto meu.** Fica.\n- **Mais uma coisa.** Também."
         );
-        // Tirado, não volta pelas mesmas mudanças.
+        // Tirado, não volta pelas mesmas mudanças, mesmo com um pedido que ainda esperava por ele.
+        remember(&cfg, |s| {
+            s.pedido = Some(Ask {
+                at: time::now_ms(),
+                de: None,
+                ws: "geral".into(),
+            })
+        })
+        .unwrap();
         actions::decide(&c, &cfg, p.id, "recusada").unwrap();
         pass(&cfg);
         assert!(cards(&c).is_empty());
