@@ -3860,6 +3860,12 @@ impl<'a> Chat<'a> {
                 t.stop = Some(format!("/parar {}", t.id));
             }
             t.told = told;
+            // A nota do que não se conferiu fica no registro, e o item não aparece como feito.
+            for item in &mut t.wanted {
+                if item.state != "falhou" && item.note.take().is_some() {
+                    item.state = "depois".into();
+                }
+            }
             if t.kind == "trabalho" {
                 // A conversa é dele (`Out::Talk`): aqui, só a mensagem que ainda vai, e a que não chegou,
                 // até outra chegar.
@@ -9044,7 +9050,29 @@ pub mod tests {
                 _ => None,
             })
         };
-        assert_eq!(shown(&mut r), Some((None, false)), "sem conversa com ele");
+        r.tasks().unwrap();
+        let first = unbusy(&rx).into_iter().find_map(|o| match o {
+            Out::Task { task } => Some(task),
+            _ => None,
+        });
+        let first = first.unwrap();
+        assert_eq!(
+            (first.rest, first.left == first.ended_at),
+            (None, false),
+            "sem conversa com ele"
+        );
+        // O que não se conferiu não aparece como feito, e a nota fica no registro.
+        let items: Vec<_> = (first.wanted.iter())
+            .map(|s| (s.state.as_str(), s.note.as_deref()))
+            .collect();
+        assert_eq!(
+            items,
+            [
+                ("feito", None),
+                ("falhou", Some("a base está ocupada")),
+                ("depois", None)
+            ]
+        );
         tasks::edit(&path, |s| {
             (s.cli, s.conversa) = (Some("1a2b3c4d".into()), Some("s-p".into()));
             Ok(())
