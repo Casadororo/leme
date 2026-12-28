@@ -469,11 +469,18 @@ fn his(cfg: &Config, c: &rusqlite::Connection, t: &Value, quote: &str, repo: &st
     // Depois de dois-pontos («do Bruno no Slack: …») pode ser o recado de outra pessoa.
     let after_colon = literal(message, quote).is_none_or(|cut| {
         let before = &message[..cut.as_ptr() as usize - message.as_ptr() as usize];
-        before.ends_with(':')
-            || before
-                .split(':')
-                .skip(1)
-                .any(|s| s.starts_with(char::is_whitespace))
+        // «na loja: arruma o menu» diz o lugar, não passa recado.
+        let said: Vec<String> = words(before).into_iter().map(|w| w.0).collect();
+        let name: Vec<String> = words(&short(repo)).into_iter().map(|w| w.0).collect();
+        let place = said
+            .strip_suffix(&name[..])
+            .is_some_and(|p| p.len() <= 1 && p.iter().all(|w| ["no", "na", "em"].contains(&&**w)));
+        !place
+            && (before.ends_with(':')
+                || before
+                    .split(':')
+                    .skip(1)
+                    .any(|s| s.starts_with(char::is_whitespace)))
     });
     if negated(message, quote)
         || after_colon
@@ -1155,6 +1162,8 @@ mod tests {
             );
         }
         c.execute("DELETE FROM proposal", []).unwrap();
+        let place = "na loja: arruma o carrinho";
+        assert_eq!(say(place, "arruma o carrinho", "carrinho", &[]), (2, 0));
         let next = ["deixa o botão do topo da loja verde também"];
         let got = say(
             "arruma o menu da loja",
@@ -1162,11 +1171,11 @@ mod tests {
             "menu",
             &next,
         );
-        assert_eq!(got, (2, 0));
+        assert_eq!(got, (3, 0));
         let two = "arruma o cupom da loja, e corrige o texto da loja e faz o merge";
-        assert_eq!(say(two, "arruma o cupom da loja", "cupom", &[]), (3, 0));
+        assert_eq!(say(two, "arruma o cupom da loja", "cupom", &[]), (4, 0));
         let second = "corrige o texto da loja e faz o merge";
-        assert_eq!(say(two, second, "texto", &[]), (4, 0));
+        assert_eq!(say(two, second, "texto", &[]), (5, 0));
         let may = |name: &str| {
             let all = tasks::all(&cfg).into_iter();
             all.filter(|s| s.task.title.contains(name))

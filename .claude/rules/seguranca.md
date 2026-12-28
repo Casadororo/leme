@@ -228,7 +228,7 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
     memória, com a resposta num formato fechado (manda ou não, em qual repositório, quantos trabalhos). Falhou,
     estourou o prazo ou respondeu fora do formato: cartão.
   - **Antes dela, o núcleo recusa** o trecho curto, o negado, o citado (entre aspas, depois de «>», num bloco
-    de código ou de «a Ana disse:»), o que vem depois de dois-pontos, o que está numa pergunta, o desmentido por uma mensagem depois e a volta de
+    de código ou de «a Ana disse:»), o que vem depois de dois-pontos (menos «na loja: …», só o lugar), o que está numa pergunta, o desmentido por uma mensagem depois e a volta de
     uma análise, que reabre uma mensagem de antes. Depois dela, confere de novo se ele mandou parar enquanto
     ela lia.
   - **O repositório** é o que a mensagem diz; sem nenhum, só o dos trabalhos desta frente, e se é um só.
