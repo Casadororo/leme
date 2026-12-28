@@ -383,6 +383,50 @@ fn plain(arg: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Opções do `git` que consomem a palavra seguinte como valor (e nunca como revisão, caminho,
+/// objeto ou separador `--`), por subcomando. No `git`, `--pretty` nunca consome a próxima
+/// palavra (só `--pretty=<fmt>`), e `--format` só consome em `branch`, `tag` e `ls-tree` (nunca
+/// em `log`, `show` ou `diff`).
+pub(crate) fn git_consumes_value(sub: &str, flag: &str) -> bool {
+    match sub {
+        "log" => matches!(
+            flag,
+            "--grep"
+                | "--author"
+                | "--committer"
+                | "--since"
+                | "--until"
+                | "--after"
+                | "--before"
+                | "-S"
+                | "-G"
+                | "-n"
+                | "--max-count"
+        ),
+        "branch" | "tag" | "ls-tree" => flag == "--format",
+        _ => false,
+    }
+}
+
+/// Índice do separador real `--` nos argumentos depois do subcomando `sub`, pulando valores de
+/// opções que consomem a palavra seguinte (`git_consumes_value`).
+pub(crate) fn git_dash_dash(sub: &str, args: &[String]) -> Option<usize> {
+    let mut skip_next = false;
+    for (i, a) in args.iter().enumerate() {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if a == "--" {
+            return Some(i);
+        }
+        if git_consumes_value(sub, a) {
+            skip_next = true;
+        }
+    }
+    None
+}
+
 fn git(w: &[String], rule: &Value) -> Result<(), String> {
     let use_ = "use git -C <pasta> <subcomando> …";
     if w.len() < 4 || w[1] != "-C" {
@@ -432,9 +476,13 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
         ));
     }
     let (mut listing, mut paths, mut stays_out) = (false, false, false);
-    let (mut graph, mut patch) = (false, false);
+    let (mut graph, mut patch, mut skip_next) = (false, false, false);
     let mut loose: Option<&str> = None;
     for a in &w[4..] {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
         if paths {
             plain(a)?;
             continue;
@@ -459,6 +507,7 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
             graph |= name == "graph";
             patch |= matches!(name, "patch" | "unified");
             listing |= LISTING.contains(&name);
+            skip_next = git_consumes_value(sub.sub, a);
         } else if let Some(short) = a.strip_prefix('-').filter(|s| !s.is_empty()) {
             let digits = short.chars().all(|c| c.is_ascii_digit());
             let glued = short
@@ -470,6 +519,7 @@ fn git(w: &[String], rule: &Value) -> Result<(), String> {
             }
             listing |= short == "l";
             patch |= short == "p";
+            skip_next = git_consumes_value(sub.sub, a);
         } else {
             plain(a)?;
             if sub.sub == "ls-remote" && a.contains(':') {
@@ -802,6 +852,9 @@ fn gh(w: &[String], rule: &Value) -> Result<(), String> {
                 "gh {a} abre o navegador ou outro servidor: leia pela linha de comando"
             ));
         }
+        if flag(a, "--watch", "--watch") {
+            return Err("gh --watch fica esperando sem acabar: rode sem --watch".into());
+        }
         if flag(a, "--color", "--color") {
             return Err("gh --color não vale: a saída vem sem cor".into());
         }
@@ -904,9 +957,90 @@ pub fn check(cmd: &str, rule: &Value) -> Result<(), String> {
     check_words(&w, rule).map_err(|e| format!("{BLOCKED} {e}"))
 }
 
+/// Argumentos de busca ou formato que não são caminho, revisão nem objeto: palavras como «secret»
+/// ali não citam arquivo de segredo.
+fn text_value_word(w: &[String], idx: usize) -> bool {
+    match w.first().map(String::as_str) {
+        Some("git") if idx >= 4 => {
+            let sub = w.get(3).map(String::as_str).unwrap_or_default();
+            let text_next = |flag: &str| match sub {
+                "log" => matches!(flag, "--grep" | "--author" | "--committer" | "-S" | "-G"),
+                "branch" | "tag" | "ls-tree" => flag == "--format",
+                _ => false,
+            };
+            let text_eq: &[&str] = match sub {
+                "log" => &["--grep", "--author", "--committer", "--format", "--pretty"],
+                "show" => &["--format", "--pretty"],
+                "branch" | "tag" | "ls-tree" => &["--format"],
+                _ => &[],
+            };
+            // `Some(true)`: o valor seguinte é texto livre; `Some(false)`: valor de opção que não
+            // é texto livre (ex.: `--since`, `-n`), mas ainda assim não pode ativar `paths = true`.
+            let (mut skip_next, mut paths) = (None::<bool>, false);
+            for (i, a) in w.iter().enumerate().skip(4) {
+                if let Some(is_text) = skip_next.take() {
+                    if i == idx {
+                        return is_text;
+                    }
+                    continue;
+                }
+                if paths {
+                    return false;
+                }
+                if a == "--" {
+                    paths = true;
+                    continue;
+                }
+                if text_next(a) {
+                    skip_next = Some(true);
+                    continue;
+                }
+                if git_consumes_value(sub, a) {
+                    skip_next = Some(false);
+                    continue;
+                }
+                if i == idx {
+                    let glued =
+                        sub == "log" && a.len() > 2 && (a.starts_with("-S") || a.starts_with("-G"));
+                    let eq = text_eq
+                        .iter()
+                        .any(|f| a.strip_prefix(f).is_some_and(|r| r.starts_with('=')));
+                    return glued || eq;
+                }
+            }
+            false
+        }
+        Some("gh") if w.get(1).is_some_and(|s| s != "api") && idx >= 3 => {
+            let mut skip_next = false;
+            for (i, a) in w.iter().enumerate().skip(3) {
+                if skip_next {
+                    if i == idx {
+                        return true;
+                    }
+                    skip_next = false;
+                    continue;
+                }
+                if a == "--search" || a == "-S" {
+                    skip_next = true;
+                    continue;
+                }
+                if i == idx {
+                    return a.starts_with("--search=");
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 /// O mesmo, com o comando já em palavras.
 pub(crate) fn check_words(w: &[String], rule: &Value) -> Result<(), String> {
-    if let Some(a) = w.iter().find(|a| secret(a)) {
+    if let Some((_, a)) = w
+        .iter()
+        .enumerate()
+        .find(|(i, a)| !text_value_word(w, *i) && secret(a))
+    {
         return Err(format!("{a} é arquivo de segredo: o leme não lê"));
     }
     match w.first().map(String::as_str) {
@@ -1234,6 +1368,19 @@ mod tests {
             "git -C /src/loja log --oneline -n 20 origin/main",
             "git -C /src/loja log --format='%h %ad %s' --date=short --since=2.weeks -- app/frete.rb",
             "git -C /src/loja log --grep \"remove a importação\" -S frete -p -3 HEAD~5..HEAD",
+            "git -C /src/loja log --grep 'fix: secret'",
+            "git -C /src/loja log --grep='fix: secret'",
+            "git -C /src/loja log --author secret",
+            "git -C /src/loja log -S secret",
+            "git -C /src/loja log -Ssecret",
+            "git -C /src/loja log -G 'secret.*'",
+            "git -C /src/loja log --pretty='%h secret'",
+            "git -C /src/loja show --pretty='%h secret' HEAD",
+            "git -C /src/loja show --format='%h secret' HEAD",
+            "git -C /src/loja branch --format '%(refname:short)'",
+            "gh pr list -R acme/loja --search 'secret'",
+            "gh pr list -R acme/loja --search='secret'",
+            "gh pr list -R acme/loja -S 'secret'",
             "git -C /src/loja show --stat ba8dfc3",
             "git -C /src/loja show 'HEAD@{1}:config/frete.rb'",
             "git -C /src/loja diff main...feat/frete --name-only",
@@ -1355,6 +1502,24 @@ mod tests {
                 "não é valor",
             ),
             ("git -C /src/loja log -p -- .env.production", "segredo"),
+            ("git -C /src/loja log -- .env", "segredo"),
+            ("git -C /src/loja show HEAD:.env", "segredo"),
+            ("git -C /src/loja show HEAD:secret.txt", "segredo"),
+            ("git -C /src/loja log --grep foo -- .env", "segredo"),
+            (
+                "git -C /src/loja log --grep 'fix: secret' -- .env",
+                "segredo",
+            ),
+            ("git -C /src/loja log --grep -- .env", "segredo"),
+            ("git -C /src/loja show --pretty HEAD:.env", "segredo"),
+            ("git -C /src/loja show --format HEAD:.env", "segredo"),
+            ("git -C /src/loja log --pretty .env", "segredo"),
+            ("git -C /src/loja log --format .env", "segredo"),
+            ("git -C /src/loja log --grep '--' --output=x", "--output"),
+            ("git -C /src/loja log -S '--' --output=x", "--output"),
+            ("git -C /src/loja branch --format '--' -D main", "-D"),
+            ("gh pr checks 12 -R acme/loja --watch", "--watch"),
+            ("gh run view 12 -R acme/loja --watch", "--watch"),
             (
                 "git -C /src/loja ls-remote --upload-pack=touch origin",
                 "--upload-pack",

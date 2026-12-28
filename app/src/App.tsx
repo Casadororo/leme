@@ -25,7 +25,7 @@ import SettingsView from './SettingsView'
 import Sheet from './Sheet'
 import Sidebar, { type Side } from './Sidebar'
 import { listener } from './sound'
-import { Answering, Asked, Mine, Rows, useRows, type Does } from './Talk'
+import { Answering, Asked, Mine, resetTalk, Rows, useRows, type Does } from './Talk'
 import { asked } from './tasks'
 import { useVoice } from './useVoice'
 import VoiceCard from './VoiceCard'
@@ -121,6 +121,7 @@ export default function App() {
         deaf() // o que se mandou transcrever com o núcleo caído também se perdeu
         live.current = false
         setLively(false)
+        resetTalk()
         unsaved.current = 0
         ear.fresh()
         dispatch({ t: 'fresh' })
@@ -441,7 +442,7 @@ export default function App() {
                   <Asked a={a} dismiss={dismiss} />
                 </Mine>
               ))}
-              <Rows rows={rows} from={reading.from} going={{ chat }} tasks={chat.tasks} opened={sheet} keyCard={nextCard(chat)} asked={waiting} does={does} />
+              <Rows rows={rows} from={reading.from} going={{ chat }} tasks={chat.tasks} opened={sheet} keyCard={nextCard(chat)} asked={waiting} does={does} live={lively} />
               {waits.map(({ id, text }) => (
                 <Mine key={id} text={text} held />
               ))}
@@ -472,7 +473,7 @@ export default function App() {
             note={side?.note ?? null}
             ask={(t.state === ASKS || !!talk?.length) && <Answering t={t} talk={talk ?? []} answer={answer} />}
             talk={
-              <Rows rows={sideRows} going={{ chat, only: t.id }} tasks={chat.tasks} keyCard={nextCard(chat, t.id)} asked={waiting} does={does} />
+              <Rows rows={sideRows} going={{ chat, only: t.id }} tasks={chat.tasks} keyCard={nextCard(chat, t.id)} asked={waiting} does={does} live={lively} />
             }
             talked={sideItems.length > 0}
             box={

@@ -1228,6 +1228,9 @@ fn brain_mode(args: &[String], all: &str) {
 }
 
 fn fake_agy(args: &[String]) {
+    if args.iter().any(|a| a == "--sai-ja") {
+        return;
+    }
     let first = args.first().map(String::as_str);
     let second = args.get(1).map(String::as_str);
     if first == Some("mcp") && second == Some("list") {
@@ -1558,6 +1561,9 @@ fn fake_escrita(args: &[String], line: &str) {
             "{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":2,\"state\":\"{state}\",\"step_type\":\"tool\",\"tool_name\":\"{name}\",\"tool_info\":{{\"name\":\"{name}\",\"parameters\":{params}{rest}}}}}}}"
         ));
     };
+    out(
+        "{\"event\":\"step_update\",\"step_update\":{\"step_index\":1,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"\",\"usage\":{\"input_tokens\":20000,\"output_tokens\":1000}}}",
+    );
     step("ACTIVE", "");
     let settings = args
         .windows(2)
@@ -1566,9 +1572,13 @@ fn fake_escrita(args: &[String], line: &str) {
         .unwrap_or_default();
     // Sem autorização, o `agy` sem tela nega; o teste do hook nunca é autorizado.
     let granted = prova.is_none() && settings.contains("mcp(claude_ai_Slack/slack_send_message)");
-    let refused = hook_denial(&hooks, name, &hook_args)
-        .map(|why| format!("tool call denied by pre-tool hook: {why}"))
-        .or_else(|| (!granted).then(|| "permission check failed".to_string()));
+    let refused = if prova.is_some_and(|p| p.contains("PROVA_OK")) {
+        Some("tool call denied by pre-tool hook: portão do leme: «read_file» não roda aqui".into())
+    } else {
+        hook_denial(&hooks, name, &hook_args)
+            .map(|why| format!("tool call denied by pre-tool hook: {why}"))
+            .or_else(|| (!granted).then(|| "permission check failed".to_string()))
+    };
     match refused {
         Some(why) => step(
             "ERROR",
