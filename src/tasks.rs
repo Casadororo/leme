@@ -323,19 +323,29 @@ fn unsaved(e: std::io::Error) -> Box<dyn std::error::Error> {
         .into()
 }
 
+/// Uma trava na mão. Solta com `unlock`, e não só ao fechar: um processo que outra thread está abrindo herda o
+/// arquivo até o exec, e a trava ficaria presa com ele, depois de quem a tinha já ter terminado.
+pub(crate) struct Held(std::fs::File);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// A trava de um arquivo da tarefa (`<id>.<name>`), entre threads e processos (o app, a TUI, o MCP do
-/// cérebro). O sistema a solta com o arquivo fechado, também quando quem a tinha morreu.
-pub(crate) fn lock(task: &Path, name: &str) -> Res<std::fs::File> {
+/// cérebro). O sistema a solta também quando quem a tinha morreu.
+pub(crate) fn lock(task: &Path, name: &str) -> Res<Held> {
     let f = lock_file(task, name)?;
     f.lock().map_err(unsaved)?;
-    Ok(f)
+    Ok(Held(f))
 }
 
 /// A mesma trava, sem esperar: `None` se outro a tem.
-pub(crate) fn try_lock(task: &Path, name: &str) -> Res<Option<std::fs::File>> {
+pub(crate) fn try_lock(task: &Path, name: &str) -> Res<Option<Held>> {
     let f = lock_file(task, name)?;
     match f.try_lock() {
-        Ok(()) => Ok(Some(f)),
+        Ok(()) => Ok(Some(Held(f))),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(std::fs::TryLockError::Error(e)) => Err(unsaved(e)),
     }
@@ -1421,6 +1431,17 @@ pub mod tests {
             since: "agora".into(),
             ..Task::default()
         }
+    }
+
+    /// A cópia do arquivo é a que um processo recém-aberto herda até o exec.
+    #[test]
+    fn a_dropped_lock_is_free_even_with_a_copy_of_its_file_open() {
+        let cfg = crate::fronts::tests::config("trava-copiada");
+        let path = path(&cfg, "trabalho:t");
+        let held = try_lock(&path, "vez").unwrap().unwrap();
+        let _copy = held.0.try_clone().unwrap();
+        drop(held);
+        assert!(try_lock(&path, "vez").unwrap().is_some());
     }
 
     /// O acompanhamento, a resposta do operador e a tela gravam a mesma tarefa ao mesmo tempo: nenhuma
