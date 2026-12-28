@@ -882,11 +882,6 @@ a próxima mensagem dele, e o portão o gasta antes de rodar. Só vai a botão u
 repositório escrito e sem nada que o shell troque ou leia de arquivo; o resto continua recusado, com a instrução
 de como escrever.
 
-Medido em 28/12 sobre 387 chamadas de 24 conversas de trabalhos de verdade, passadas pela trava sem executar:
-34 recusas, 31 a um clique, 3 de forma de escrever (dois `git push` sem o nome da branch e um script que o
-portão não lê), e nenhuma de configuração ou de API. O único bloqueio à toa era a busca
-`slack_search_public_and_private`, lida como «busca e depois outra ação»; agora passa.
-
 **A recusa não para o trabalho.** Ela diz ao modelo, numa frase, para seguir com o resto, entregar e pôr em
 `falta` o que espera o operador. O portão guarda o que recusou, com o alvo. No fim, se algo do pedido ficou
 faltando, o leme mostra o que segurou, e «Pedir o que falta» leva a frase do próprio leme («Libero: o merge de

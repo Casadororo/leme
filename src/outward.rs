@@ -74,7 +74,15 @@ impl Grant {
         match (&*self.acao, more) {
             (BYPASS, _) if to.contains('#') => format!("o merge com bypass de {to}{skips}"),
             (BYPASS, _) => format!("o merge com bypass do PR que ele abrir em {to}{skips}"),
-            (COMMAND, _) => format!("rodar uma vez, em {}, o comando `{to}`", self.mais),
+            (COMMAND, _) => {
+                // Sem repositório no comando, o botão não diz lugar nenhum: ele aprova o que lê.
+                let at = match self.mais.is_empty() {
+                    true => String::new(),
+                    false => format!(", em {},", self.mais),
+                };
+                let erases = if erases(to) { " que apaga" } else { "" };
+                format!("rodar uma vez{at} o comando{erases} `{to}`")
+            }
             (MERGE, _) if to.contains('#') => format!("o merge de {to}"),
             (MERGE, _) => format!("o merge do PR que ele abrir em {to}"),
             (MAIN, _) => format!("a escrita na branch principal de {to}"),
@@ -1395,6 +1403,15 @@ const DEPLOYS: &[&str] = &[
     "ansible-playbook",
 ];
 
+/// O comando apaga algo? Quem lê o botão não precisa conhecer o `gh` nem o método da API.
+fn erases(cmd: &str) -> bool {
+    let gone = |w: &String| {
+        let w = w.to_lowercase();
+        w.ends_with("delete") || (w.contains("mutation") && w.contains("delete"))
+    };
+    plain_words(cmd).unwrap_or_default().iter().any(gone)
+}
+
 /// As palavras de um comando único numa linha, como o shell as entrega. `None` se ele as mudaria (variável,
 /// glob, `~`, `{…}`, `\`), se há redirecionamento ou outro comando, ou se uma aspa ficou aberta.
 fn plain_words(line: &str) -> Option<Vec<String>> {
@@ -2078,7 +2095,7 @@ impl Shell<'_> {
             ];
             return match merges.iter().any(|m| query.contains(m)) {
                 true => Err(wrong(MERGES)),
-                false => self.command(repo),
+                false => self.command(""),
             };
         }
         let sent = opts.iter().any(|o| sends.contains(&o.0));
@@ -2091,7 +2108,7 @@ impl Shell<'_> {
                 (format!("{o}/{r}"), rest)
             }
             ["repos", _, _, rest @ ..] => (repo.to_string(), rest),
-            _ => return self.command(repo),
+            _ => return self.command(""),
         };
         match rest {
             ["pulls", _, "merge"] | ["merges"] => Err(wrong(MERGES)),
@@ -2684,8 +2701,9 @@ mod tests {
             ),
             (
                 "gh api graphql -f query='mutation { addStar(input: {starrableId: \"x\"}) { clientMutationId } }'",
-                "acme/loja",
+                "",
             ),
+            ("gh api -X DELETE orgs/acme/teams/vendas", ""),
         ] {
             let g = asks(&c, cmd).expect(cmd);
             assert_eq!(
@@ -2693,6 +2711,20 @@ mod tests {
                 (COMMAND, cmd, repo)
             );
         }
+        // O botão só diz o lugar que o comando diz, e avisa do que apaga.
+        let text = |cmd: &str| asks(&c, cmd).expect(cmd).text();
+        for cmd in [
+            "gh repo delete acme/loja --yes",
+            "gh secret delete CHAVE -R acme/loja",
+            "gh api -XDELETE repos/acme/loja/hooks/1",
+            "gh api --method=delete repos/acme/loja/hooks/1",
+        ] {
+            assert!(text(cmd).contains("que apaga `"), "{cmd}");
+        }
+        assert_eq!(
+            text("gh api -X POST orgs/acme/teams -f name=vendas"),
+            "rodar uma vez o comando `gh api -X POST orgs/acme/teams -f name=vendas`"
+        );
         // Ele não leria o que vai, ou o que roda não é o que ele leu.
         for cmd in [
             "gh variable set X -R acme/loja --body \"$VALOR\"",
