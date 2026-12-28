@@ -1,11 +1,12 @@
 // A ficha: um trabalho ou uma pesquisa aberta ao lado, sem tirar a conversa da tela. O que é, o que faz agora ou a que
 // conclusão chegou, os passos, as fontes, os arquivos e os PRs; embaixo, a conversa sobre ela e a caixa que fala com
 // ela. O pedido, os passos dados, o modelo e o custo ficam recolhidos numa linha só, e só aqui.
-import { useRef, useState, type ReactNode } from 'react'
+import { useContext, useRef, useState, type ReactNode } from 'react'
 import { Files, Now, Parts, Prs, Sources, Steps } from './details'
 import { Icon } from './icons'
 import { Fold, Mark } from './Mark'
 import { useFocus } from './focus'
+import { Moves } from './Mover'
 import { ASKS, Summary, count, ended, named } from './pieces'
 import type { Opened } from './protocol/Opened'
 import type { Task } from './protocol/Task'
@@ -112,13 +113,14 @@ export default function Sheet({ t, opened, note, ask, talk, talked, box, close, 
 /** O que se abre no lugar, um botão ao lado do outro e o conteúdo embaixo. */
 function Extras({ list }: { list: (false | null | '' | [string, ReactNode])[] }) {
   const [on, set] = useState<Record<number, boolean>>({})
+  const moves = useContext(Moves)
   return (
     <div className="extras">
       <div>
         {list.map(
           (x, i) =>
             x && (
-              <button key={i} className="ghost pedido" aria-expanded={!!on[i]} onClick={() => set({ ...on, [i]: !on[i] })}>
+              <button key={i} className="ghost pedido" aria-expanded={!!on[i]} onClick={() => (set({ ...on, [i]: !on[i] }), moves())}>
                 <Icon n={on[i] ? 'baixo' : 'seta'} size={13} />
                 {x[0]}
               </button>

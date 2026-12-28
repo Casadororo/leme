@@ -302,12 +302,13 @@ function told(p: Proposal): [string, string] {
 function Line({ c, status }: { c: Card; status: string }) {
   const { p, decided, checked } = c
   const [on, setOn] = useState(false)
+  const moves = useContext(Moves)
   const done = status === 'feita'
   const [what, where] = done ? told(p) : [p.title, status === 'recusada' ? 'recusado' : (decided?.line ?? '')]
   return (
     <div className={`cartao-linha proposal ${status}`} data-testid={`proposta-${p.id}`} data-m={`c:${p.id}`} data-home="conversa">
       <div className="linha-com">
-        <button className={`linha ${done && p.kind === 'envio' ? 'de-envio' : ''}`} data-testid="decisao" aria-expanded={on} onClick={() => setOn(!on)}>
+        <button className={`linha ${done && p.kind === 'envio' ? 'de-envio' : ''}`} data-testid="decisao" aria-expanded={on} onClick={() => (setOn(!on), moves())}>
           <span className={`sinal-linha ${done ? 'ok' : ''}`}>
             <Icon n={done ? 'check' : status === 'expirada' ? 'relogio' : 'x'} size={14} />
           </span>

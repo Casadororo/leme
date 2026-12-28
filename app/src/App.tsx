@@ -436,7 +436,7 @@ export default function App() {
       <span className="sr-only" role="status" data-testid="aviso-contador">
         {needs.length > 0 && `${needs.length} ${needs.length === 1 ? 'precisa' : 'precisam'} de você`}
       </span>
-      <div className="folha">
+      <div className="folha" data-m="folha">
         <main className="meio">
           <div className="talk" ref={reading.talk} onScroll={reading.scroll} onKeyDown={reading.home} data-rola tabIndex={-1}>
             <div className="column">

@@ -1,11 +1,11 @@
 // A conversa: cada item como veio do núcleo, a resposta que cresce no ritmo de leitura, o pensamento e o que se pode
 // fazer com cada mensagem.
-import { memo, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import { ActionCard } from './ActionCard'
 import { age, front, layout, nextAge, ofTask, replyId, spot, work, type Chat, type Item, type Proposal, type Row, type Turn } from './chat'
 import { Icon } from './icons'
 import { Fold, Helm } from './Mark'
-import { calm } from './Mover'
+import { calm, Moves } from './Mover'
 import { patch, render, tidy } from './markdown'
 import { ASKS, ended, useTick } from './pieces'
 import { Thumb } from './pictures'
@@ -254,6 +254,7 @@ function Reply({ id, ws, text, brief, cut, fresh: arrived, still, turn, does, li
  * passos, com o tempo e o custo no fim deles. */
 function Foot({ turn, recall, fresh }: { turn: Turn; recall: (refs: Memo[]) => void; /** Acabou agora. */ fresh?: boolean }) {
   const [on, setOn] = useState(false)
+  const moves = useContext(Moves)
   // Uma conversa gravada por uma versão antiga só tem a linha com o tempo e o custo.
   // Que dela nasceu um trabalho ou uma pesquisa, quem diz é o recibo da mensagem.
   const parts = work(turn.work || turn.line)
@@ -267,7 +268,7 @@ function Foot({ turn, recall, fresh }: { turn: Turn; recall: (refs: Memo[]) => v
               {x}
             </button>
           ) : steps ? (
-            <button key={x} aria-expanded={on} onClick={() => setOn(!on)}>
+            <button key={x} aria-expanded={on} onClick={() => (setOn(!on), moves())}>
               {x}
             </button>
           ) : (

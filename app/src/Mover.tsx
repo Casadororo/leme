@@ -58,7 +58,7 @@ export default class Mover extends Component<Props, { nudges: number }> {
   /** Anima a peça até onde ela ficou. */
   go(el: HTMLElement, r: DOMRect, frames: Keyframe[], timing: KeyframeAnimationOptions) {
     this.to.set(el, r)
-    el.animate(frames, { ...timing, id: 'm' })
+    return el.animate(frames, { ...timing, id: 'm' })
   }
 
   getSnapshotBeforeUpdate(prev: Props, was: { nudges: number }): Map<string, Was> | null {
@@ -94,6 +94,7 @@ export default class Mover extends Component<Props, { nudges: number }> {
       }
     }
     for (const col of Array.from(root.querySelectorAll('.column'))) for (const a of col.getAnimations()) if (a.id === 'm') a.cancel()
+    root.querySelector('.folha')?.classList.remove('sobra')
     this.props.settle()
     const zero = root.getBoundingClientRect()
     const now = els.map((el) => [el, el.getBoundingClientRect()] as const)
@@ -120,6 +121,15 @@ export default class Mover extends Component<Props, { nudges: number }> {
       if (kept.has(m)) continue
       voo.remove()
       this.flying.delete(m)
+    }
+    // O quanto cada peça que desliza leva consigo o que está dentro dela: a de dentro anda só a diferença.
+    const rides = new Map<Element, [number, number]>()
+    const carried = (el: HTMLElement) => {
+      for (let p = el.parentElement?.closest('[data-m]'); p; p = p.parentElement?.closest('[data-m]')) {
+        const by = rides.get(p)
+        if (by) return by
+      }
+      return [0, 0]
     }
     for (const [el, r] of now) {
       const { m = '', home = '', sec = '', from } = el.dataset
@@ -148,7 +158,11 @@ export default class Mover extends Component<Props, { nudges: number }> {
         this.flying.set(m, this.fly(root, zero, el, r, was, !was.el.isConnected && !born))
         continue
       }
-      const [dx, dy, grew] = [was.r.left - r.left, was.r.top - r.top, r.height - was.r.height]
+      const [ux, uy] = carried(el)
+      const [ax, ay] = [was.r.left - r.left, was.r.top - r.top]
+      const [dx, dy, grew] = [ax - ux, ay - uy, r.height - was.r.height]
+      if (Math.abs(ax) + Math.abs(ay) >= 1) rides.set(el, [ax, ay])
+      else if (ux || uy) rides.set(el, [0, 0])
       if (Math.abs(dx) + Math.abs(dy) < 1 && Math.abs(grew) < 6) continue
       const start: Keyframe = { transform: `translate(${dx}px,${dy}px)` }
       const end: Keyframe = { transform: 'none' }
@@ -156,7 +170,12 @@ export default class Mover extends Component<Props, { nudges: number }> {
         start.clipPath = `inset(-8px -8px ${grew}px -8px round 12px)`
         end.clipPath = 'inset(-8px -8px -8px -8px round 12px)'
       }
-      this.go(el, r, [start, end], { duration: 340, easing: EASE })
+      const run = this.go(el, r, [start, end], { duration: 340, easing: EASE })
+      if (m === 'folha' && dx < 0) {
+        el.style.setProperty('--sobra', `${-dx}px`)
+        el.classList.add('sobra')
+        run.finished.then(() => el.classList.remove('sobra'), () => {})
+      }
     }
     // Quem saiu da tela some no lugar em que estava; da lateral, some sem deixar rastro sob as linhas que sobem.
     for (const [k, was] of old) if (!keys.has(k) && was.seen && !was.sec && !was.el.isConnected) this.ghost(root, zero, was.el, was.r, [{ opacity: 1 }, { opacity: 0 }], 110, was.below ? 'voo sob' : 'voo')
