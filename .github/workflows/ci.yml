@@ -93,7 +93,8 @@ jobs:
 
   # The one check a merge looks at: green only when the four parts are.
   app:
-    if: always()
+    # Not on a run `supersede` stopped. On a PR, always: a skipped check counts as passed.
+    if: ${{ !cancelled() || github.event_name == 'pull_request' }}
     needs: app-part
     runs-on: ubuntu-latest
     timeout-minutes: 5
