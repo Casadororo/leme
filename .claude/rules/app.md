@@ -140,8 +140,9 @@ if (devUrl) {
 - **Release:** uma tag `v*` dispara o workflow que compila o núcleo e empacota no `ubuntu-22.04`
   (glibc mais antiga, roda em mais distros) e no `windows-latest` (NSIS + portátil), roda os testes e2e
   nos dois apps empacotados e só então anexa `.deb`, AppImage, `latest-linux.yml`, instalador NSIS,
-  portátil e `latest.yml` ao GitHub Release (`gh release create`). Um PR que mexe no pacote empacota e testa só o
-  Linux, sem publicar.
+  portátil e `latest.yml` ao GitHub Release (`gh release create`). Se só o Windows falhar, sai o Linux. As notas
+  são o texto da tag anotada (o do cartão «Publicar a versão»); sem ele, as do GitHub. Um PR que mexe no pacote
+  empacota e testa só o Linux, sem publicar.
 - **Atualização:** `electron-updater` lendo o GitHub Release, ao abrir e a cada 4 horas, só no pacote
   e nunca no demo. O passo (procurando, disponível, baixando, pronta, erro) se decide em
   `app/update.cjs`, e a janelinha (`Update.tsx`) só o mostra e pede «procure», «baixe» ou «reinicie». A

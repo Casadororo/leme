@@ -1142,6 +1142,8 @@ pub fn record_end(cfg: &Config, c: &Connection, s: &Saved) -> Res<bool> {
         // A ordem cortada no limite de gasto diz a causa (`agenda::found_task`).
         (_, OPEN) if t.agenda.is_some() => t.detail.last().cloned().unwrap_or_default(),
         _ if t.kind == "analise" => format!("análise {verb}: {}", t.title),
+        // A frase já diz o que houve com a versão e o que dá para fazer.
+        (Some(s), _) if t.kind == crate::release::TASK => s.clone(),
         _ => format!("{} {verb}: {}", t.kind, t.title),
     };
     let at = t.ended_at.unwrap_or_else(time::now_ms);

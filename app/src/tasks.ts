@@ -38,10 +38,11 @@ export const DAY = 16 * 3_600_000
 
 /** A análise tem a linha dela (`SessionRow`): a tarefa de cada pedido a ela não aparece de novo. */
 const own = (tasks: Record<string, Task>) => Object.values(tasks).filter((t) => t.kind !== 'analise')
-/** Um card, uma mensagem ou um merge que roda é o cartão da conversa que o mostra. */
+/** Um card, uma mensagem ou um merge que roda é o cartão da conversa que o mostra. A versão que está saindo, não: o cartão
+ * acaba no Enter, e os pacotes levam minutos. */
 export const running = (tasks: Record<string, Task>) =>
   own(tasks)
-    .filter((t) => t.state === 'rodando' && (t.kind === 'trabalho' || t.kind === 'pesquisa'))
+    .filter((t) => t.state === 'rodando' && ['trabalho', 'pesquisa', 'versao'].includes(t.kind))
     .sort((a, b) => a.started_at - b.started_at)
 export const over = (tasks: Record<string, Task>, now: number) =>
   own(tasks)

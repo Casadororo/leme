@@ -18,6 +18,7 @@ mod entities;
 mod eval;
 #[cfg(test)]
 mod fake_cli;
+mod fake_github;
 mod field;
 mod first;
 mod fronts;
@@ -35,6 +36,7 @@ mod outward;
 mod platform;
 mod recall;
 mod redact;
+mod release;
 mod requests;
 mod research;
 mod router;

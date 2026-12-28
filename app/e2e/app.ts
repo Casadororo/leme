@@ -361,3 +361,9 @@ export function stuck(demo: string) {
   fs.mkdirSync(path.join(demo, 'bg'), { recursive: true })
   fs.writeFileSync(path.join(demo, 'bg', `${id}.pergunta`), '0')
 }
+
+/** O GitHub de mentira do demo (`src/fake_github.rs`): o que o `gh api` passa a responder num endereço do leme. */
+export function github(demo: string, url: string, body: unknown) {
+  const name = `repos/acme/leme/${url}`.replace(/[^A-Za-z0-9.]/g, '_')
+  fs.writeFileSync(path.join(demo, 'data', 'run', 'github', `${name}.json`), JSON.stringify(body))
+}

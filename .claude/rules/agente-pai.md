@@ -64,7 +64,8 @@ trabalho, acompanha, corta a release e instala. O trabalho em si, até o merge, 
 
 ## Entregar
 
-- **A release:**
+- **A release:** o operador a publica pelo cartão «Publicar a versão» do próprio leme
+  (`.claude/rules/seguranca.md`); à mão, o pai faz assim:
   1. a tag `vX.Y.Z` na `main` atualizada dispara o workflow que gera os pacotes;
   2. o pai baixa o AppImage e confere o sha256 com o digest da release;
   3. instala em `~/Applications/leme.AppImage`.

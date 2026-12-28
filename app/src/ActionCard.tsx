@@ -7,7 +7,7 @@ import { Boards } from './Boards'
 import { headed, type Card, type Proposal } from './chat'
 import { Icon, KIND_ICON } from './icons'
 import { Fold } from './Mark'
-import { message } from './markdown'
+import { message, notes } from './markdown'
 import { OpenLink } from './pieces'
 import { Moves } from './Mover'
 import { Thumb } from './pictures'
@@ -226,9 +226,10 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
   )
 }
 
-/** O texto que vai sair. O do Slack aparece formatado, como chega lá; os outros, como estão escritos. */
+/** O texto que vai sair. O do Slack e o das notas de uma versão aparecem formatados, como chegam lá; os outros, como
+ * estão escritos. */
 function Text({ p }: { p: Proposal }) {
-  const html = useMemo(() => (p.sent ? message(p.sent) : null), [p.sent])
+  const html = useMemo(() => (p.sent ? message(p.sent) : p.kind === 'publicar' ? notes(p.text) : null), [p.sent, p.kind, p.text])
   return html ? <div className="md" dangerouslySetInnerHTML={{ __html: html }} /> : paragraphs(p.text)
 }
 
@@ -289,6 +290,8 @@ function told(p: Proposal): [string, string] {
       return p.scene ? [p.done, p.to] : ['Trabalho começou', `em ${p.to.split(' · ').at(-1)}`]
     case 'merge':
       return [place, 'entrou']
+    case 'publicar':
+      return [p.done, `versão ${place}`]
     default:
       return [p.done, p.summary.split('\n')[0]]
   }

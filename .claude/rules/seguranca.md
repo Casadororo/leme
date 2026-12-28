@@ -155,7 +155,7 @@ núcleo, com teste.
   |:-|:-|:-|
   | T0 descobrir | memória, conferência, ler código e docs, ler Slack, ler cards, aprofundar (o trabalhador de pesquisa, só dentro de um turno aberto pelo operador; com a web, só com a conversa limpa ou com a pergunta ditada pelo operador) | direto |
   | T1 interno e reversível | começar um trabalho num repositório; mudar uma regra de trabalho (com as palavras dele, sem valer o «sim», e sempre cartão + Enter); uma conferência ou uma pesquisa na web numa conversa contaminada | só pedido pelo operador (abaixo, «Quando a palavra do operador basta»); direto e cancelável, ou cartão + Enter com a conversa contaminada. A ideia do leme não vira ação nem cartão: vira uma frase de oferta na resposta |
-  | T2 visível a outras pessoas | mensagem no Slack, abrir card, comentário em PR ou card | cartão com o texto e o destino exatos + Enter; editou, pede de novo |
+  | T2 visível a outras pessoas | mensagem no Slack, abrir card, comentário em PR ou card, publicar uma versão do leme | cartão com o texto e o destino exatos + Enter; editou, pede de novo |
   | T3 difícil de desfazer | merge, deploy, mover, arquivar ou decidir card, apagar | ordem explícita + o nome do alvo digitado (o núcleo recusa a aprovação sem ele, venha de onde vier) |
 
 - **Nada fora de um pedido:** o núcleo recusa ação ou proposta que não nasceu num turno aberto por
@@ -295,6 +295,26 @@ leme». O repositório é público, e a conversa que explica o pedido não é.
   só a janela mostrava, fora da cena, ou que cabe numa palavra da principal («sinatura»); e quem quiser driblá-la
   de propósito. O `proibidos.txt` cobre os nomes. No Windows, o `gh` do leme na frente do verdadeiro ainda não
   foi provado: sem a prova da sessão, o `gh` é recusado.
+
+## Publicar uma versão do leme (`src/release.rs`)
+
+Só o repositório do próprio leme (`improve::repo`). Publicar é T2: cartão com o número e as notas exatas, e o
+Enter.
+
+- **Quando o cartão aparece:** quando o operador pede, com as palavras dele neste turno (`order::publishes`;
+  com texto de terceiros na conversa, a citação precisa falar de publicar), ou quando um «Melhorar o leme» entra
+  na principal. É um cartão só, que se atualiza; o que ele tirou não volta pelas mesmas mudanças. Um trabalho,
+  um texto do Slack, um card ou uma página não o fazem aparecer.
+- **As notas são públicas:** quem as escreve é um modelo sem ferramenta nenhuma, e a trava do «Melhorar o leme»
+  (`improve::notes`: `proibidos.txt`, o que só está na conversa e no `repos.toml`) vale na proposta, na edição e
+  de novo no Enter. Elas não levam número de PR, commit nem link.
+- **O Enter confere de novo:** a principal é a do cartão, `lint`, `test` e `app` verdes nela e o número maior
+  que o último. Só então o núcleo cria a tag anotada naquele commit, com as notas na mensagem, pela API do
+  GitHub (`gh api`), sem mexer no clone. A escrita que falha sem dizer se a tag existe é conferida; sem
+  resposta, é `incerta`.
+- **Depois do Enter o núcleo acompanha** pela tarefa `versao`, gravada antes da tag: fechar o leme não perde
+  nada. Um passo que falha roda de novo uma vez. O Windows não segura: com o Linux publicado, a versão está
+  pronta. A linha termina em «A versão X está pronta» ou no motivo. Publicar nunca reinicia o app.
 
 ## Liberar uma pasta (`src/trust.rs`)
 

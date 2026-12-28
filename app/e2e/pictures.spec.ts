@@ -5,7 +5,7 @@ import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
 import { double } from './atualizador'
-import { asks, closed, demoDir, is, killCore, launch, openRow, order, picture, reads, removeDir, row, say, stuck, tell } from './app'
+import { asks, closed, demoDir, github, is, killCore, launch, openRow, order, picture, reads, removeDir, row, say, stuck, tell } from './app'
 import { dictionaries } from './dicionarios'
 import { seedLongAsk } from './longo'
 
@@ -575,3 +575,17 @@ scene('voz: gravando', async ({ page, take }) => {
   await expect(page.getByTestId('erro-voz')).toBeVisible()
   await take('voz-sem-fala')
 })
+
+scene('publicar a versão: o cartão, a linha que anda e a falha', async ({ page, demo, take }) => {
+  await say(page, 'publica a versão nova')
+  const card = page.getByTestId('proposta-1')
+  await expect(card.locator('header')).toContainText('Publicar a versão', { timeout: 15_000 })
+  await take('publicar-cartao')
+  await card.getByRole('button', { name: /^Publicar/ }).click()
+  await expect(row(page, 'versao')).toContainText('gerando os pacotes')
+  await take('publicar-andando', 'agora')
+  github(demo, 'actions/workflows/release.yml/runs?branch=v0.8.0&event=push&per_page=1', { workflow_runs: [{ id: 7, status: 'completed', conclusion: 'failure', run_attempt: 2, html_url: 'https://github.com/acme/leme/actions/runs/7' }] })
+  github(demo, 'actions/runs/7/jobs', { jobs: [{ name: 'package-linux', conclusion: 'failure' }] })
+  await expect(page.locator('main')).toContainText('não saiu', { timeout: 15_000 })
+  await take('publicar-falha')
+}, { env: { LEME_DEMO_LEME: '1' } })
