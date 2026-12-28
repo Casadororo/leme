@@ -584,7 +584,9 @@ fn worker_mode(args: &[String], all: &str) {
         if line.contains("REVISOR_LENTO") {
             std::thread::sleep(Duration::from_millis(1_500));
         }
-        let (two, out_) = if line.contains("decisao\\\": {") {
+        let (two, out_) = if line.contains("REVISOR_COMPLETO") {
+            ("confirmado", "completo")
+        } else if line.contains("decisao\\\": {") {
             ("falta", "operador")
         } else if line.contains("nao_feito") {
             ("falta", "volta")

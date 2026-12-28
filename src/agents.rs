@@ -2057,6 +2057,9 @@ fn finish(
     })
 }
 
+/// O que a conversa mostra de quem registrou a entrega e não escreveu nada.
+const SILENT: &str = "O trabalho terminou sem escrever uma resposta.";
+
 /// O fim de uma vez de um trabalho com contrato (`contract.rs`): espera o que passa sozinho, confere a
 /// entrega e devolve o que falta, ou leva ao operador o resultado, ou a decisão que é dele. Tudo sai do
 /// que está no disco: com o app fechado no meio, a passada seguinte refaz.
@@ -2227,13 +2230,18 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
             }
         }
         Next::Ask(q) => {
-            tell(source, answer.into())?;
+            // Sem nada escrito, a pergunta é o que ele tem a dizer.
+            let answer = match answer {
+                "" => q.text(),
+                said => said.to_string(),
+            };
+            tell(source, answer.clone())?;
             update(path, seen, |s| {
                 s.web = true;
                 let t = &mut s.task;
                 t.state = ASKS.into();
                 t.progress = None;
-                t.text = Some(answer.into());
+                t.text = Some(answer);
                 t.summary = Some(q.text());
                 t.options = q.opcoes.iter().map(|o| o.rotulo.clone()).collect();
                 t.options.extend(outward::line(&held));
@@ -2247,7 +2255,10 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
             sem_conferir,
         } => (falta, sem_conferir),
     };
-    let mut text = answer.to_string();
+    let mut text = match answer {
+        "" => SILENT.to_string(),
+        said => said.to_string(),
+    };
     // Com tudo feito, o que ele tentou a mais não é assunto do operador.
     let held = if missing.is_empty() { vec![] } else { held };
     if !held.is_empty() {
@@ -2256,9 +2267,14 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
             "\n\n**O leme segurou, porque não estava no seu pedido:** {what}. «Pedir o que falta» libera."
         );
     }
-    // ponytail: com «?» na mensagem, ele já perguntou lá, e repetir as opções embaixo só duplica.
+    // ponytail: com uma linha que termina em «?», ele já perguntou lá, e repetir as opções embaixo só
+    // duplica. O «?» no meio de um link não conta.
+    let asked = (answer.lines()).any(|l| {
+        l.trim_end_matches([' ', '*', '_', '»', '"', ')'])
+            .ends_with('?')
+    });
     if let Some(q) = d.and_then(|d| d.decisao.as_ref())
-        && !answer.contains('?')
+        && !asked
     {
         text += &format!("\n\n**Ficou uma pergunta:**\n\n{}", q.text());
     }
@@ -4713,6 +4729,47 @@ mod tests {
             said,
             "Revisei o export.\n\n**Ficou sem fazer:** Rodar a conferência."
         );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Só a linha que termina em «?» é pergunta já feita: o «?» de um link não esconde a que ficou.
+    #[test]
+    fn the_question_mark_of_a_link_does_not_hide_the_pending_question() {
+        let link = "REVISOR_COMPLETO: veja https://exemplo.test/busca?q=1 antes.";
+        for (name, said, asked) in [
+            ("link-com-pergunta", link, true),
+            (
+                "pergunta-em-negrito",
+                "REVISOR_COMPLETO\n\n**Publico hoje?**",
+                false,
+            ),
+        ] {
+            let (cfg, repo, path) = contract_job(name);
+            let ask = json!({"pergunta": "Publico hoje?", "recomendacao": "Sim", "opcoes": []});
+            let turn = contract::load(&path).unwrap().vez;
+            let d = json!({"decisao": ask, "itens": [{"id": 1, "estado": "feito", "prova": "x"},
+                {"id": 2, "estado": "feito", "prova": "a saída"}]});
+            contract::deliver(&path, turn, &d).unwrap();
+            let text = finish_turn(&cfg, &path, ended(&repo, said))
+                .task
+                .text
+                .unwrap();
+            assert_eq!(text.contains("**Ficou uma pergunta:**"), asked, "{text}");
+            let _ = std::fs::remove_dir_all(&cfg.data_dir);
+        }
+    }
+
+    /// Quem só registra, sem escrever nada ao operador, não deixa o resultado vazio.
+    #[test]
+    fn a_job_that_writes_nothing_still_has_a_text() {
+        let (cfg, repo, path) = contract_job("sem-resposta");
+        hand_in(
+            &path,
+            json!({"id": 2, "estado": "feito", "prova": "a saída"}),
+        );
+        let text = finish_turn(&cfg, &path, ended(&repo, "")).task.text;
+        assert_eq!(text.as_deref(), Some(SILENT));
+        assert_eq!(tasks::told(&path).last().unwrap().text, SILENT);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
