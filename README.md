@@ -499,7 +499,7 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   `<pasta>/links-abertos.txt`, sem abrir nada.
 - **O cartão de proposta mostra o texto exato**, porque é o que vai ser enviado. O de uma mensagem do Slack mostra o
   negrito, o itálico, o código e os links como chegam lá; se isso esconderia alguma palavra, mostra o texto cru.
-- **A ficha de uma tarefa** (o clique na barra, ou o «Abrir» da conversa) mostra o resumo, os passos, os arquivos, os
+- **A ficha de uma tarefa** (o clique na barra, ou o «Abrir» da conversa) mostra o resumo, os passos (numa pesquisa), os arquivos, os
   PRs, as fontes, o que foi pedido a quem fez, o modelo e o custo e, embaixo, a conversa com ela. Enquanto a
   pesquisa roda, a caixa dela leva o que você escreve a ela; a do trabalho é uma conversa com ele, em
   qualquer estado (abaixo).
@@ -812,7 +812,7 @@ no `config.toml` (`comando_stt`, sem shell) e nunca vê o cartão.
 
 #### A conversa com o trabalho
 
-![A ficha do trabalho que precisa de você, ao lado da conversa: os passos, os arquivos, o PR, a mensagem dele e a pergunta com as opções; embaixo, a caixa da conversa com ele](docs/pergunta-aberta.png)
+![A ficha do trabalho que precisa de você, ao lado da conversa: os arquivos, o PR, a mensagem dele e a pergunta com as opções; embaixo, a caixa da conversa com ele](docs/pergunta-aberta.png)
 
 - A ficha traz, embaixo, uma conversa direta com o trabalho:
   o que você escreve aparece na hora, ele responde ali, e a troca inteira fica guardada, também depois

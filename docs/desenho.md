@@ -1035,7 +1035,7 @@ enquanto ele pensa, e a resposta inteira.
 
 **A barra** tem três grupos: «Precisa de você» (as perguntas, os cartões e os pedidos sem resposta), «Em andamento» (com
 as análises e o que está agendado) e «Hoje» (as terminadas nas últimas 16 h). Com três ou mais rodando, cada uma é uma
-linha; numa pesquisa, o círculo diz quanto do plano já foi. «Hoje» mostra as que cabem na janela, e «Mostrar as N» o resto. Os PRs que
+linha, e o círculo enche com o tempo desde o pedido. «Hoje» mostra as que cabem na janela, e «Mostrar as N» o resto. Os PRs que
 esperam o operador vêm do vigia e ficam atrás da porta «Pull requests», com a conta.
 
 **Enquanto pensa**, o timão gira na linha do passo e na marca da barra, e uma palavra à toa (`app/src/words.ts`) troca a

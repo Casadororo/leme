@@ -148,8 +148,6 @@ pub struct Heard {
     asked: Option<i64>,
     waits: bool,
     worked: bool,
-    /// O operador já falou com ele, além do briefing.
-    talked: bool,
     /// A conversa acaba no aviso de que o limite de uso da conta acabou.
     limit: Option<Limit>,
     /// Os passos ainda sem resultado, na ordem: o id, a frase dele e o que o tipo da ferramenta diz.
@@ -290,7 +288,6 @@ impl Heard {
             }
             // A primeira é o briefing, que não é conversa.
             self.waits = self.asked.is_some();
-            self.talked |= self.waits;
             self.asked = Some(p.at);
             self.worked = false;
             (self.phrase, self.stepped, self.closed) = (None, None, false);
@@ -1926,6 +1923,8 @@ fn failed(id: &str, done: Res<()>) {
 /// O texto da tarefa, do que ele disse. Quem já tinha acabado e só respondeu a uma pergunta, sem fazer
 /// nada, não troca o resultado pela resposta.
 fn hear(s: &mut Saved, a: &Agent, since: i64) {
+    // Um trabalho não tem plano: o que uma versão anterior deixou gravado sai da tela.
+    s.task.plan.clear();
     let answered = only_answered(s, a.heard.worked);
     if !answered && a.heard.worked && a.heard.asked.is_some_and(|t| t >= since) {
         s.antes = None;
@@ -4037,11 +4036,11 @@ mod tests {
         let (start, tail) = next.split_at(20);
         append(&path, start);
         h.read();
-        assert_eq!(h.now.as_ref().unwrap().1, 2_000);
+        assert_eq!(h.stepped, None);
         append(&path, tail);
         h.read();
         h.read();
-        assert_eq!(h.now.as_ref().unwrap().1, 3_000);
+        assert_eq!(h.stepped.map(|p| p.1), Some(3_000));
         assert_eq!((h.said.len(), h.asked), (0, Some(1_000)));
         append(
             &path,

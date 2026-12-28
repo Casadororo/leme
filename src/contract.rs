@@ -204,11 +204,19 @@ impl Contract {
                 .collect()
         };
         let asked = long(&new);
-        // Só perguntar («por que não rodou?») não pede que se faça o que ficou de fora.
-        // ponytail: com uma frase sem «?» junto, conta como pedido.
+        // Perguntar o porquê não pede que se faça o que ficou de fora. «Consegue rodar agora?» pede.
+        // ponytail: só o «por que…?» conta como pergunta; o resto conta como pedido.
+        let asked_why = |line: &str| {
+            let line = line.trim().to_lowercase();
+            let line = line.trim_start_matches("e ").trim_start_matches("mas ");
+            line.ends_with('?')
+                && ["por que", "por quê", "porque", "pq "]
+                    .iter()
+                    .any(|w| line.starts_with(w))
+        };
         let only_asks = (new.replace(". ", ".\n").replace("! ", "!\n").lines())
             .filter(|l| !l.trim().is_empty())
-            .all(|l| l.trim_end().ends_with('?'));
+            .all(asked_why);
         let cited = |s: &Step| {
             !only_asks
                 && s.state == "falhou"
@@ -1313,6 +1321,12 @@ mod tests {
         ));
         c.take_new();
         assert_eq!(c.list(), format!("7. {out}\n"));
+
+        // Pedido em forma de pergunta traz o item de volta.
+        c.close(&[step(out, "falhou")]);
+        c.turn(Some("Consegue rodar a conferência na base agora?"));
+        c.take_new();
+        assert_eq!(c.list(), format!("8. {out}\n"));
     }
 
     /// O fim é segurado duas vezes e depois solto; com um comando ainda rodando ou com a entrega feita,
