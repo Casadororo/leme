@@ -9,13 +9,34 @@ on:
 permissions:
   contents: read
 
-# A new push to a PR cancels the old run. On main and on a tag each run is its own group: none waits, none is cancelled.
+# A new push to a PR cancels the old run. On main each run is its own group, and `supersede` stops the older ones.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Only GitHub's own actions (.claude/rules/dependencias.md); Rust comes from the runner's rustup.
 jobs:
+  # Runners are few: on main the newest commit is the one that matters, Windows included, so its run stops the older
+  # ones. A commit a tag points to keeps its run: the release waits for its checks. No checkout, no code of the repo.
+  supersede:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # to cancel a run
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: |
+          tagged=$(gh api --paginate "repos/$GH_REPO/tags" --jq '.[].commit.sha')
+          older=$(gh run list --workflow ci.yml --branch main --event push --limit 30 --json databaseId,headSha,number,status \
+            --jq ".[] | select(.status != \"completed\" and .number < $GITHUB_RUN_NUMBER) | \"\(.databaseId) \(.headSha)\"")
+          while read -r id sha; do
+            if [ -n "$id" ] && ! grep -qx "$sha" <<<"$tagged"; then gh run cancel "$id" || true; fi # it may have just ended
+          done <<<"$older"
+
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 15
