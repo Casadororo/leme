@@ -2353,7 +2353,12 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
             .and_then(|d| d.decisao.as_ref())
             .map(|q| q.pergunta.as_str()));
         // Um «não» dele no meio do caminho pode ser sobre as etapas de depois.
-        let back = since(&c).any(|w| crate::order::holds_back(&w));
+        // A que não chegou a ele também segura: ele escreveu, e a falha foi do leme.
+        let lost = tasks::told(path)
+            .into_iter()
+            .filter(|t| t.from.is_none() && t.error.is_some())
+            .map(|t| t.text);
+        let back = since(&c).chain(lost).any(|w| crate::order::holds_back(&w));
         let args = next_stage(&c);
         let name = first.label.trim_end_matches('.').to_string();
         let mut began = String::new();
@@ -4744,16 +4749,19 @@ mod tests {
             let path = tasks::path(&cfg, &first.task.id);
             contract::edit(&path, |c| {
                 (c.voltas, c.abrindo) = (99, then == "ABRINDO");
-                c.palavras
-                    .extend([then.to_string()].into_iter().filter(|w| !w.is_empty()));
+                c.palavras.extend(
+                    [then.to_string()]
+                        .into_iter()
+                        .filter(|w| !w.is_empty() && !w.starts_with("PERDIDA ")),
+                );
             })
             .unwrap();
             let one = json!({"id": 1, "estado": state, "prova": "a branch", "falta": "metade"});
             let turn = contract::load(&path).unwrap().vez;
             contract::deliver(&path, turn, &json!({"itens": [one]})).unwrap();
-            if then == "PERDIDA" {
+            if let Some(text) = then.strip_prefix("PERDIDA ") {
                 let lost = Told {
-                    text: then.into(),
+                    text: text.into(),
                     error: Some("ele não a recebeu".into()),
                     ..Told::default()
                 };
@@ -4801,8 +4809,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
 
         // A mensagem que nunca chegou a ele não segura a etapa para sempre.
-        let (cfg, _, _, next, said) = run("etapa-perdida", Value::Null, "feito", "PERDIDA");
+        let other = "PERDIDA e o resumo?";
+        let (cfg, _, _, next, said) = run("etapa-perdida", Value::Null, "feito", other);
         assert_eq!(next.len(), 1, "{said}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+        // A que mandava esperar segura, mesmo sem ter chegado.
+        let wait = "PERDIDA espera, a vitrine não";
+        let (cfg, _, done, next, _) = run("etapa-perdida-espera", Value::Null, "feito", wait);
+        assert_eq!((done.task.state.as_str(), next.len()), (tasks::OPEN, 0));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
 
         // A frase de «Pedir o que falta» é do núcleo: o «não» no nome de um item não segura nada.
