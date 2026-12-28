@@ -497,10 +497,10 @@ function shortcut() {
   about.shortcut = { keys: 'Ctrl+Alt+Espaço', state, command: `${quoted} --mostrar` }
 }
 
-// A atualização lê o GitHub Release (.claude/rules/app.md, `update.cjs`). Quando o `gh` dá um token, ele vai no
-// ambiente (evita limite de taxa e funciona também em repositório privado); em repositório público a
-// verificação segue mesmo sem o `gh`. Com «Atualizar sozinho», a versão nova baixa e entra quando o app fecha (o
-// AppImage se troca sozinho; o .deb pede a senha; no Windows, o instalador NSIS). Só no pacote; no demo, só o dublê.
+// A atualização lê o GitHub Release (.claude/rules/app.md, `update.cjs`), sem precisar do `gh`: quando ele dá um
+// token, o token vai no ambiente, mas com `publish.private: false` o atualizador não o usa. Com «Atualizar sozinho», a
+// versão nova baixa e entra quando o app fecha (o AppImage se troca sozinho; o .deb pede a senha; no Windows, o
+// instalador NSIS). Só no pacote; no demo, só o dublê.
 let updater = null
 const askToken = () =>
   new Promise((done) =>

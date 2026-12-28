@@ -66,9 +66,8 @@ module.exports = function updates({ engine, auto, tell, prepare, ready, beforeIn
     if (['procurando', 'baixando', 'instalando'].includes(state.step)) return
     // Com uma versão já achada, a procura corre por trás: a janelinha não volta para «procurando».
     if (['parada', 'em-dia', 'erro'].includes(state.step)) set({ step: 'procurando' })
-    await prepare()
     try {
-      checking = engine.checkForUpdates()
+      checking = prepare().then(() => engine.checkForUpdates())
       const found = await checking
       found?.downloadPromise?.catch(() => {}) // o evento `error` conta
       if (found === null) return set({ step: 'fora' }) // o pacote não se atualiza (linux-unpacked)
