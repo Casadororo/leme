@@ -806,7 +806,12 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             let skip = args["pular"].as_u64().unwrap_or(0) as usize;
             let out =
                 crate::ingest::conversation(cfg, session.as_deref(), skip, &recall::marked(&c)?)?;
-            actions::contaminate(cfg)?;
+            // A conversa do leme traz a marca que guarda. A de um trabalho, e a lista, não guardam nenhuma.
+            let kept = actions::kept(
+                &cfg.data_dir.join("run"),
+                session.as_deref().unwrap_or_default(),
+            );
+            actions::contaminate_as(cfg, kept)?;
             Ok(out)
         }
         "abrir_memoria" => {
@@ -815,7 +820,10 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 kind: "trecho".into(),
                 id: id.into(),
             };
-            actions::contaminate_as(cfg, memory::mark(&c, cfg, &[m])?)?;
+            // Da que «não vale mais» só volta o aviso.
+            if !recall::marked(&c)?.contains(id) {
+                actions::contaminate_as(cfg, memory::mark(&c, cfg, &[m])?)?;
+            }
             Ok(
                 recall::open(&c, cfg, id)?
                     .unwrap_or_else(|| format!("não há rodada com o id {id}")),

@@ -146,7 +146,7 @@ núcleo, com teste.
   cópias deles (`.bak`, `.old` e `~` no fim). É uma lista só (`brain::secrets`): vale também no nome citado num
   comando, no corte do diff, na busca de conteúdo e no `agy`. A busca numa pasta inteira também pula
   esses arquivos (testado com isca). O Glob ainda lista os nomes. O modelo do arquivo de ambiente (`.env.example`,
-  `.sample`, `.template`) não é segredo: o histórico o mostra. O Read e o Grep ainda o negam, e a busca de conteúdo
+  `.sample`, `.template`) não é segredo: o histórico o mostra, se o nome acaba aí e não é o de uma pasta. O Read e o Grep ainda o negam, e a busca de conteúdo
   o pula, porque a regra de permissão e a exclusão do `git` não têm exceção.
 - **Níveis, decididos no núcleo:**
 
@@ -176,7 +176,7 @@ núcleo, com teste.
     operador marcou «não vale mais», passam à conversa a marca de onde vieram. Não marcam a palavra do operador (os
     pedidos do histórico e o fato que ele mandou guardar), o que o `gh` e o `git` confirmam nem a troca de uma conversa
     limpa do leme. O trecho de uma sessão de trabalho marca sempre: quase toda sessão leu um PR, um conector ou a saída
-    de um comando. O `ler_conversa` também marca sempre.
+    de um comando. No `ler_conversa`, vale a marca da conversa lida; a de um trabalho e a lista marcam.
   - **Vai com a tarefa** (`limpa`, em `tasks::Saved` e na ordem da agenda): o pedido de uma pesquisa quem
     escreve é o cérebro, então a conversa que abre a tarefa, a que recebe o resultado e o turno que a lê
     ficam com a marca da conversa que a pediu. A pergunta de um trabalho conta como o resultado dele.

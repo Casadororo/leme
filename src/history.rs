@@ -364,21 +364,24 @@ const GIT: &[Git] = &[
 ];
 
 /// A palavra cita um arquivo de segredo (`brain::SECRETS`). Ela pode trazer mais do que o nome
-/// (`HEAD:.env`, `contents/.env?ref=main`), então basta conter um deles.
+/// (`HEAD:.env`, `contents/.env?ref=main`), então basta conter um deles. O modelo do arquivo de ambiente só
+/// conta quando o nome acaba nele: em `.env.example/banco` e em `.env.example local` ele é só um pedaço.
 pub(crate) fn secret(word: &str) -> bool {
     let w: String = word
         .replace('\\', "/")
         .to_lowercase()
-        .split_inclusive(|c: char| !(c.is_alphanumeric() || "._-~".contains(c)))
-        .map(|piece| {
-            let name =
-                piece.trim_end_matches(|c: char| !(c.is_alphanumeric() || "._-~".contains(c)));
+        .split('?')
+        .map(|part| {
+            let other = |c: char| !(c.is_alphanumeric() || "._-".contains(c));
+            let name = part.rsplit(other).next().unwrap_or_default();
+            let before = &part[..part.len() - name.len()];
             match crate::brain::env_template(name) {
-                true => piece.replace(".env", ""),
-                false => piece.into(),
+                true => format!("{before}{}", name.replace(".env", "")),
+                false => part.into(),
             }
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .join("?");
     crate::brain::SECRETS
         .iter()
         .map(|p| p.trim_start_matches("**/").replace('*', ""))

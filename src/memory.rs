@@ -1009,6 +1009,22 @@ mod tests {
         );
         assert_eq!(after("recall", json!({"texto": "zinco"})).1, Clean);
         assert_eq!(after("abrir_memoria", json!({"id": "r-zinco"})).1, Clean);
+        // A conversa inteira traz a marca dela; a de um trabalho e a lista não guardam nenhuma.
+        for (id, want) in [
+            ("r-bergamota", Clean),
+            ("r-caqui", Checks),
+            ("r-damasco", Others),
+            ("r-hibisco", Others),
+            ("", Others),
+        ] {
+            let kept = after("ler_conversa", json!({"conversa": id})).1;
+            assert_eq!(kept, want, "ler_conversa {id}");
+        }
+        // Da que «não vale mais» só volta o aviso.
+        db::invalidate(&c, "trecho", "r-hibisco", time::now_ms(), false).unwrap();
+        let (said, kept) = after("abrir_memoria", json!({"id": "r-hibisco"}));
+        assert!(!said.contains("hibisco em"), "{said}");
+        assert_eq!(kept, Clean);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

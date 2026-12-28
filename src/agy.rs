@@ -251,10 +251,9 @@ pub fn hook_command(exe: &Path, rule: &Path) -> String {
 pub fn is_secret_path(path: &str) -> bool {
     let norm = path.replace('\\', "/").to_ascii_lowercase();
     let names: Vec<&str> = norm.split('/').filter(|n| !n.is_empty()).collect();
+    // Só o arquivo é modelo: o que está numa pasta com esse nome não é.
+    let template = names.last().is_some_and(|n| crate::brain::env_template(n));
     let is = |pattern: &str, name: &str| {
-        if pattern.contains(".env") && crate::brain::env_template(name) {
-            return false;
-        }
         let bare = pattern.trim_matches('*');
         match (pattern.starts_with('*'), pattern.ends_with('*')) {
             (true, true) => name.contains(bare),
@@ -266,6 +265,10 @@ pub fn is_secret_path(path: &str) -> bool {
     crate::brain::secrets().iter().any(|p| {
         let p = p.trim_start_matches("**/").trim_end_matches("/**");
         let parts: Vec<&str> = p.split('/').collect();
+        let names = match template && p.contains(".env") {
+            true => &names[..names.len() - 1],
+            false => &names[..],
+        };
         names
             .windows(parts.len())
             .any(|w| parts.iter().zip(w).all(|(p, n)| is(p, n)))
@@ -711,6 +714,9 @@ mod tests {
             "/repo/.npmrc.bak",
             "/repo/tmp/local_secret.txt~",
             "/repo/secret.env.example",
+            "/repo/.env.example/banco",
+            "/repo/.env.example local",
+            "/repo/.env bar.example",
         ] {
             assert!(is_secret_path(secret), "deveria bloquear: {secret}");
             // A mesma lista vale no comando do histórico.

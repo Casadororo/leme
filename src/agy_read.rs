@@ -808,8 +808,13 @@ impl Hide {
         let bare = without_color(line);
         if bare.starts_with("diff --") {
             let names = unquoted(&bare);
+            // Com espaço num nome, não se sabe onde ele acaba, e o modelo do arquivo de ambiente
+            // (`.env.example local`) pode ser só o começo de outro.
+            let words = names.split_whitespace().count();
+            let spaced = words > 3 + usize::from(names.starts_with("diff --git"));
             *self = Self {
-                secret: names.split_whitespace().any(secret_file),
+                secret: names.split_whitespace().any(secret_file)
+                    || spaced && names.to_lowercase().contains(".env"),
                 ..Self::default()
             };
             return match self.secret {
@@ -1375,6 +1380,9 @@ mod tests {
             "app/loja.key~",
             ".netrc.old",
             ".env.example.local",
+            ".env.example local",
+            "app/prod.env.sample (2)",
+            ".env.template/banco",
         ];
         for name in secret {
             assert!(secret_file(name), "{name}");
@@ -1460,6 +1468,9 @@ mod tests {
             ("show HEAD:prod.env", false),
             ("show HEAD:certs/loja.pem.bak", false),
             ("show HEAD:.env.example.local", false),
+            ("show 'HEAD:.env.example local'", false),
+            ("log --oneline -- '.env.example local'", false),
+            ("show HEAD:.env.template/banco", false),
         ] {
             assert_eq!(ask("", cmd).is_ok(), shown, "{cmd}");
         }

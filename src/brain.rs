@@ -197,9 +197,8 @@ pub fn secrets() -> &'static [String] {
 
 /// O modelo de um arquivo de ambiente (`.env.example`), que se versiona para dizer que chaves existem.
 pub fn env_template(name: &str) -> bool {
-    [".example", ".sample", ".template"]
-        .iter()
-        .any(|end| name.strip_suffix(end).is_some_and(|n| n.contains(".env")))
+    let ends = [".example", ".sample", ".template"];
+    name.contains(".env.") && ends.iter().any(|end| name.ends_with(end))
 }
 
 /// As regras de permissão do cérebro (`--settings`): Read e Grep negados nos segredos. A regra não tem
