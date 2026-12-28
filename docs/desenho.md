@@ -804,14 +804,16 @@ se interpreta:
 |:-|:-|
 | «…leva até o merge» (ou «segue», «vai»), no começo ou no fim da frase | o merge do PR que ele mesmo abrir naquele repositório |
 | «faz o merge», «pode fazer o merge» ou «mergeia», no começo da frase | o mesmo |
+| «…abre o PR e faz o merge» (ou «faz merge», «mergeia»), no fim da frase, depois de «e» ou vírgula | o mesmo, e nunca um PR citado |
 | «faz o merge do #12», «mergeia o PR #12» | o merge do #12, e só |
 | «sobe em homologação», «faz o deploy em produção», e nada mais na frase | o deploy naquele ambiente |
 | «não faz o merge» | nada: a permissão que havia sai |
 
-O número de um PR em outra frase não conta. Com «não», «sem», «se», «quando», «só», «antes», «mas», «depois que» ou uma
-pergunta, a frase não libera nada. O que não casa custa um clique no fim, mesmo quando era uma ordem («abre o PR, espera o
-CI e faz o merge»). Mensagem, card, e-mail, release, tag e escrita na branch principal nunca saem do texto: só do clique.
-As frases, dos dois lados, estão no teste `only_the_listed_phrases_grant_and_only_their_target`.
+O número de um PR em outra frase não conta. Com «não», «sem», «se», «quando», «só», «antes», «mas», «depois que», «eu»,
+«meu» ou uma pergunta, a frase não libera nada. No fim da frase, uma descrição também libera («Pedro revisa e faz o
+merge»), e o pior caso é entrar um PR do próprio trabalho. O que não casa custa um clique no fim, mesmo quando era uma ordem
+(«faz o deploy», sem dizer onde). Mensagem, card, e-mail, release, tag e escrita na branch principal nunca saem do texto:
+só do clique. As frases, dos dois lados, estão no teste `only_the_listed_phrases_grant_and_only_their_target`.
 
 **A recusa não para o trabalho.** Ela diz ao modelo, numa frase, para seguir com o resto, entregar e pôr em
 `falta` o que espera o operador. O portão guarda o que recusou, com o alvo. No fim, se algo do pedido ficou

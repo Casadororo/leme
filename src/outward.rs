@@ -85,7 +85,7 @@ fn one(list: &str, w: &str) -> bool {
 const PROD: &str = "produção producao prod prd production";
 const TEST: &str = "homologação homologacao homolog hml staging stg tst qa";
 /// Com uma destas na frase, ela não libera nada.
-const DOUBT: &str = "não nao nem nunca sem se quando caso enquanto só so antes mas";
+const DOUBT: &str = "não nao nem nunca sem se quando caso enquanto só so antes mas eu meu minha";
 /// Antes da ação, estas a proíbem.
 const NOT: &str = "não nao nem nunca sem segura cancela esquece";
 /// Quem conta o que outra pessoa disse.
@@ -219,12 +219,20 @@ fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
             let first = i == 0 && ends(4);
             go && (first || i + 4 == w.len() && (i == 0 || one(", e pode", at(i - 1))))
         });
-        if until {
+        // «Abre o PR, espera o CI e faz o merge»: no fim, só o do PR que o trabalho abrir. Também pega quem descreve
+        // («Pedro revisa e faz o merge»), e o pior caso é entrar um PR do próprio trabalho.
+        let tail = ["faz o merge", "faz merge", "faça o merge", "mergeia"];
+        let chain = tail.iter().any(|t| {
+            let from = w.len().saturating_sub(t.split(' ').count());
+            from > 0 && is(from, t) && one(", e", at(from - 1))
+        });
+        if until || chain {
             out.push((true, grant(MERGE, repo)));
         }
         // «Faz o merge», «pode fazer o merge do #12», «mergeia o PR #12».
         let merge = match at(0) {
             "faz" | "faça" if is(1, "o merge") => 3,
+            "faz" if at(1) == "merge" => 2,
             "pode" if is(1, "fazer o merge") => 4,
             "mergeia" => 1,
             _ => 0,
@@ -1856,6 +1864,13 @@ mod tests {
             ("segue até o merge", "merge acme/loja"),
             ("vai até o merge, por favor", "merge acme/loja"),
             ("faz o merge", "merge acme/loja"),
+            ("faz merge do #12", "merge acme/loja#12"),
+            ("abre o PR, espera o CI e faz o merge", "merge acme/loja"),
+            ("arruma o frete, abre o PR e mergeia.", "merge acme/loja"),
+            ("arruma o frete, faz merge", "merge acme/loja"),
+            // No fim da frase, só o do próprio trabalho: o citado, não.
+            ("revisa o PR #12 e faz o merge", "merge acme/loja"),
+            ("Pedro revisa e faz o merge", "merge acme/loja"),
             ("Faça o merge do PR.", "merge acme/loja"),
             ("pode fazer o merge", "merge acme/loja"),
             ("Arruma o frete. Abre o PR. Mergeia.", "merge acme/loja"),
@@ -1890,7 +1905,6 @@ mod tests {
             "explica como o CI roda os testes e faz o deploy",
             "documenta o fluxo que compila e faz o deploy",
             "investiga por que o bot aprova e faz o merge sozinho",
-            "Pedro revisa e faz o merge",
             "o workflow compila, roda os testes e faz o deploy. arruma a ordem",
             "o script está errado: faz o deploy antes dos testes",
             "erro no botão: sobe em produção sem perguntar",
@@ -1935,6 +1949,9 @@ mod tests {
             "depois que eu aprovar, faz o merge",
             "quando eu aprovar, faz o merge",
             "espera eu olhar e faz o merge",
+            "espera meu ok e faz o merge",
+            "arruma o frete e não faz o merge",
+            "junta as listas e faz o merge das duas",
             "roda os testes antes de fazer o merge",
             "deixa pronto para mergear",
             // Pergunta, negação e citação.
@@ -1951,7 +1968,6 @@ mod tests {
             "faz o deploy",
             "bota no ar",
             "depois sobe em produção",
-            "abre o PR, espera o CI e faz o merge",
             "quando o CI passar pode fazer o merge",
             "leva até o merge sem me perguntar",
             "Faz o PR, o merge e o deploy",
