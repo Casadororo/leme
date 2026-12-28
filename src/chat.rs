@@ -3867,9 +3867,10 @@ impl<'a> Chat<'a> {
                     .told
                     .iter()
                     .filter(|m| m.from.is_none() && m.read.is_some());
-                let got = mine.map(|m| m.at).max();
+                // Pelo número, e não pela hora: duas podem sair no mesmo milissegundo.
+                let got = mine.map(|m| m.n).max();
                 t.told.retain(|m| {
-                    m.from.is_none() && m.read.is_none() && (m.error.is_none() || Some(m.at) > got)
+                    m.from.is_none() && m.read.is_none() && (m.error.is_none() || Some(m.n) > got)
                 });
             }
             if t.state == "rodando"
@@ -9197,6 +9198,12 @@ pub mod tests {
         };
         let [first, second] = ["e agora?", "e o lote?"].map(String::from);
         tasks::tell(&cfg, "trabalho:s", &second).unwrap();
+        // As duas no mesmo milissegundo, como numa máquina rápida: quem as ordena é o número.
+        let mut list = tasks::told(&path);
+        let at = list[list.len() - 2].at;
+        list.last_mut().unwrap().at = at;
+        let body = serde_json::to_string(&list).unwrap();
+        std::fs::write(tasks::told_path(&path), body).unwrap();
         let t = panel(&mut r, &rx).unwrap();
         assert_eq!(going(t), [(first, None), (second.clone(), None)]);
         tasks::mark_told(&path, &[2], time::now_ms(), None).unwrap();
