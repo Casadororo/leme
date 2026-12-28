@@ -457,6 +457,8 @@ function apply(c: Chat, o: Action): Chat {
     }
     case 'decided': {
       const at = card(o.id)
+      // O trocado de antes de um `/clear` não está na tela, e a linha dele não vira um aviso solto.
+      if (!at && (o.status === 'tirada' || o.status === 'retirada')) return c
       return at ? at.put({ ...at.it, decided: o, tap: null, run: null }) : add({ k: 'note', level: o.status === 'falhou' ? 'warn' : 'dim', text: o.line })
     }
     case 'checked': {

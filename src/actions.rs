@@ -1034,8 +1034,11 @@ fn record_over(
         ("trabalho" | "liberar", Some(id)) => Some(id.to_string()),
         _ => crate::order::asker(&t, ""),
     };
-    let pre = json!({"contaminado": contaminated, "fora": t["fora"] == true, "turno": t["at"],
+    let mut pre = json!({"contaminado": contaminated, "fora": t["fora"] == true, "turno": t["at"],
         "pedido": asked, "espera": true, "de": from, "sessao": t["sessao"]});
+    if let Some(old) = replaces {
+        pre[OVER] = old.into();
+    }
     let tx = db::write(c)?;
     // Na mesma gravação: dos dois turnos que propõem ao mesmo tempo, um vê o do outro.
     let mut twins = beside(&tx, &t, kind)?;
@@ -1175,6 +1178,74 @@ const PULLED: &str = "tirado";
 
 const REPLACED: &str = "trocado pelo de baixo";
 
+/// Nas pré-condições do cartão que entrou no lugar de outro: o número do que saiu.
+const OVER: &str = "troca";
+
+/// O cartão que saiu porque o pedido seguiu por outro caminho.
+const SUPERSEDED: &str = "o pedido seguiu pela sua mensagem";
+const STARTED: &str = "o trabalho já começou";
+
+/// A cadeia de trocas do cartão `?1`: os que ele trocou, os que o trocaram, e ele.
+fn chain() -> String {
+    format!(
+        "WITH RECURSIVE elo(id) AS (
+           SELECT ?1
+           UNION SELECT json_extract(p.preconditions, '$.{OVER}') FROM proposal p, elo
+             WHERE p.id = elo.id AND json_extract(p.preconditions, '$.{OVER}') IS NOT NULL
+           UNION SELECT p.id FROM proposal p, elo WHERE json_extract(p.preconditions, '$.{OVER}') = elo.id)"
+    )
+}
+
+/// O que já saiu (ou pode ter saído) por outro cartão da cadeia de `id`: trazer este de volta, ou tentar de
+/// novo, mandaria a mesma coisa duas vezes. A que falhou antes de escrever não conta.
+fn sent_beside(c: &Connection, id: i64) -> Res<Option<&'static str>> {
+    let sent: Option<(String, bool)> = c
+        .query_row(
+            &format!(
+                "{} SELECT status, coalesce(result, '') = '' FROM proposal
+                 WHERE id IN elo AND id != ?1
+                   AND (status IN ('aprovada', 'feita') OR result IN (?2, ?3))
+                 ORDER BY status = 'feita' DESC, id DESC LIMIT 1",
+                chain()
+            ),
+            params![id, SUPERSEDED, STARTED],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(
+        sent.map(|(status, running)| match (status.as_str(), running) {
+            ("feita", _) => "que já foi feito",
+            ("aprovada", true) => "que já foi aprovado",
+            // O resultado guardado numa aprovada é o motivo de não se saber se saiu.
+            ("aprovada", false) => "que pode já ter saído: confira no destino",
+            _ => "e o pedido já seguiu",
+        }),
+    )
+}
+
+/// As linhas dos cartões tirados ou trocados da cadeia de `id`, como ficam agora: `(cartão, pode voltar,
+/// frase)`. O cartão que ainda espera, ou que se decidiu pelo operador, não entra.
+pub fn chain_lines(c: &Connection, id: i64) -> Res<Vec<(i64, bool, String)>> {
+    let pulled: Vec<i64> = c
+        .prepare(&format!(
+            "{} SELECT id FROM proposal WHERE id IN elo AND status = 'recusada'
+               AND json_extract(preconditions, '$.{PULLED}') = 1 ORDER BY id",
+            chain()
+        ))?
+        .query_map([id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    pulled
+        .into_iter()
+        .map(|id| {
+            let why = get(c, id)?.result;
+            Ok(match sent_beside(c, id)? {
+                Some(sent) => (id, false, format!("{why}, {sent}")),
+                None => (id, true, why),
+            })
+        })
+        .collect()
+}
+
 /// Tira da espera um cartão, para ele poder voltar. `false`: ele já não esperava.
 fn pull(c: &Connection, id: i64, why: &str) -> Res<bool> {
     let n = c.execute(
@@ -1231,7 +1302,15 @@ pub fn restore(c: &Connection, cfg: &Config, id: i64) -> Res<()> {
             }
         }
     }
-    let n = c.execute(
+    // Na mesma gravação da volta: o Enter no outro, em outra janela, não passa no meio.
+    let tx = db::write(c)?;
+    if let Some(sent) = sent_beside(&tx, id)? {
+        return Err(format!(
+            "o cartão {id} não volta: há outro no lugar dele, {sent}. Trazer este mandaria em dobro"
+        )
+        .into());
+    }
+    let n = tx.execute(
         &format!(
             "UPDATE proposal SET status = 'pendente', decided_at = NULL, result = NULL,
                     preconditions = json_remove(preconditions, '$.{PULLED}')
@@ -1239,6 +1318,7 @@ pub fn restore(c: &Connection, cfg: &Config, id: i64) -> Res<()> {
         ),
         [id],
     )?;
+    tx.commit()?;
     if n == 0 {
         return Err(format!("a proposta {id} não é um cartão que o leme tirou").into());
     }
@@ -1602,11 +1682,19 @@ pub fn retry(c: &Connection, cfg: &Config, id: i64) -> Res<Proposal> {
     } else {
         "aprovada"
     };
-    let n = c.execute(
+    let tx = db::write(c)?;
+    if let Some(sent) = sent_beside(&tx, id)? {
+        return Err(format!(
+            "nada foi refeito: há outro cartão no lugar deste, {sent}. Tentar de novo mandaria em dobro"
+        )
+        .into());
+    }
+    let n = tx.execute(
         "UPDATE proposal SET status = ?2, result = NULL, decided_at = ?3
          WHERE id = ?1 AND status = 'falhou'",
         params![id, to, time::now_ms()],
     )?;
+    tx.commit()?;
     if n == 0 {
         return Err(format!("a proposta {id} não falhou: não há o que tentar de novo").into());
     }
@@ -1648,7 +1736,7 @@ pub fn starting_work(c: &Connection, ws: &str) -> Res<Vec<Value>> {
 /// O pedido do cartão `id` segue pela mensagem do operador: o cartão sai antes de o trabalho começar, e
 /// só um dos dois começa. Falha se ele já se decidiu (o Enter chegou primeiro).
 pub fn supersede(c: &Connection, cfg: &Config, id: i64) -> Res<()> {
-    let why = "o pedido seguiu pela sua mensagem";
+    let why = SUPERSEDED;
     decide_as(c, cfg, id, "recusada", None, Some(why))
 }
 
@@ -1672,14 +1760,14 @@ pub fn started(c: &Connection, cfg: &Config, args: &Value) -> Res<()> {
         .collect::<Result<_, _>>()?;
     for id in ids {
         c.execute(
-            "UPDATE proposal SET status = 'recusada', decided_at = ?2, result = 'o trabalho já começou'
+            "UPDATE proposal SET status = 'recusada', decided_at = ?2, result = ?3
              WHERE id = ?1 AND status IN ('pendente', 'falhou')",
-            params![id, time::now_ms()],
+            params![id, time::now_ms(), STARTED],
         )?;
         log_action(
             cfg,
             json!({"t": "decisao", "id": id, "at": time::now_ms(), "status": "recusada",
-                "resultado": "o trabalho já começou"}),
+                "resultado": STARTED}),
         )?;
     }
     // O que o leme tirou deste pedido também não volta mais: o Enter nele subiria o segundo.

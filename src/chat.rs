@@ -4445,6 +4445,10 @@ impl Chat<'_> {
                     Ok(()) => self.wait(id),
                     Err(e) => {
                         self.note(Level::Warn, e.to_string());
+                        // Um botão que ficou para trás (outra janela, o trabalho que já começou) sai.
+                        chain_lines(&self.c, id)
+                            .into_iter()
+                            .for_each(|o| self.out(o));
                         Ok(())
                     }
                 };
@@ -4557,7 +4561,15 @@ impl Chat<'_> {
             return Ok(());
         }
         match actions::retry(&self.c, self.cfg, id) {
-            Err(e) => self.note(Level::Warn, e.to_string()),
+            // Sem o botão: ele não volta a valer.
+            Err(e) => self.out(Out::Decided {
+                id,
+                status: "falhou".into(),
+                line: e.to_string(),
+                link: None,
+                retry: false,
+                check: false,
+            }),
             Ok(p) if p.status == "pendente" => self.wait(id)?,
             Ok(_) => {
                 self.guard = Some(Instant::now());
@@ -4598,6 +4610,9 @@ impl Chat<'_> {
             acts.lock().unwrap().insert(id, watch.clone());
         }
         self.out(Out::Running { id, cancel });
+        chain_lines(&self.c, id)
+            .into_iter()
+            .for_each(|o| self.out(o));
         std::thread::spawn(move || {
             let ran = db::open(&cfg.db_path()).and_then(|c| {
                 actions::execute(&c, &cfg, id, |p| match p.kind.as_str() {
@@ -4718,6 +4733,12 @@ impl Chat<'_> {
                         });
                     }
                 },
+            }
+            // O fim muda o que os trocados dizem: o que falhou ou foi cancelado devolve o «trazer de volta».
+            if let Ok(c) = db::open(&cfg.db_path()) {
+                for o in chain_lines(&c, id) {
+                    tx.send(o);
+                }
             }
             acting.fetch_sub(1, Ordering::SeqCst);
         });
@@ -4883,6 +4904,23 @@ fn scan_events(cfg: &Config, c: &Connection, seen: i64) -> Res<(Vec<Out>, i64)> 
         });
     }
     Ok((out, last))
+}
+
+/// O que os cartões trocados da cadeia de `id` dizem agora: com «trazer de volta» (`tirada`), ou sem ele
+/// (`retirada`) quando algo da cadeia já saiu.
+fn chain_lines(c: &Connection, id: i64) -> Vec<Out> {
+    actions::chain_lines(c, id)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(id, back, line)| Out::Decided {
+            id,
+            status: if back { "tirada" } else { "retirada" }.into(),
+            line,
+            link: None,
+            retry: false,
+            check: false,
+        })
+        .collect()
 }
 
 /// O caminho até a tela, que grava em `tela.jsonl` o que ela mostra: só acréscimo, 0600, uma linha
