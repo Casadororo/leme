@@ -642,8 +642,9 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
 - **A conversa com um trabalho:** o que o operador escreve na conversa dele, com ele rodando, parado
   numa pergunta ou já acabado, vai a ele sem cérebro (`tasks::tell`), e o que ele responde volta à mesma
   conversa. Ela fica em `tarefas/<id>.dizer.json`, na ordem: as mensagens do operador e as respostas do
-  trabalho (`from`, o uuid da linha no transcript). Das falas dele entram a primeira depois de cada
-  mensagem e a que fechou a vez; o resto é narração, que fica na linha ao vivo. O app a recebe inteira a
+  trabalho (`from`, o uuid da linha no transcript). Das falas dele entram a que responde a uma mensagem
+  e a que fecha a vez; o «vou olhar», os passos e o que ele diz ao leme (a cobrança do recibo, a conferência
+  que devolveu) ficam fora, na linha ao vivo ou nos bastidores. O app a recebe inteira a
   cada mudança (`Out::Talk`). Quem já tinha acabado (pronto, parado ou com falha) e só responde, sem
   usar ferramenta, volta ao estado em que estava, com o plano e o resultado de antes. Parado no meio do
   plano, ler um arquivo para responder também é só responder: ele voltou ao trabalho quando diz em que
@@ -681,10 +682,15 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   conversa do trabalho aberta; o bloco que espera mostra sempre a de agora, como as opções.
 - **O pedido conferido** (`src/contract.rs`, `docs/protocolo.md`): o trabalho nasce com o pedido em itens
   (`<id>.contrato.json`), uma ferramenta do leme para entregar (`mcp__leme_contrato__entregar`) e um hook
-  `Stop` que cobra a entrega. Quando ele para, o núcleo não leva o resultado direto: `agents::close`
-  espera o que passa sozinho, confere a entrega com um revisor que só lê (o modelo da pesquisa, até US$
-  0,40), devolve o que falta (até 2 vezes, e antes se nada mudou) e só então leva ao operador o resultado
-  ou a decisão que é dele. Enquanto isso a tarefa segue `rodando`, com a linha do que o leme faz. O que
+  `Stop` que cobra a entrega. A entrega é o recibo para a máquina (os itens, com a prova ou o que falta);
+  o que o operador lê é a última mensagem do trabalho, escrita como ele fala. Quando ele para, o núcleo
+  não leva o resultado direto: `agents::close` espera o que passa sozinho, confere com um revisor que só lê
+  (o modelo da pesquisa, até US$ 0,40), devolve o que viu que falta (até 2 vezes, e antes se nada mudou) e
+  só então leva ao operador a mensagem ou a decisão que é dele. A conferência não fala com ele: o que não
+  deu para conferir fica no registro. O item que já chegou a ele fecha (`Contract::close`): o pedido
+  seguinte é conferido sozinho, e o que ficou de fora só volta se ele o citar. Alternativa vista e
+  recusada: um teto de palavras cobrado pelo núcleo, com campos separados na entrega. Deixava o texto
+  curto e o modelo com cara de formulário; o briefing diz como falar. Enquanto isso a tarefa segue `rodando`, com a linha do que o leme faz. O que
   ficou de fora termina em «pronto em parte» (o estado `sem conclusão`), com o item e o motivo. Dali, o
   operador pede o que falta (`Task::rest`, só os itens, que são do pedido: o motivo é texto do trabalho e não
   volta a ele como palavra do operador), pelo caminho de toda mensagem, ou o deixa como está (`In::Dismiss`
