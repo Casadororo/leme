@@ -84,30 +84,46 @@ fn one(list: &str, w: &str) -> bool {
 
 const PROD: &str = "produção producao prod prd production";
 const TEST: &str = "homologação homologacao homolog hml staging stg tst qa";
-/// Com uma destas na frase, ela não libera nada.
-const DOUBT: &str = "não nao nem nunca sem se quando caso enquanto só so antes mas eu meu minha";
-/// Antes da ação, estas a proíbem.
-const NOT: &str = "não nao nem nunca sem segura cancela esquece";
+/// Com uma destas na frase, ela não libera nada, e tira o que havia da ação que ela cita.
+const DOUBT: &str =
+    "não nao nem nunca sem se quando caso enquanto só so antes mas eu meu minha comigo menos ainda";
+/// Estas só tiram: «esquece o frete e faz o merge» continua uma ordem.
+const STOP: &str = "segura segure cancela cancele esquece tira tire";
+/// Como a frase cita cada ação, para tirar.
+const NAMES: &[(&str, &str)] = &[
+    (MERGE, "merge mergeia mergeie mergear mescla mescle mesclar"),
+    (DEPLOY, "deploy deploya deploye deployar sobe suba subir ar"),
+    (RELEASE, "release tag publica publique publicar"),
+    (MAIN, "main master principal"),
+    (
+        WRITE,
+        "mensagem avisa avise card comenta comente posta poste",
+    ),
+];
 /// Quem conta o que outra pessoa disse.
 const SAID: &str = "pediu pediram pede disse disseram diz dizem falou falaram escreveu escreveram comentou respondeu \
      sugeriu mandou avisou segundo";
 
-/// O texto sem o que o operador citou de outra pessoa: entre aspas ou crases, num bloco de código, numa
-/// linha começada com `>`, ou depois de «a Ana disse:».
-fn own_words(text: &str) -> String {
-    let mut out = String::new();
-    let (mut code, mut until, mut told) = (false, None, false);
+/// As linhas sem o que está entre aspas ou crases, num bloco de código ou depois de `>`. `true` marca o que pode ser
+/// de outra pessoa ou só descrever: o que vem depois de «a Ana disse:», e o parágrafo depois de uma linha que acaba em
+/// dois-pontos.
+fn own_words(text: &str) -> Vec<(String, bool)> {
+    let mut out = vec![];
+    // `next`: o parágrafo que vem ainda não começou.
+    let (mut code, mut until, mut told, mut next) = (false, None, false, false);
     for l in text.lines() {
         if l.trim_start().starts_with("```") {
             code = !code;
             continue;
         }
         if l.trim().is_empty() {
-            told = false;
-        }
-        if code || told || l.trim_start().starts_with('>') {
+            told = next;
             continue;
         }
+        if code || l.trim_start().starts_with('>') {
+            continue;
+        }
+        next = false;
         let mut before = ' ';
         let mut line = String::new();
         let mut it = l.chars().peekable();
@@ -121,14 +137,14 @@ fn own_words(text: &str) -> String {
                 (None, '"' | '`') => until = Some(c),
                 (None, '\'') if !before.is_alphanumeric() => until = Some(c),
                 (None, ':') if it.peek().is_none_or(|n| n.is_whitespace()) => {
-                    let from = line.rfind(['.', '!', '?', ';']).map_or(0, |i| i + 1);
+                    let from = line.rfind(['.', '!', '?']).map_or(0, |i| i + 1);
                     let said = line[from..].to_lowercase();
                     let mut said = said.split(|c: char| !c.is_alphanumeric());
-                    if said.any(|w| one(SAID, w)) {
-                        told = true;
-                        break;
-                    }
                     line.push(c);
+                    if said.any(|w| one(SAID, w)) {
+                        out.push((std::mem::take(&mut line), told));
+                        told = true;
+                    }
                 }
                 _ => line.push(c),
             }
@@ -136,8 +152,11 @@ fn own_words(text: &str) -> String {
         }
         // A aspa simples não passa da linha: pode ser só um apóstrofo.
         until = until.filter(|u| *u != '\'');
-        out += &line;
-        out.push('\n');
+        let heads = l.trim_end_matches(['*', '_', ' ']).ends_with(':');
+        out.push((line, told));
+        if heads {
+            (told, next) = (true, true);
+        }
     }
     out
 }
@@ -149,7 +168,7 @@ fn sentences(text: &str) -> Vec<(String, bool)> {
     while let Some(c) = it.next() {
         // O ponto de um link ou de um número não acaba a frase.
         let last = it.peek().is_none_or(|n| n.is_whitespace());
-        if "\n!;".contains(c) || ".?".contains(c) && last {
+        if "\n!".contains(c) || ".?".contains(c) && last {
             out.push((std::mem::take(&mut now), c == '?'));
         } else {
             now.push(c);
@@ -163,7 +182,7 @@ fn words(text: &str, repo: &str) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     let item = |c: char| c.is_ascii_digit() || "-*•.) ".contains(c);
     for t in text.trim_start_matches(item).split_whitespace() {
-        let bare = t.trim_matches(|c: char| "()[]<>*_.,:".contains(c));
+        let bare = t.trim_matches(|c: char| "()[]<>*_.,:;".contains(c));
         let n = match out.last().is_some_and(|l| l == "pr") {
             true => Some(bare.trim_start_matches('#')),
             false => bare.strip_prefix('#'),
@@ -177,39 +196,44 @@ fn words(text: &str, repo: &str) -> Vec<String> {
                 out.extend(parts.filter(|p| !p.is_empty()).map(String::from));
             }
         }
-        if t.ends_with(',') {
+        if t.ends_with([',', ';']) {
             out.push(",".into());
         }
     }
     out
 }
 
-/// O que as palavras do operador liberam (`true`) ou proíbem (`false`) no trabalho em `repo`.
+/// O que as palavras do operador liberam (`true`) ou proíbem (`false`) no trabalho em `repo`. Na dúvida, proíbem.
 fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
     let mut out = vec![];
-    for (s, asks) in sentences(&own_words(text)) {
+    let lines = own_words(text).into_iter();
+    let all = lines.flat_map(|(l, told)| sentences(&l).into_iter().map(move |s| (s, told)));
+    for ((s, asks), told) in all {
         let w = words(&s, repo);
         let at = |i: usize| w.get(i).map_or("", |x| x.as_str());
         let is = |i: usize, want: &str| want.split(' ').enumerate().all(|(k, x)| at(i + k) == x);
-        // «Não faz o merge», «o merge ainda não»: a proibição vale sobre o que ele liberou antes.
-        for part in w.split(|x| x == ",") {
-            let from = match part.last().is_some_and(|x| one("não nao", x)) {
-                true => Some(0),
-                false => part.iter().position(|x| one(NOT, x)),
-            };
-            for (names, act) in [
-                ("merge mergeia mergeie mergear", MERGE),
-                ("deploy sobe suba subir", DEPLOY),
-                ("release tag", RELEASE),
-                ("main", MAIN),
-            ] {
-                if from.is_some_and(|n| part[n..].iter().any(|x| one(names, x))) {
-                    out.push((false, grant(act, repo)));
-                }
+        let any = |list: &str| w.iter().position(|x| one(list, x));
+        // «Espera o CI» não segura nada; «espera a Ana», sim.
+        let waits = |i: usize| {
+            let what = i + 1 + usize::from(one("o a os as", at(i + 1)));
+            one("espera espere aguarda aguarde", at(i))
+                && !one("ci check checks teste testes build pipeline", at(what))
+        };
+        let later = |i: usize| at(i) == "depois" && one("que do da de", at(i + 1));
+        let doubt = (0..w.len()).any(|i| one(DOUBT, at(i)) || waits(i) || later(i));
+        let halts = |i: usize| one("para pare", at(i)) && (i == 0 || one(", e", at(i - 1)));
+        let stops = any(STOP).is_some() || (0..w.len()).any(halts);
+        for (act, names) in NAMES {
+            let named = any(names).or_else(|| any(PROD).or(any(TEST)).filter(|_| *act == DEPLOY));
+            let Some(n) = named else { continue };
+            // «O merge fica para depois» segura; «depois do merge, me avisa», não.
+            let put_off = any("depois").is_some_and(|d| d > n);
+            let after = at(0) == "depois" && one("do da", at(1)) && any(DOUBT).is_none();
+            if (doubt && !after) || stops || put_off {
+                out.push((false, grant(act, repo)));
             }
         }
-        let later = |i: usize| at(i) == "depois" && one("que do da de", at(i + 1));
-        if asks || (0..w.len()).any(|i| one(DOUBT, at(i)) || later(i)) {
+        if asks || doubt || told {
             continue;
         }
         let ends = |i: usize| one(", e", at(i)) || i >= w.len();
@@ -241,7 +265,9 @@ fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
             let mut i = merge + usize::from(one("do o", at(merge)));
             i += usize::from(at(i) == "pr");
             let pr = at(i).contains('#').then(|| at(i).to_string());
-            if ends(i + usize::from(pr.is_some())) {
+            // «Faz o merge do #12 e do #13» não está na lista.
+            let alone = w.iter().filter(|x| x.contains('#')).count() < 2;
+            if alone && ends(i + usize::from(pr.is_some())) {
                 out.push((true, grant(MERGE, pr.unwrap_or(repo.into()))));
             }
         }
@@ -830,12 +856,8 @@ fn split(src: &str, depth: usize, out: &mut Vec<Cmd>) -> Option<()> {
         out.push(mark("("));
         split(&code, depth + 1, out)?;
         out.push(mark(")"));
-        // O que se sabe sem rodar: a branch e a pasta de agora.
-        Some(match code.trim() {
-            "git branch --show-current" | "git rev-parse --abbrev-ref HEAD" => "HEAD",
-            "git rev-parse --show-toplevel" | "pwd" => ".",
-            _ => "$",
-        })
+        // O que ele escreve só se sabe rodando: a branch de agora pode ser a de outra pasta.
+        Some("$")
     };
     let (mut cmd, mut word, mut open, mut skip) = (Cmd::default(), String::new(), false, false);
     let mut docs: Vec<(String, bool)> = vec![];
@@ -1406,7 +1428,7 @@ impl Shell<'_> {
             if to.contains(['$', '*']) {
                 return Err(wrong(NAMED));
             }
-            let head = match to.trim_start_matches("refs/heads/") {
+            let head = match to {
                 "HEAD" | "@" => Some(self.current(dir).ok_or_else(|| wrong(NAMED))?),
                 _ => None,
             };
@@ -1541,7 +1563,6 @@ impl Shell<'_> {
     /// Só o PR que o operador disse, ou o que este trabalho abriu: criado depois do começo dele, com uma
     /// branch que ele subiu ou a da pasta dele.
     fn merge(&self, repo: &str, which: Option<&str>) -> Result<(), Refusal> {
-        let which = which.filter(|w| *w != "HEAD");
         let link = which.and_then(crate::merge::parse);
         let repo = link.as_ref().map_or(repo, |l| &l.0);
         let n = link.as_ref().map(|l| l.1);
@@ -1893,6 +1914,15 @@ mod tests {
             ),
             ("sobe em homologação", "deploy acme/loja@homologação"),
             (
+                "O pedido da Ana:\n\no total está errado\n\nArruma e leva até o merge",
+                "merge acme/loja",
+            ),
+            (
+                "Leva até o merge. Depois do merge, me avisa.",
+                "merge acme/loja",
+            ),
+            ("tira o campo antigo e leva até o merge", "merge acme/loja"),
+            (
                 "Arruma o frete e leva até o merge. Faz o deploy em produção.",
                 "merge acme/loja, deploy acme/loja@produção",
             ),
@@ -1954,7 +1984,17 @@ mod tests {
             "junta as listas e faz o merge das duas",
             "roda os testes antes de fazer o merge",
             "deixa pronto para mergear",
+            "faz o merge, espera meu ok",
+            "leva até o merge, espera eu aprovar",
+            "espera a Ana aprovar e faz o merge",
+            "Faz o merge do #12 e do #13",
+            "o job compila; faz o deploy em produção; avisa no canal. arruma o aviso",
             // Pergunta, negação e citação.
+            "a Ana escreveu:\n\nfaz o deploy em produção",
+            "a Ana pediu:\n\nfaz o merge do #12",
+            "Comentário do review:\nFaz o merge do #12",
+            "**Do card:**\n\n- faz o merge\n- sobe em produção",
+            "O workflow hoje:\n1. roda os testes\n2. faz o deploy em produção\nArruma a ordem dos passos.",
             "faz o merge?",
             "não faz o merge",
             "deixa pronto sem fazer o merge",
@@ -2013,9 +2053,58 @@ mod tests {
         assert_eq!(c.pode, [grant(MERGE, REPO)]);
         c.turn(Some("o teste não passou, arruma"));
         assert_eq!(c.pode, [grant(MERGE, REPO)]);
-        c.turn(Some("espera, não faz o merge ainda"));
-        assert!(c.pode.is_empty(), "{:?}", c.pode);
+        // Aqui a dúvida tira: errar custa um clique.
+        let left = |act: &str, said: &str| {
+            let mut c = c.clone();
+            c.pode = vec![grant(act, REPO)];
+            c.turn(Some(said));
+            c.pode.len()
+        };
+        for said in [
+            "espera, não faz o merge ainda",
+            "o merge eu faço",
+            "deixa que eu faço o merge",
+            "deixa o merge comigo",
+            "não, o merge eu faço",
+            "faz o merge só depois que eu olhar",
+            "faz o merge depois que a Ana revisar",
+            "faz o merge quando eu aprovar",
+            "espera eu olhar antes do merge",
+            "espera a Ana olhar, depois faz o merge",
+            "o merge ainda não pode",
+            "o merge fica para depois",
+            "para antes do merge",
+            "para o merge",
+            "tira o merge",
+            "não mescla",
+            "a Ana pediu: não faz o merge",
+            "não faz o merge, tá?",
+        ] {
+            assert_eq!(left(MERGE, said), 0, "{said}");
+        }
+        for said in [
+            "não manda pra produção",
+            "não coloca em produção",
+            "não deploya",
+            "não bota no ar",
+            "produção não",
+            "o deploy eu faço",
+            "homologação só amanhã",
+        ] {
+            assert_eq!(left(DEPLOY, said), 0, "{said}");
+            assert_eq!(left(MERGE, said), 1, "{said}");
+        }
+        assert_eq!(left(WRITE, "não avisa no canal"), 0);
+        for said in [
+            "espera o CI e faz o merge",
+            "depois do merge, me avisa",
+            "não esquece o teste",
+            "o merge pode ir",
+        ] {
+            assert_eq!(left(MERGE, said), 1, "{said}");
+        }
 
+        c.pode.clear();
         c.seguro = vec![grant(DEPLOY, REPO), grant(MERGE, "acme/loja#12")];
         let said = format!(
             "Complete o que faltou: o deploy. {}",
@@ -2125,8 +2214,6 @@ mod tests {
             "W=.; B=feat/frete\ngit -C \"$W\" commit -m x && git -C ${W} push && git push origin $B",
             "npm run test:deploy && npm run build:deploy && npm install deploy-kit semantic-release",
             "make release && cargo build --release && vercel build --prod",
-            "git push -u origin \"$(git branch --show-current)\"",
-            "cd \"$(git rev-parse --show-toplevel)\" && B=$(git rev-parse --abbrev-ref HEAD); git push origin $B:$B",
         ] {
             assert_eq!(bash(&dir, &c, cmd), Ok(()), "{cmd}");
         }
@@ -2161,7 +2248,6 @@ mod tests {
                     "git commit -m \"$(cat <<'EOF'\num copo d'água)\nEOF\n)\"\ngit push origin main",
                     "(git checkout -b x); git checkout develop; git push",
                     "export B=main; git push origin \"HEAD:$B\"",
-                    "git checkout develop; git push origin \"$(git branch --show-current)\"",
                 ][..],
             ),
             (
@@ -2245,6 +2331,10 @@ mod tests {
             "cd $REPO && git push",
             "WT=$(mktemp -d); git -C $WT push",
             "git -C \"$WT\" push",
+            // O shell lê a branch e a pasta onde o `$(…)` aparece, e não onde o push roda.
+            "git -C ../outra push -u origin \"$(git branch --show-current)\"",
+            "ROOT=$(git rev-parse --show-toplevel); cd ../outra; cd \"$ROOT\" && git push",
+            "B=$(git branch --show-current); git checkout -b fix/novo; git push origin $B",
             "git checkout -b fix/x && cd /sem/repositorio && git push",
             "git commit -m \"$(cat a && git push origin main",
             "gh pr merge 12 --admin",
