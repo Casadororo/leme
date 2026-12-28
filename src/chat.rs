@@ -3887,9 +3887,12 @@ impl<'a> Chat<'a> {
                     .told
                     .iter()
                     .filter(|m| m.from.is_none() && m.read.is_some());
-                let got = mine.map(|m| m.at).max();
+                // Pela hora, que a mensagem editada renova; o número desempata as do mesmo milissegundo.
+                let got = mine.map(|m| (m.at, m.n)).max();
                 t.told.retain(|m| {
-                    m.from.is_none() && m.read.is_none() && (m.error.is_none() || Some(m.at) > got)
+                    m.from.is_none()
+                        && m.read.is_none()
+                        && (m.error.is_none() || Some((m.at, m.n)) > got)
                 });
             }
             if t.state == "rodando"
@@ -9239,12 +9242,29 @@ pub mod tests {
         };
         let [first, second] = ["e agora?", "e o lote?"].map(String::from);
         tasks::tell(&cfg, "trabalho:s", &second).unwrap();
+        // As duas no mesmo milissegundo, como numa máquina rápida: o número desempata.
+        let mut list = tasks::told(&path);
+        let at = list[list.len() - 2].at;
+        list.last_mut().unwrap().at = at;
+        let body = serde_json::to_string(&list).unwrap();
+        std::fs::write(tasks::told_path(&path), body).unwrap();
         let t = panel(&mut r, &rx).unwrap();
         assert_eq!(going(t), [(first, None), (second.clone(), None)]);
         tasks::mark_told(&path, &[2], time::now_ms(), None).unwrap();
         tasks::mark_told(&path, &[3], time::now_ms(), Some("caiu")).unwrap();
         let t = panel(&mut r, &rx).unwrap();
-        assert_eq!(going(t), [(second, Some("caiu".to_string()))]);
+        assert_eq!(going(t), [(second.clone(), Some("caiu".to_string()))]);
+        // A de número menor, editada depois, é posterior à lida: se não chega, também aparece.
+        let mut list = tasks::told(&path);
+        let old = list.len() - 3;
+        list[old].at = list[old + 1].at + 1;
+        (list[old].read, list[old].error) = (None, Some("caiu".into()));
+        let edited = list[old].text.clone();
+        let body = serde_json::to_string(&list).unwrap();
+        std::fs::write(tasks::told_path(&path), body).unwrap();
+        let t = panel(&mut r, &rx).unwrap();
+        let failed = Some("caiu".to_string());
+        assert_eq!(going(t), [(edited, failed.clone()), (second, failed)]);
 
         // Com um cartão esperando perto, as teclas são dele, e não do trabalho.
         actions::open_turn(&cfg, "geral", "avisa o time").unwrap();
