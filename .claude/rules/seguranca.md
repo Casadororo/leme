@@ -163,6 +163,14 @@ núcleo, com teste.
   quadro. O Enter fica porque aprovar pode disparar merge ou deploy lá.
 - **Nada fora de um pedido:** o núcleo recusa ação ou proposta que não nasceu num turno aberto por
   mensagem do operador. Parado, o leme não sugere nada.
+  - **A etapa seguinte de um pedido** (`agents::next_stage`) abre um trabalho sem turno novo, com o que o
+    operador já pediu: os itens dela foram gravados quando o primeiro trabalho começou, o briefing leva o
+    pedido dele e nada que o trabalho anterior escreveu, a permissão é a que o pedido deu e ele não tirou
+    depois (só o merge do PR que ele abrir: bypass e deploy não passam adiante), e a pasta se confere de novo.
+    Parado o anterior, ou com uma fala dele ainda por ler, nada começa. Com uma pergunta, um «não» ou um «espera» dele na conversa do
+    trabalho, ou numa melhoria do leme, ela não começa sozinha. Cada etapa, a que começou e a que não, vai ao
+    log de ações. Fica aberto: um «não» dito na conversa principal, que o modelo não repassar ao trabalho com
+    `dizer_ao_trabalho`, não a segura.
 - **Turno contaminado:** se entrou texto de terceiros no turno (Slack, a web que o aprofundar leu,
   card alheio), qualquer saída para fora no mesmo turno pede Enter, mesmo a que rodaria direto. Quem
   muda o turno o trava antes (`actions::edit_turn`): o núcleo, o portão e o `leme mcp` o gravam ao mesmo

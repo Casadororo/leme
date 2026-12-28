@@ -188,6 +188,18 @@ pub fn negated(message: &str, quote: &str) -> bool {
     stop(&said[at].0) || held_back(&said, at)
 }
 
+/// A mensagem tem um «não», um «espera» ou um «para» em qualquer lugar: o que o leme faria sozinho depois
+/// dela passa a esperar um clique dele.
+/// ponytail: não lê o sentido; o pior caso é um clique a mais.
+pub fn holds_back(message: &str) -> bool {
+    let said = words(message);
+    const OUT: [&str; 11] = [
+        "tira", "tire", "pula", "pule", "desisto", "desiste", "desista", "depois", "só", "somente",
+        "apenas",
+    ];
+    said.iter().any(|w| stop(&w.0) || OUT.contains(&&*w.0)) || drops(&said)
+}
+
 fn stop(w: &str) -> bool {
     NO.contains(&w) || WAIT.contains(&w)
 }

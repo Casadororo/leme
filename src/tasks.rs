@@ -1319,6 +1319,16 @@ pub fn told_detail(t: &Task) -> Vec<String> {
     t.detail.iter().map(|d| crate::rules::told(d)).collect()
 }
 
+/// O que o leme ainda vai começar depois deste trabalho, para quem lê a lista.
+fn next_stages(cfg: &Config, t: &Task) -> String {
+    let later = crate::contract::load(&path(cfg, &t.id)).map(|c| c.later());
+    let names: Vec<String> = later.into_iter().flatten().map(|w| w.label).collect();
+    match names.is_empty() {
+        true => String::new(),
+        false => format!(" · depois: {}", names.join("; ")),
+    }
+}
+
 /// As tarefas do `/tarefas` e do `leme tarefas`, como o painel as mostra: as que não acabaram e as
 /// que acabaram nas últimas 24 h, na ordem dele, com o cabeçalho. Com `pick` (o id, ou parte do
 /// título), o detalhe e o texto de uma.
@@ -1338,12 +1348,13 @@ pub fn lines(cfg: &Config, pick: &str, now: i64) -> Vec<String> {
         let mut out = vec![format!("tarefas do leme · {}", head(list.iter()))];
         out.extend(list.iter().map(|t| {
             format!(
-                "{} · {} · {} · {} · {}",
+                "{} · {} · {} · {} · {}{}",
                 t.state,
                 t.title,
                 t.place,
                 crate::fronts::ago(now - t.started_at),
-                t.id
+                t.id,
+                next_stages(cfg, t)
             )
         }));
         return out;
@@ -1361,6 +1372,7 @@ pub fn lines(cfg: &Config, pick: &str, now: i64) -> Vec<String> {
         t.state, t.title, t.place, t.id
     )];
     out.extend(told_detail(t));
+    out.extend(Some(next_stages(cfg, t)).filter(|l| !l.is_empty()));
     out.extend(t.summary.iter().cloned());
     out.push(t.text.clone().unwrap_or_else(|| "sem texto ainda".into()));
     out
