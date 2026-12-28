@@ -1757,7 +1757,7 @@ impl Shell<'_> {
             return Ok(());
         }
         Err(wrong(&format!(
-            "outra sessão do Claude Code só com as mesmas travas desta: acrescente `--settings {own}` ao comando."
+            "outra sessão do Claude Code só com as mesmas travas desta: acrescente `--settings '{own}'` ao comando."
         )))
     }
 
@@ -2470,10 +2470,10 @@ mod tests {
             assert_eq!(r.needs, None, "{cmd}: {}", r.why);
         }
         let own = dir.join("tarefas/t.trava.json");
-        let nested = format!("claude -p 'resume o log' --settings {}", own.display());
+        let nested = format!("claude -p 'resume o log' --settings '{}'", own.display());
         assert_eq!(bash(&dir, &c, &nested), Ok(()));
         let own = dir.join("tarefas/t.contrato.json");
-        assert!(bash(&dir, &c, &format!("cat {}", own.display())).is_err());
+        assert!(bash(&dir, &c, &format!("cat '{}'", own.display())).is_err());
         let home = std::env::home_dir().unwrap();
         let mut kept = rule_in(&dir);
         kept["guardados"] = json!([home.join("guardado")]);
