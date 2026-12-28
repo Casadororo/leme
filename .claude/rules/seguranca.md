@@ -140,11 +140,14 @@ núcleo, com teste.
     Que a consulta só leia, quem garante é o usuário do banco (só `SELECT`, nunca superusuário), e não
     o `default_transaction_read_only`, que o próprio texto desliga.
 - **Segredos:** uma regra de permissão do `--settings`, igual no cérebro e nos trabalhadores, nega o
-  Read e o Grep em `.env*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ed25519*`,
+  Read e o Grep em `.env*`, `*.env`, `*.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ed25519*`,
   `*credentials*`, `*secret*`, `.netrc`, `.npmrc`, `.pypirc`, `.aws/`, `*.tfvars*`, `*kubeconfig*`,
-  `.kube/config`, `.git/config`, `.kamal/secrets*` e `tmp/local_secret.txt` (`brain::SECRETS`; o
-  histórico e o `agy` usam a mesma lista). A busca numa pasta inteira também pula
-  esses arquivos (testado com isca). O Glob ainda lista os nomes.
+  `.kube/config`, `.git/config`, `.kamal/secrets*` e `tmp/local_secret.txt`, e nas
+  cópias deles (`.bak`, `.old` e `~` no fim). É uma lista só (`brain::secrets`): vale também no nome citado num
+  comando, no corte do diff, na busca de conteúdo e no `agy`. A busca numa pasta inteira também pula
+  esses arquivos (testado com isca). O Glob ainda lista os nomes. O modelo do arquivo de ambiente (`.env.example`,
+  `.sample`, `.template`) não é segredo: o histórico o mostra. O Read e o Grep ainda o negam, e a busca de conteúdo
+  o pula, porque a regra de permissão e a exclusão do `git` não têm exceção.
 - **Níveis, decididos no núcleo:**
 
   | Nível | Exemplos | Como roda |
@@ -168,7 +171,12 @@ núcleo, com teste.
     Code (a compactação) continua marcada, porque o resumo é o modelo que escreve, com o texto à vista. Acaba
     só numa conversa nova que não leva nada da marcada; o `/clear` só limpa a tela. **Na prática ela não
     acaba sozinha:** toda conversa nova leva as últimas trocas, e a marca vem com elas. Sai só se o operador
-    marcar essas trocas como «não vale mais» e a conversa recomeçar.
+    marcar essas trocas como «não vale mais» e a conversa recomeçar sem troca nenhuma.
+  - **Vem com a memória** (`memory::mark`): o que o `recall`, o `entity` e o `abrir_memoria` devolvem, e o texto do que o
+    operador marcou «não vale mais», passam à conversa a marca de onde vieram. Não marcam a palavra do operador (os
+    pedidos do histórico e o fato que ele mandou guardar), o que o `gh` e o `git` confirmam nem a troca de uma conversa
+    limpa do leme. O trecho de uma sessão de trabalho marca sempre: quase toda sessão leu um PR, um conector ou a saída
+    de um comando. O `ler_conversa` também marca sempre.
   - **Vai com a tarefa** (`limpa`, em `tasks::Saved` e na ordem da agenda): o pedido de uma pesquisa quem
     escreve é o cérebro, então a conversa que abre a tarefa, a que recebe o resultado e o turno que a lê
     ficam com a marca da conversa que a pediu. A pergunta de um trabalho conta como o resultado dele.

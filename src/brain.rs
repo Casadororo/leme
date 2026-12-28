@@ -151,9 +151,11 @@ pub fn reading_tools(cfg: &Config) -> Vec<String> {
 pub const THINK: &str = "mcp__leme__pensar_fundo";
 
 /// Arquivos de segredo que o cérebro não lê nem procura, nas pastas que ele lê. O Glob ainda lista
-/// os nomes.
+/// os nomes. As cópias deles entram pelo [`secrets`].
 pub const SECRETS: &[&str] = &[
     "**/.env*",
+    "**/*.env",
+    "**/*.env.*",
     "**/*.pem",
     "**/*.key",
     "**/id_rsa*",
@@ -176,11 +178,36 @@ pub const SECRETS: &[&str] = &[
     "**/.kube/config*",
 ];
 
-/// As regras de permissão do cérebro (`--settings`): Read e Grep negados nos segredos.
+/// Os [`SECRETS`] e as cópias deles: `loja.pem.bak`, `.netrc.old`, `loja.key~`. É a lista que vale em toda
+/// parte: no Read e no Grep, no nome citado num comando, no corte do diff e na busca de conteúdo.
+pub fn secrets() -> &'static [String] {
+    static ALL: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        let copies = SECRETS
+            .iter()
+            .filter(|p| !p.ends_with('*'))
+            .flat_map(|p| [".bak", ".old", "~"].map(|c| format!("{p}{c}*")));
+        SECRETS
+            .iter()
+            .map(|p| p.to_string())
+            .chain(copies)
+            .collect()
+    });
+    &ALL
+}
+
+/// O modelo de um arquivo de ambiente (`.env.example`), que se versiona para dizer que chaves existem.
+pub fn env_template(name: &str) -> bool {
+    [".example", ".sample", ".template"]
+        .iter()
+        .any(|end| name.strip_suffix(end).is_some_and(|n| n.contains(".env")))
+}
+
+/// As regras de permissão do cérebro (`--settings`): Read e Grep negados nos segredos. A regra não tem
+/// exceção, então aqui o modelo do arquivo de ambiente ([`env_template`]) também é negado.
 pub fn deny_secrets() -> Value {
     let deny: Vec<String> = ["Read", "Grep"]
         .iter()
-        .flat_map(|t| SECRETS.iter().map(move |p| format!("{t}({p})")))
+        .flat_map(|t| secrets().iter().map(move |p| format!("{t}({p})")))
         .collect();
     json!({"permissions": {"deny": deny}})
 }

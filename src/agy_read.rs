@@ -588,7 +588,8 @@ fn search_args(words: &[String]) -> Res<Vec<String>> {
         args.extend(names_of(&words[1], &opts[3..], paths)?);
     }
     // Sem o `glob`, o `*` atravessa as pastas, e a busca num repositório grande custa bem menos.
-    for p in crate::brain::SECRETS.iter().chain(&["**/.aws"]) {
+    let secrets = crate::brain::secrets().iter().map(String::as_str);
+    for p in secrets.chain(["**/.aws"]) {
         let p = p.trim_start_matches("**/");
         // O nome na raiz ou numa pasta, e o que está dentro de uma pasta com ele.
         let before: &[&str] = if p.starts_with('*') {
@@ -1368,6 +1369,12 @@ mod tests {
             "id_rsa.d/chave",
             "certs/loja.key/chave.txt",
             "app/.pypirc.d/.pypirc/a",
+            "prod.env",
+            "app/prod.env.local",
+            "certs/loja.pem.bak",
+            "app/loja.key~",
+            ".netrc.old",
+            ".env.example.local",
         ];
         for name in secret {
             assert!(secret_file(name), "{name}");
@@ -1375,6 +1382,7 @@ mod tests {
         }
         let common = "linha comum\n".repeat(20);
         put(".env.velho", &format!("isca-c\n{common}"));
+        put(".env.example", "CHAVE=modelo\n");
         save("segredos");
         // Um arquivo comum que já foi de segredo, com outro valor.
         put(".env.velho", &format!("trocado\n{common}"));
@@ -1395,6 +1403,8 @@ mod tests {
         let said = without_secrets(&["git".into()], &sh(&["log", "-p", "--all"])).unwrap();
         assert!(said.matches("omitido").count() > secret.len(), "{said}");
         assert!(!said.contains("isca-c"), "{said}");
+        // E mostra o modelo do arquivo de ambiente, que não é segredo.
+        assert!(said.contains("+CHAVE=modelo"), "{said}");
 
         let server = Server::new(json!({"ferramentas": ["Read", "Bash"], "pastas": [dir]}));
         let ask = |sub: &str, cmd: &str| {
@@ -1442,6 +1452,16 @@ mod tests {
         ] {
             let said = ask(sub, cmd).unwrap();
             assert!(said.contains(has), "{cmd}: {said}");
+        }
+        // Pelo nome, no comando: a mesma lista.
+        for (cmd, shown) in [
+            ("show HEAD:.env.example", true),
+            ("log --oneline -- .env.example", true),
+            ("show HEAD:prod.env", false),
+            ("show HEAD:certs/loja.pem.bak", false),
+            ("show HEAD:.env.example.local", false),
+        ] {
+            assert_eq!(ask("", cmd).is_ok(), shown, "{cmd}");
         }
         let two = ask("", "log --follow -S x -- app/novo.txt app/lado.txt");
         assert!(two.is_err(), "{two:?}");

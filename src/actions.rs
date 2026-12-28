@@ -2060,12 +2060,20 @@ mod tests {
                 });
             }
             s.spawn(|| contaminate_at(&path).unwrap());
+            s.spawn(|| {
+                for i in 0..20 {
+                    let id = i.to_string();
+                    let kind = "fato".into();
+                    crate::memory::used_at(&path, &[crate::memory::Memo { kind, id }]).unwrap();
+                }
+            });
             // Quem só lê acha sempre o turno inteiro.
             s.spawn(|| (0..500).for_each(|_| assert!(read_at(&path).is_some())));
         });
         let t = close_turn(&cfg).unwrap();
         assert_eq!(t["contaminado"], true);
         assert_eq!(t["passos"].as_array().unwrap().len(), 160);
+        assert_eq!(crate::memory::of_turn(&t).len(), 20);
         assert!(!path.with_extension(LOCK).exists());
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }

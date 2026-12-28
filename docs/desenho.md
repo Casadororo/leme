@@ -277,6 +277,11 @@ protocolo (`In::Memory`, `In::Invalid`, `In::Card` e `Out::Memory`), e a lista n
   devolveram. O `done` leva a lista; o
   «lembrou N» da linha passa a contar os itens dela e entra mesmo sem consulta. O clique abre a tela
   com essas lembranças no estado de agora, valendo ou não.
+- **A lembrança traz a marca de texto de terceiros** de onde veio (`memory::mark`,
+  `.claude/rules/seguranca.md`). O banco guarda a conversa de cada rodada, e a marca de uma conversa do leme já
+  está num arquivo por sessão: não foi preciso coluna nova. A de uma sessão de trabalho daria para tirar do
+  transcript, pelas ferramentas que ela usou, mas numa cópia do uso real, de 17 buscas feitas em conversa limpa, 16
+  marcam pela regra simples e 15 marcariam lendo o transcript; não paga a leitura de arquivos de até 240 MB.
 - **O selo** de um fato é conferido quando a tela abre, numa thread, em lotes de 16: a lista chega
   na hora, e de novo com os selos, desde que nenhum pedido mais novo tenha chegado antes.
 - **O cartão editado** vai para `cards/<frente>.md` só se o arquivo ainda é o que a tela abriu (a
