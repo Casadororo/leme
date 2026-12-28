@@ -1,7 +1,7 @@
 // O que se diz de uma tarefa em toda a tela: os estados e as palavras deles, as contas («2 trabalhos») e as peças pequenas
 // que a conversa, a lateral e a ficha usam. O estado vem do núcleo.
 import { useEffect, useState } from 'react'
-import { render } from './markdown'
+import { summary } from './markdown'
 import type { Pr } from './protocol/Pr'
 import type { Task } from './protocol/Task'
 import type { Told } from './protocol/Told'
@@ -78,7 +78,7 @@ export function toldState(m: Told, over: boolean): [string, string] {
 /** O resumo de uma tarefa vem do modelo em markdown (`docs/`, **negrito**): no tema de leitura, pelo
  * mesmo `render` da resposta, que escapa o HTML. */
 export function Summary({ text, className = 'summary' }: { text: string; className?: string }) {
-  return <div className={`${className} md`} dangerouslySetInnerHTML={{ __html: render(text) }} />
+  return <div className={`${className} md`} dangerouslySetInnerHTML={{ __html: summary(text) }} />
 }
 
 /** Uma tarefa numa linha, embaixo do nome dela: o passo de agora, a espera ou como terminou. */

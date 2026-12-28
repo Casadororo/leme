@@ -13,6 +13,22 @@ const raw = (t: Token) => {
   if ('escaped' in t) t.escaped = false
 }
 
+const anchor = (href: string, title: string, inner: string) => `<a href="${esc(href)}" title="${esc(title)}" target="_blank" rel="noopener noreferrer">${inner}</a>`
+
+/** Um endereço solto, num nome curto: `dono/repo#12` num PR ou issue do GitHub; no resto, o site inteiro e o começo do
+ * caminho. O endereço completo fica ao passar o mouse. */
+function short(href: string): string {
+  const pr = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:pull|issues)\/(\d+)$/.exec(href)
+  if (pr) return `${pr[1]}#${pr[2]}`
+  try {
+    const { host, pathname, search, hash } = new URL(href)
+    const rest = `${pathname}${search}${hash}`.replace(/^\/$/, '')
+    return host + (rest.length > 32 ? `${rest.slice(0, 31)}…` : rest)
+  } catch {
+    return href
+  }
+}
+
 const options: MarkedExtension = {
   gfm: true,
   // Uma quebra de linha é uma quebra de linha, como na tela de antes e no Obsidian.
@@ -20,10 +36,18 @@ const options: MarkedExtension = {
   walkTokens: raw,
   renderer: {
     html: ({ text }) => esc(text),
-    link({ href, title, tokens }) {
-      const text = this.parser.parseInline(tokens)
+    link({ href, title, tokens, raw }) {
+      // Um link dentro do nome de outro (um `dono/repo#12`) viraria dois.
+      const text = this.parser.parseInline(tokens).replace(/<\/?a\b[^>]*>/g, '')
       if (!/^(https?|mailto):/i.test(href)) return text
-      return `<a href="${esc(href)}" title="${esc(title || href)}" target="_blank" rel="noopener noreferrer">${text}</a>`
+      return anchor(href, title || href, !raw.startsWith('[') && /^https?:/i.test(href) ? esc(short(href)) : text)
+    },
+    // `dono/repo#12` leva ao PR (o GitHub manda de lá à issue, se for uma). Um arquivo com âncora não é repositório.
+    codespan({ text }) {
+      const pr = /^([A-Za-z0-9-]+\/(?![\w.-]*\.(?:md|html)#)[\w.-]+)#(\d+)$/.exec(text)
+      if (!pr) return false
+      const href = `https://github.com/${pr[1]}/pull/${pr[2]}`
+      return anchor(href, href, `<code>${text}</code>`)
     },
     image: ({ href, text }) => `<span class="img">[imagem: ${esc(text)}] ${esc(href)}</span>`,
   },
@@ -71,6 +95,11 @@ export function render(text: string, words?: (s: string) => string): string {
     if (t.type === 'text' && !('tokens' in t && t.tokens)) t.text = words(t.text)
   }
   return md.parse(text, { async: false, walkTokens })
+}
+
+/** O HTML de um resumo que o núcleo cortou («…»): sem a marca que ficou aberta nem o endereço pela metade. */
+export function summary(text: string): string {
+  return render(text.endsWith('…') ? `${tidy(text.slice(0, -1).replace(/https?:\/\/[^\s)]*$/, ''))}…` : text)
 }
 
 /** As notas de um release, que o GitHub manda em HTML, como texto simples com as marcas de título e de lista, que o
