@@ -1119,7 +1119,12 @@ pub fn next(c: &mut Contract, d: Option<&Delivery>, r: &Review, folder: &str) ->
         .filter(|(_, s)| s.state == "falhou")
         .collect();
     let asks = d.and_then(|d| d.decisao.clone()).or(r.pergunta.clone());
-    let theirs = r.saida == "operador" || !missing.is_empty() && r.saida != "volta";
+    // Parado em parte e com uma pergunta, ele não segue sozinho, mesmo que o revisor ache que consegue.
+    let half = d.is_some_and(|d| {
+        d.decisao.is_some()
+            && (d.itens.iter()).any(|x| matches!(x.estado, State::EmParte | State::NaoFeito))
+    });
+    let theirs = half || r.saida == "operador" || !missing.is_empty() && r.saida != "volta";
     if let Some(q) = asks.filter(|_| theirs) {
         return Next::Ask(q);
     }
@@ -1147,7 +1152,8 @@ pub fn next(c: &mut Contract, d: Option<&Delivery>, r: &Review, folder: &str) ->
     Next::Return(format!(
         "{RETURNED}, e falta o que está abaixo. São itens que o operador já pediu: isto não é \
          autorização nova, não aprova nada por ele e não muda o que você pode fazer.\n\n{list}\nFaça o \
-         que falta e registre de novo; o que depende de uma decisão dele vai em `decisao`. {UNSEEN} Ele \
+         que falta e registre de novo; o que depende de uma decisão dele vai em `decisao`, e o que uma \
+         fala mais nova dele dispensou vai como `nao_se_aplica`, com essa fala como prova. {UNSEEN} Ele \
          não vê esta conferência: responda sobre o pedido dele e, se algo não der para fazer, diga \
          isso na primeira frase."
     ))

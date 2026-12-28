@@ -4750,26 +4750,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
-    /// O agente diz que fez só uma parte e o revisor dá tudo por confirmado: vale o pior dos dois. A
-    /// pergunta dele chega ao operador, com as opções de um clique, e o item não aparece como feito.
+    /// O agente diz que fez só uma parte e tem uma pergunta: ela chega ao operador, com as opções de um
+    /// clique, e o item não aparece como feito, dê o revisor tudo por confirmado ou ache que ele mesmo faz
+    /// o resto.
     #[test]
     fn a_job_half_done_with_a_decision_needs_the_operator() {
-        let (cfg, repo, path) = half_job("parte-com-decisao");
-        let options = ["Importar o resto", "Publicar assim", "Outro PR", "Parar"]
-            .map(|r| json!({"rotulo": r, "efeito": "muda o que entra na loja"}));
-        let mut two = half();
-        two["decisao"] = json!({"pergunta": "Sigo com as outras etapas?", "recomendacao": "Sim",
-            "opcoes": options});
-        hand_in(&path, two);
-        let s = finish_turn(&cfg, &path, ended(&repo, "Importei só a primeira parte."));
-        assert_eq!(s.task.state, ASKS);
-        assert_eq!(s.task.options.len(), 4, "{:?}", s.task.options);
-        let two = &s.task.wanted[1];
-        assert_eq!(
-            (two.state.as_str(), two.note.as_deref()),
-            ("falhou", Some("faltam as outras etapas"))
-        );
-        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+        for reviewer in ["REVISOR_COMPLETO", "REVISOR_VOLTA"] {
+            let (cfg, repo, path) = contract_job("parte-com-decisao");
+            contract::edit(&path, |c| c.palavras.push(reviewer.into())).unwrap();
+            let options = ["Importar o resto", "Publicar assim", "Outro PR", "Parar"]
+                .map(|r| json!({"rotulo": r, "efeito": "muda o que entra na loja"}));
+            let mut two = half();
+            two["decisao"] = json!({"pergunta": "Sigo com as outras etapas?", "recomendacao": "Sim",
+                "opcoes": options});
+            hand_in(&path, two);
+            let s = finish_turn(&cfg, &path, ended(&repo, "Importei só a primeira parte."));
+            assert_eq!(s.task.state, ASKS, "{reviewer}");
+            assert_eq!(s.task.options.len(), 4, "{:?}", s.task.options);
+            let two = &s.task.wanted[1];
+            assert_eq!(two.state, "falhou");
+            assert_eq!(two.note.as_deref(), Some("faltam as outras etapas"));
+            let _ = std::fs::remove_dir_all(&cfg.data_dir);
+        }
     }
 
     /// Sem pergunta nenhuma, o que ele diz que falta volta a ele, e, se continuar faltando, termina em
