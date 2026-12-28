@@ -628,6 +628,16 @@ fn noted(log: &Path) -> Vec<Value> {
     all.filter_map(Result::ok).collect()
 }
 
+/// Os merges com bypass que o portão deixou passar desde a última vez que o operador soube do trabalho: o
+/// repositório, o número e o que ele pula.
+pub fn bypassed(task: &Path, c: &Contract) -> Vec<(String, u64, String)> {
+    noted(&task.with_extension("portao.log"))
+        .iter()
+        .filter(|v| v["vez"].as_u64().is_some_and(|n| n > c.fechada.into()))
+        .filter_map(|v| serde_json::from_value(v["bypass"].clone()).ok())
+        .collect()
+}
+
 /// O que o portão recusou desde a última vez que o operador soube do trabalho, e ele ainda não liberou.
 pub fn held(task: &Path, c: &Contract) -> Vec<Grant> {
     let mut out: Vec<Grant> = vec![];
