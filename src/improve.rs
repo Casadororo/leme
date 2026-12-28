@@ -493,11 +493,26 @@ fn gh(rule: &Value, args: &[String]) -> Result<Option<Vec<u8>>, String> {
                 typed = Some(read().map_err(|e| e.to_string())?);
             }
             typed.clone().unwrap_or_default()
-        } else if std::fs::metadata(name).is_ok_and(|m| m.is_file()) {
-            std::fs::read(name).map_err(|e| format!("não li «{name}»: {e}"))?
         } else {
-            text += &format!("{a}\n");
-            continue;
+            // O caminho inteiro de um arquivo desta máquina não sai, e tem o nome de quem a usa.
+            let here = std::fs::metadata(name).ok().filter(|m| !m.is_dir());
+            let shown = match here.is_some() && Path::new(name).is_absolute() {
+                true => a.strip_suffix(name).unwrap_or(a),
+                false => a,
+            };
+            text += &format!("{shown}\n");
+            match here {
+                None => continue,
+                Some(m) if m.is_file() => {
+                    std::fs::read(name).map_err(|e| format!("não li «{name}»: {e}"))?
+                }
+                // Um `<(…)` só se lê uma vez, e quem o leria é o `gh`.
+                Some(_) => {
+                    return Err(format!(
+                        "não dá para conferir «{name}»: grave o texto num arquivo e passe o caminho dele"
+                    ));
+                }
+            }
         };
         match text_of(&body) {
             Some(t) => text += &format!("{t}\n"),
@@ -508,19 +523,20 @@ fn gh(rule: &Value, args: &[String]) -> Result<Option<Vec<u8>>, String> {
     Ok(typed)
 }
 
-/// Um `gh api` só de leitura: sem campo nenhum, ou com o GET dito.
+/// Um `gh api` só de leitura: sem campo nenhum, ou só com o GET dito.
 fn api_reads(args: &[String]) -> bool {
-    let method = args.iter().enumerate().find_map(|(i, a)| {
-        a.strip_prefix("--method=")
-            .or_else(|| a.strip_prefix("-X").filter(|m| !m.is_empty()))
-            .or_else(|| {
-                (a == "-X" || a == "--method").then(|| args.get(i + 1).map_or("", |m| m.as_str()))
-            })
-    });
+    let said = args
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| match a.as_str() {
+            "-X" | "--method" => Some(args.get(i + 1).map_or("", |m| m.as_str())),
+            a => a.strip_prefix("--method=").or_else(|| a.strip_prefix("-X")),
+        });
+    let methods: Vec<&str> = said.collect();
     let fields = ["-f", "-F", "--field", "--raw-field", "--input"];
-    match method {
-        Some(m) => m.eq_ignore_ascii_case("get"),
-        None => !args.iter().any(|a| fields.iter().any(|f| a.starts_with(f))),
+    match methods.is_empty() {
+        true => !args.iter().any(|a| fields.iter().any(|f| a.starts_with(f))),
+        false => methods.iter().all(|m| m.eq_ignore_ascii_case("get")),
     }
 }
 
@@ -548,7 +564,7 @@ fn real(rule: &Value, args: &[String], typed: Option<Vec<u8>>) -> Result<i32, St
     Ok(done.code().unwrap_or(1))
 }
 
-/// O que um `git push` publica, antes de sair: cada commit, nome, arquivo e imagem que nenhum remoto tem, e o
+/// O que um `git push` publica, antes de sair: cada commit, nome, arquivo e imagem que o remoto não tem, e o
 /// nome da branch. Lê o conteúdo inteiro, e não o diff, que esconde o que o git acha binário. `refs` é o que o
 /// git dá ao `pre-push`.
 pub fn push(rule: &Value, refs: &str) -> Result<(), String> {
@@ -573,7 +589,7 @@ pub fn push(rule: &Value, refs: &str) -> Result<(), String> {
         }
         said += &format!("{to}\n");
         const LOST: &str = "não li o que ia sair";
-        let args = ["rev-list", "--objects", sha, "--not", "--remotes"];
+        let args = ["rev-list", "--objects", sha, "--not", "--remotes=origin"];
         let list = git(rule, &args, "").ok_or(LOST)?;
         let list = String::from_utf8_lossy(&list);
         let list: Vec<(&str, &str)> = list
@@ -1202,6 +1218,16 @@ mod tests {
                 &format!("rodei em {good} e passou"),
             ],
             &["pr", "edit", "12", "--add-label", "uniao"],
+            &["pr", "create", "--title", "x", "--body-file", "/dev/null"],
+            &["pr", "create", "--title", &format!("Quimbaya={good}")],
+            &[
+                "api",
+                "repos/dona/remo/contents/x",
+                "-X",
+                "GET",
+                "-X",
+                "PUT",
+            ],
             &[
                 "api",
                 "repos/dona/remo/issues",

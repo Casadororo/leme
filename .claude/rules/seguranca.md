@@ -243,7 +243,7 @@ leme». O repositório é público, e a conversa que explica o pedido não é.
 - **A trava não é o briefing.** Quem diz que ela vale é a pasta, na hora de começar. São dois pontos, e nos dois
   ela vê o que sai de fato, venha de que comando ou programa vier:
   - **o `pre-push` do git** (`improve::push`), ligado por `core.hooksPath` no ambiente da sessão: lê cada commit,
-    nome e arquivo que nenhum remoto tem, inteiros (também o que um commit seguinte apaga e o que o git acha
+    nome e arquivo que o remoto não tem, inteiros (também o que um commit seguinte apaga e o que o git acha
     binário), e o nome da branch. Tag, arquivo que não é texto nem imagem e imagem nova fora de `docs/` não vão;
   - **um `gh` do leme na frente do verdadeiro** (`improve::gh`): recebe os argumentos depois do shell, com os
     arquivos que eles citam e a entrada. O que só lê passa. O que publica é só `pr`, `issue`, `run` e, na API, os

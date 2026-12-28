@@ -34,7 +34,7 @@ test('a reclamação vira o cartão com a foto e o que vai junto; só o Enter co
     const dir = path.join(demo, 'data')
     const names = fs.readdirSync(path.join(dir, 'agentes'))
     const brief = fs.readFileSync(path.join(dir, 'agentes', names.find((n) => n.endsWith('.md') && !n.endsWith('.cena.md'))!), 'utf8')
-    for (const part of ['até o merge', '.cena.md', path.join(dir, 'imagens')]) expect(brief).toContain(part)
+    for (const part of ['faça o merge', '.cena.md', path.join(dir, 'imagens')]) expect(brief).toContain(part)
     expect(brief).not.toContain('poderia recolher')
     expect(fs.readdirSync(path.join(dir, 'tarefas')).some((n) => n.endsWith('.sigilo.json'))).toBe(true)
   } finally {
