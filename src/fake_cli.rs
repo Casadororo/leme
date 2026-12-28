@@ -523,6 +523,8 @@ fn worker_mode(args: &[String], all: &str) {
             ("falta", "operador")
         } else if line.contains("nao_feito") {
             ("falta", "volta")
+        } else if line.contains("REVISOR_SEM_PROVA") {
+            ("sem_como_conferir", "completo")
         } else {
             ("confirmado", "completo")
         };
