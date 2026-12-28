@@ -90,6 +90,15 @@ scene('pensando: o passo e a palavra à toa', async ({ page, take }) => {
   await take('app-pensando', 'agora')
 }, { env: { LEME_DEMO_LENTO_PENSAR: '5' } })
 
+scene('pensando ao lado: a conversa com o trabalho que roda', async ({ page, take }) => {
+  await say(page, 'começa um trabalho na loja para corrigir a importação')
+  const job = row(page, 'trabalho')
+  await expect(job.locator('.agora')).toContainText('conferir a chave', { timeout: 30_000 })
+  await openRow(job)
+  await expect(page.getByTestId('escrevendo')).toContainText('conferir a chave')
+  await take('app-pensando-ficha', 'agora')
+})
+
 scene('a resposta sendo escrita', async ({ page, take }) => {
   await say(page, ASK)
   await expect(page.getByTestId('partial')).toHaveText(/acme\/loja#12/)

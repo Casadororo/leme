@@ -163,11 +163,11 @@ test('a linha do que ele faz é o passo, com o mesmo timão nas duas conversas, 
     // Sem nenhuma mensagem sua, a conversa com ele já tem o timão da principal: girando, com o passo e a palavra.
     const live = page.getByTestId('escrevendo')
     await expect(page.getByTestId('ficha').locator('.mine')).toHaveCount(0)
-    await expect(live.locator('.entra').first()).toHaveText(first)
+    await expect(live.getByTestId('passo-de-agora')).toHaveText(first)
     await expect(live.locator('.timao')).toHaveClass(/gira/)
     await expect(live.getByTestId('palavra')).toBeVisible()
     fs.appendFileSync(transcript, done('p1') + step('p2', 'Cria o índice na tabela de pedidos'))
-    await expect(live.locator('.entra').first()).toHaveText('Cria o índice na tabela de pedidos', { timeout: 15_000 })
+    await expect(live.getByTestId('passo-de-agora')).toHaveText('Cria o índice na tabela de pedidos', { timeout: 15_000 })
     // Respondeu e nada roda: a resposta entra na conversa, e a linha some em vez de repeti-la.
     const reply = 'Criei o índice na tabela de pedidos.'
     fs.appendFileSync(transcript, done('p2') + JSON.stringify({ type: 'assistant', uuid: 'a9', sessionId: 's', cwd: '/src/loja', timestamp: new Date().toISOString(), message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: reply }] } }) + '\n')

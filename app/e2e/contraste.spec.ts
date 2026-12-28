@@ -33,6 +33,8 @@ const pair = (a: string[], b: string[], min: number) => a.flatMap((x) => b.map((
 const PAIRS: [string, string, number][] = [
   ...pair(['fg', 'dim'], [...GREYS, ...SOFTS], 4.5),
   ...pair(['accent', 'code', 'warn', 'ok', 'fail'], GREYS, 4.5),
+  // O passo embaixo da frase, só sobre as folhas da conversa.
+  ...pair(['leve'], ['bg', 'bg2', 'surface'], 4.5),
   ...pair(['accent-fg'], ['accent'], 4.5),
   ...pair(['prim-fg'], ['prim'], 4.5),
   ...pair(['accent'], ['accent-soft'], 4.5),
