@@ -463,8 +463,7 @@ fn look(cfg: &Config, id: &Value) -> Res<State> {
     };
     let at = |p: &str| card.pointer(p).filter(|v| !v.is_null()).map(text);
     Ok(State {
-        // Em revisão, o quadro espera uma pessoa mesmo sem um pedido aberto.
-        waits: at(&k.waits).is_some() || card["role"] == "review",
+        waits: at(&k.waits).is_some(),
         approve_to: at(&k.approve_to).filter(|c| !c.is_empty()),
         send_back_to: at(&k.send_back_to).filter(|c| !c.is_empty()),
         title: crate::context::cut(text(&card[&k.read_title]).trim(), 90),
@@ -524,7 +523,11 @@ fn steps<'a>(cfg: &'a Config, args: &Value) -> Res<Vec<Step<'a>>> {
             _ => return Err(format!("decisão «{d}»: só «aprovar» ou «recusar»").into()),
         };
         let mut input = base(&k.decision_field, value.as_str().into());
-        if let Some(text) = text.filter(|_| d == "recusar") {
+        // Também no Enter: o texto de uma recusa pode ter sido apagado na edição.
+        if d == "recusar" {
+            let Some(text) = text else {
+                return Err("para recusar, o quadro pede o que falta: passe em texto".into());
+            };
             input[&k.note_field] = text.into();
         }
         add(&k.decide, input, "decidir", "a decisão")?;
@@ -637,12 +640,6 @@ pub fn change_proposal(cfg: &Config, args: &Value) -> Res<Value> {
         };
         if let Some(to) = to {
             out["para"] = to.into();
-        }
-        if d == "recusar" && out["texto"].is_null() {
-            return Err(format!(
-                "para recusar o card {n}, o quadro pede o que falta: passe em texto"
-            )
-            .into());
         }
     }
     steps(cfg, &out)?;
