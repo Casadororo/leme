@@ -440,7 +440,8 @@ volta ao modelo:
     aceita, num repositório cujo config chama programas, e confere que nenhuma muda um arquivo, roda um
     programa ou mostra a isca. O CI roda uma amostra; `LEME_TUDO=1` roda todas.
   - **O campo que confere a assinatura** (`%G?`, `%(signature)`) é recusado, porque quem confere é outro
-    programa. Se um formato ou uma ordem do config o pede, o `git::guard` põe o `false` no lugar dele.
+    programa. Se um formato ou uma ordem do config o pede, o `git::guard` põe o `false` no lugar dele,
+    e o que esse campo diz não vale.
 - **O repositório que veio dentro de outro** (num PR, numa dependência) tem um config que manda no `git`:
   roda programa, fala com um servidor, grava arquivo. As duas camadas são uma função só para os dois backends (`src/git.rs`):
   - **`git::check`, no portão e na busca do `agy`:** o repositório de uma pasta da regra, com os worktrees

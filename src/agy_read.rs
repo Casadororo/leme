@@ -590,9 +590,18 @@ fn search_args(words: &[String]) -> Res<Vec<String>> {
     // Sem o `glob`, o `*` atravessa as pastas, e a busca num repositório grande custa bem menos.
     for p in crate::brain::SECRETS.iter().chain(&["**/.aws"]) {
         let p = p.trim_start_matches("**/");
-        args.push(format!(":(top,exclude,icase){p}"));
-        if !p.starts_with('*') {
-            args.push(format!(":(top,exclude,icase)*/{p}"));
+        // O nome na raiz ou numa pasta, e o que está dentro de uma pasta com ele.
+        let before: &[&str] = if p.starts_with('*') {
+            &[""]
+        } else {
+            &["", "*/"]
+        };
+        let after: &[&str] = if p.ends_with('*') { &[""] } else { &["", "/*"] };
+        for (b, a) in before
+            .iter()
+            .flat_map(|b| after.iter().map(move |a| (b, a)))
+        {
+            args.push(format!(":(top,exclude,icase){b}{p}{a}"));
         }
     }
     Ok(args)
@@ -1357,6 +1366,8 @@ mod tests {
             ".envs/.producao/.banco",
             "app/kubeconfig/prod",
             "id_rsa.d/chave",
+            "certs/loja.key/chave.txt",
+            "app/.pypirc.d/.pypirc/a",
         ];
         for name in secret {
             assert!(secret_file(name), "{name}");
