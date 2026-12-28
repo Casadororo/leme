@@ -83,6 +83,12 @@ scene('a resposta que chega depois', async ({ page, take }) => {
   await take('resposta-depois')
 })
 
+scene('pensando: o passo e a palavra à toa', async ({ page, take }) => {
+  await say(page, ASK)
+  await expect(page.getByTestId('live')).toContainText('consultou')
+  await take('app-pensando', 'agora')
+}, { env: { LEME_DEMO_LENTO_PENSAR: '5' } })
+
 scene('a resposta sendo escrita', async ({ page, take }) => {
   await say(page, ASK)
   await expect(page.getByTestId('partial')).toHaveText(/acme\/loja#12/)

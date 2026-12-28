@@ -2,6 +2,7 @@
 // você é âmbar, o que terminou diz como. E o timão, a marca do leme.
 import { useState, type ReactNode } from 'react'
 import { Icon } from './icons'
+import { calm } from './Mover'
 import type { Look } from './tasks'
 
 const SIGN: Partial<Record<Look, string>> = {
@@ -37,7 +38,8 @@ export function Mark({ look, share, size = 18 }: { look: Look; share?: number | 
  * a volta em vez de saltar. */
 export function Helm({ n = 0, size = 18, on = false }: { n?: number; size?: number; on?: boolean }) {
   const [turns, setTurns] = useState(on)
-  if (on && !turns) setTurns(true)
+  // Escondida ou com o movimento reduzido, não há volta a terminar.
+  if (on !== turns && (on || document.hidden || calm.matches)) setTurns(on)
   return (
     <span className={`timao ${turns ? 'gira' : ''}`} style={{ transform: `rotate(${n * 45}deg)` }} onAnimationIteration={() => on || setTurns(false)}>
       <Icon n="leme" size={size} />

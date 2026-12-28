@@ -6,7 +6,7 @@ export const WORDS = [
   'Passando um café', 'Desatando nós', 'Fritando neurônios', 'Subornando o papagaio', 'Cismando', 'Remando',
   'Mexendo os pauzinhos', 'Contando as ondas', 'Tramando', 'Polindo a escotilha', 'Assando um pão de queijo',
   'Tirando água do barco', 'Engenhocando', 'Soltando as amarras', 'Batucando na mesa', 'Dando corda no relógio',
-  'Zanzando', 'Desafiando o kraken', 'Afinando a viola', 'Penteando macaco', 'Marujando', 'Cozinhando a ideia',
-  'Olhando pro horizonte', 'Encafifando', 'Procurando a perna de pau', 'Esquentando os tamborins', 'Navegando na maionese',
+  'Zanzando', 'Desafiando o kraken', 'Afinando a viola', 'Içando a bandeira', 'Marujando', 'Cozinhando a ideia',
+  'Olhando pro horizonte', 'Encafifando', 'Cantando com as sereias', 'Esquentando os tamborins', 'Navegando na maionese',
   'Ligando os pontos', 'Convencendo a maré',
 ]

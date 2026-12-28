@@ -38,9 +38,9 @@ export function tally<T>(xs: T[], key: (x: T) => string): [string, number][] {
   return [...m]
 }
 
-/** Desenha de novo a cada `ms` enquanto `on` e a janela está à vista; parado, nenhum relógio anda. */
+/** Desenha de novo a cada `ms` enquanto `on` e a janela está à vista; parado, nenhum relógio anda. Devolve quantas vezes. */
 export function useTick(on: boolean, ms = 1000) {
-  const [, set] = useState(0)
+  const [n, set] = useState(0)
   useEffect(() => {
     if (!on) return
     let t: number | undefined
@@ -59,6 +59,7 @@ export function useTick(on: boolean, ms = 1000) {
       document.removeEventListener('visibilitychange', seen)
     }
   }, [on, ms])
+  return n
 }
 
 /** A ordem dos PRs: o que pede ação primeiro. */

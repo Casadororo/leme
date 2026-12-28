@@ -5,6 +5,7 @@ import { ActionCard } from './ActionCard'
 import { age, front, layout, nextAge, ofTask, replyId, spot, type Chat, type Item, type Proposal, type Row, type Turn } from './chat'
 import { Icon } from './icons'
 import { Fold, Helm } from './Mark'
+import { calm } from './Mover'
 import { render, tidy } from './markdown'
 import { ASKS, ended, useTick } from './pieces'
 import { Thumb } from './pictures'
@@ -149,19 +150,15 @@ function Going({ chat, ws, named, halt }: { chat: Chat; ws: string; /** Não se 
   )
 }
 
-/** O que o cérebro faz agora, numa linha: uma palavra à toa, que troca de tempo em tempo, e o último passo de verdade.
- * O timão anda um raio a cada passo. Quem usa leitor de tela ouve só «pensando» e os passos. */
-const WORD_MS = 4000
+/** O que o cérebro faz agora, numa linha: o último passo de verdade e uma palavra à toa, que troca de tempo em tempo e é a
+ * que encolhe quando falta espaço. O timão anda um raio a cada passo. Quem usa leitor de tela ouve só «pensando» e os
+ * passos; com o movimento reduzido, a palavra fica. */
 function Thinking({ tools = [] }: { tools?: string[] }) {
-  const [first] = useState(() => ({ at: Date.now(), word: Math.floor(Math.random() * WORDS.length) }))
-  useTick(true, WORD_MS)
-  const word = WORDS[(first.word + 7 * Math.floor((Date.now() - first.at) / WORD_MS)) % WORDS.length]
+  const [first] = useState(() => Math.floor(Math.random() * WORDS.length))
+  const word = WORDS[(first + 7 * useTick(!calm.matches, 4000)) % WORDS.length]
   return (
     <p className="passo" data-testid="live" role="status">
       <Helm n={tools.length + 1} on />
-      <span key={word} className="entra palavra" data-testid="palavra" aria-hidden>
-        {word}…
-      </span>
       {tools.length ? (
         <span key={tools.length} className="entra">
           {tools.at(-1)}
@@ -169,6 +166,9 @@ function Thinking({ tools = [] }: { tools?: string[] }) {
       ) : (
         <span className="sr-only">pensando</span>
       )}
+      <span key={word} className="entra palavra" data-testid="palavra" aria-hidden>
+        {word}…
+      </span>
     </p>
   )
 }
@@ -285,10 +285,11 @@ export function Answering({ t, talk, answer }: { t?: Task; talk: Told[]; answer:
   const last = talk.at(-1)
   const mine = last && last.from === null && last.error === null
   if (t?.state === 'rodando' || (mine && last.read === null)) {
+    const doing = !(mine && last.read === null) && t?.progress
     return (
       <p className="passo" data-testid="escrevendo" role="status">
-        <Helm on />
-        {(!(mine && last.read === null) && t?.progress) || 'escrevendo…'}
+        <Helm on={!doing} />
+        {doing || 'escrevendo…'}
       </p>
     )
   }

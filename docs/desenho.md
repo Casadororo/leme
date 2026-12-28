@@ -895,7 +895,7 @@ esperam o operador vêm do vigia e ficam atrás da porta «Pull requests», com 
 
 **Enquanto pensa**, o timão gira na linha do passo e na marca da barra, e uma palavra à toa (`app/src/words.ts`) troca a
 cada 4 s, ao lado do último passo de verdade. A palavra é só graça: nenhuma se confunde com um passo, e o leitor de tela
-não a ouve.
+não a ouve. Falta espaço, quem encolhe é ela.
 
 **Leve parado:** com nada acontecendo, a tela não anima nem relê nada: a linha do passo de agora só
 anda durante um turno, e as animações (o timão que gira enquanto o leme pensa) param com a janela escondida e com o

@@ -31,26 +31,39 @@ test('o turno difícil mostra «pensou a fundo» e a resposta é do leme', async
 })
 
 test('enquanto pensa, o timão gira e a palavra troca; ao acabar, os dois param', async () => {
-  const { page, close } = await launch({ motion: true })
+  const { page, close } = await launch({ motion: true, env: { LEME_DEMO_LENTO_PENSAR: '8' } })
   try {
     const logo = page.locator('.marca-leme .timao')
     await expect(logo).not.toHaveClass(/gira/)
-    // O relógio da página pula os 4 s de cada palavra: o demo responde antes disso.
-    await page.clock.install()
     await say(page, 'a tabela_pedidos voltou a duplicar?')
     const word = page.getByTestId('palavra')
     await expect(word).toBeVisible()
     await expect(logo).toHaveClass(/gira/)
     await expect(page.getByTestId('live').locator('.timao')).toHaveClass(/gira/)
+    // O passo de verdade vem antes, e um passo novo não troca a palavra.
     const first = await word.textContent()
-    await page.clock.fastForward(4100)
-    const second = await word.textContent()
-    expect(second).not.toBe(first)
-    for (const w of [first, second]) expect(WORDS).toContain(w!.replace('…', ''))
+    await expect(page.getByTestId('live')).toHaveText(`consultou a memória${first}`)
+    await expect(word).not.toHaveText(first!, { timeout: 6_000 })
+    for (const w of [first, await word.textContent()]) expect(WORDS).toContain(w!.replace('…', ''))
     await expect(page.getByTestId('rodape')).toHaveCount(1, { timeout: 30_000 })
     await expect(word).toHaveCount(0)
     await expect(logo).not.toHaveClass(/gira/)
-    expect(await page.evaluate(() => document.getAnimations().filter((a) => (a as CSSAnimation).animationName === 'timao').length)).toBe(0)
+  } finally {
+    await close()
+  }
+})
+
+test('com o movimento reduzido, nada gira e a palavra fica', async () => {
+  const { page, close } = await launch({ env: { LEME_DEMO_LENTO_PENSAR: '7' } })
+  try {
+    await say(page, 'a tabela_pedidos voltou a duplicar?')
+    const word = page.getByTestId('palavra')
+    const first = await word.textContent()
+    await page.waitForTimeout(4_500)
+    await expect(word).toHaveText(first!, { timeout: 500 })
+    expect(await page.evaluate(() => document.getAnimations().length)).toBe(0)
+    await expect(page.getByTestId('rodape')).toHaveCount(1, { timeout: 30_000 })
+    await expect(page.locator('.timao.gira')).toHaveCount(0)
   } finally {
     await close()
   }

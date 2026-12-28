@@ -123,6 +123,8 @@ test('o trabalho que bate no limite da conta antes de responder diz por que espe
     await openRow(row(page, 'trabalho'))
     await expect(page.getByTestId('ficha').locator('.mine')).toHaveText([text])
     await expect(page.getByTestId('escrevendo')).toHaveText(/^parou no limite de uso da conta; o limite volta .*, e continuo sozinho$/)
+    // Parado, nada gira.
+    await expect(page.getByTestId('escrevendo').locator('.timao')).not.toHaveClass(/gira/)
     await expect(page.locator('.column').getByText('hit your 5-hour limit')).toHaveCount(0)
   } finally {
     await close()
