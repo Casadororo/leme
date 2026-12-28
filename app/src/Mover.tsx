@@ -126,7 +126,9 @@ export default class Mover extends Component<Props, { nudges: number }> {
       if (going.has(el) || !inSight(el, r)) continue
       let was = old.get(m)
       const born = !was
-      if (!was && from) was = from.split(' ').flatMap((k) => old.get(k) ?? []).find((x) => x.here)
+      // O que se escreve na ficha sai da caixa dela, e não da caixa da conversa.
+      const out = el.closest('.ficha') ? from?.replace(/^caixa$/, 'caixa-lado') : from
+      if (!was && out) was = out.split(' ').flatMap((k) => old.get(k) ?? []).find((x) => x.here)
       const known = born ? !!was : was!.seen
       if (sec && (!known || (!born && was!.sec !== sec))) {
         // Na lateral, a linha nova espera as outras abrirem o lugar dela. A que troca de lista não sobe: ela já estava ali.
