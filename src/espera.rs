@@ -130,7 +130,7 @@ pub fn check(cfg: &Config, o: &Order, cap: f64) -> Seen {
     match worker::run(cfg, &kind, &prompt, &rule) {
         Ok(out) => Seen {
             cost: out.cost,
-            answer: answer(&o.target, out),
+            answer: answer(o.own_link.then_some(o.target.as_str()), out),
         },
         Err(e) => Seen {
             cost: 0.0,
@@ -139,7 +139,18 @@ pub fn check(cfg: &Config, o: &Order, cap: f64) -> Seen {
     }
 }
 
-fn answer(target: &str, out: WorkerOut) -> Answer {
+/// O `alvo` é um endereço que o operador escreveu, inteiro, numa mensagem deste turno. Quem preenche o
+/// `alvo` é o modelo, e o endereço pode ter saído de texto de outras pessoas.
+pub fn own_link(turn: &Value, target: &str) -> bool {
+    let around = |c: char| "()<>[]{}«»\"'`.,;:!?".contains(c);
+    actions::valid_url(target)
+        && actions::messages(turn)
+            .iter()
+            .flat_map(|m| m.split_whitespace())
+            .any(|w| w.trim_matches(around) == target)
+}
+
+fn answer(own: Option<&str>, out: WorkerOut) -> Answer {
     if let Some((name, status)) = out.offline {
         return Answer::Offline(name, status);
     }
@@ -170,15 +181,15 @@ fn answer(target: &str, out: WorkerOut) -> Answer {
         // Sem leitura nenhuma, o «sim» é palpite.
         (true, _) if out.results.is_empty() => Answer::Blind,
         (true, false) => Answer::NotYet,
-        (true, true) => Answer::Found(link(target, said["link"].as_str(), &out.results)),
+        (true, true) => Answer::Found(link(own, said["link"].as_str(), &out.results)),
     }
 }
 
-/// O link do aviso: o que o operador deu como alvo, ou o que a resposta citou, se uma ferramenta o
-/// devolveu num campo de link. O que só está no texto do card não vira link.
-fn link(target: &str, cited: Option<&str>, results: &[String]) -> Option<String> {
-    if actions::valid_url(target) {
-        return Some(target.into());
+/// O link do aviso: o alvo, se o endereço é do operador (`own_link`), ou o que a resposta citou, se uma
+/// ferramenta o devolveu num campo de link. O que só está no texto do card não vira link.
+fn link(own: Option<&str>, cited: Option<&str>, results: &[String]) -> Option<String> {
+    if let Some(own) = own {
+        return Some(own.into());
     }
     let cited = cited.filter(|u| actions::valid_url(u))?;
     fn has(v: &Value, url: &str) -> bool {
@@ -505,6 +516,44 @@ mod tests {
             "{args}"
         );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O endereço do alvo só vira link quando o operador o escreveu neste turno; o que o modelo pôs
+    /// sozinho, não, nem que ele se declare.
+    #[test]
+    fn the_target_is_a_link_only_in_the_operators_words() {
+        let (cfg, db) = setup("espera-alvo");
+        answers(&cfg, r#"{"viu":true,"aconteceu":true}"#, "{}");
+        let url = "https://itens.example.test/c/12";
+        for (i, (said, own)) in [
+            (format!("me avisa quando ({url}) ficar pronto"), true),
+            ("me avisa quando o card 12 ficar pronto".into(), false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            crate::actions::open_turn(&cfg, "pedidos", &said).unwrap();
+            let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "name": "agendar", "arguments": {"tipo": KIND, "nome": format!("aviso {i}"),
+                "alvo": url, "texto": "ficar pronto", "link_dele": true, "outra": true,
+                "ordem": "me avisa quando"}}});
+            let r = crate::mcp::handle(&cfg, &msg).unwrap();
+            crate::actions::close_turn(&cfg);
+            assert_ne!(r["result"]["isError"], true, "{r}");
+            let o = agenda::all(&cfg)
+                .into_iter()
+                .find(|o| o.title == format!("aviso {i}"))
+                .unwrap();
+            assert_eq!(o.own_link, own, "{said}");
+            look(&cfg, &db, &o.id);
+            let link = said_last(&db)["link"]["url"].clone();
+            assert_eq!(link, if own { json!(url) } else { Value::Null });
+        }
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    fn said_last(db: &Connection) -> Value {
+        said(db).pop().unwrap()
     }
 
     #[test]

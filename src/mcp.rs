@@ -682,6 +682,8 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             // pessoas na conversa, só o que o próprio operador escreveu.
             let mut args = args.clone();
             args["limpa"] = json!(!actions::third_party(&t));
+            let target = args["alvo"].as_str().unwrap_or_default().trim();
+            args["link_dele"] = json!(espera::own_link(&t, target));
             let from = crate::order::asker(&t, args["ordem"].as_str().unwrap_or_default());
             args["de"] = from.clone().into();
             if args["web"] == true

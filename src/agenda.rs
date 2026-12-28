@@ -50,6 +50,8 @@ pub struct Order {
     pub kind: String,
     /// Na espera: a coisa vigiada (o card, o protótipo), como o operador a chamou.
     pub target: String,
+    /// Na espera: o `target` é um endereço que o operador escreveu (`espera::own_link`).
+    pub own_link: bool,
     /// Na espera: já avisou que o conector está fora.
     pub warned: bool,
     /// O nome curto, como o painel o mostra e o operador o chama («a do deploy»).
@@ -382,6 +384,7 @@ pub fn create(cfg: &Config, args: &Value, ws: Option<String>, now: i64) -> Res<O
         text: crate::context::cut(&text, 2000),
         ws,
         target,
+        own_link: args["link_dele"] == true,
         hour: s("hora").filter(|_| !waits),
         date: s("data").filter(|_| !waits),
         days,
