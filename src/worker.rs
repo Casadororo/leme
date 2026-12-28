@@ -676,14 +676,22 @@ pub(crate) fn in_time<T: Send + 'static>(
 /// permissão para o `leme _ler`, que confere sozinho (`history::allowed`), e a escrita aprovada só tem
 /// a que o portão dá na resposta dele ([`decide`]).
 pub fn hook(rule: &Path) -> Res<Value> {
-    let exe = std::env::current_exe()?;
+    hook_with(&std::env::current_exe()?, rule)
+}
+
+/// O mesmo, com o executável `exe`: o do trabalho dura mais que o app (`contract::session_args`).
+pub fn hook_with(exe: &Path, rule: &Path) -> Res<Value> {
     // No teste unitário, o executável é o próprio teste.
     if !cfg!(test) {
-        answers(&exe, rule)?;
+        answers(exe, rule)?;
     }
-    let cmd = or_refuse(&crate::platform::hook_command(&exe, "portao", rule));
-    Ok(json!({"PreToolUse": [{"matcher": ".*",
-        "hooks": [{"type": "command", "command": cmd, "timeout": HOOK_SECS}]}]}))
+    let cmd = or_refuse(&crate::platform::hook_command(exe, "portao", rule));
+    // O `onFailure` recusa também quando o prazo do hook estoura, o que o `|| exit 2` não faz (medido no
+    // 2.1.358). O `|| exit 2` fica para o CLI de antes do 2.1.295, que não conhece o campo.
+    Ok(
+        json!({"PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": cmd,
+        "timeout": HOOK_SECS, "onFailure": "block"}]}]}),
+    )
 }
 
 /// Vale no `sh` e no `cmd`.
@@ -733,6 +741,13 @@ fn decide(rule_path: &Path, rule: &Value) -> Answer {
     let mut stdin = String::new();
     let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut stdin);
     let parsed: Result<Value, _> = serde_json::from_str(&stdin);
+    // O trabalho em segundo plano usa todas as ferramentas da conta: o portão dele só segura o que sai.
+    if rule["trabalho"].is_string() {
+        return match crate::outward::gate(rule_path, rule, &parsed.unwrap_or_default()) {
+            Ok(()) => Answer::Yes,
+            Err(why) => Answer::No(why),
+        };
+    }
     let is_agy = rule["backend"] == "agy"
         || parsed
             .as_ref()

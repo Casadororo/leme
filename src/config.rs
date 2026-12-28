@@ -222,7 +222,7 @@ fn tasks(main: &toml::Table, backend: Backend) -> Vec<(String, String, String)> 
         .collect()
 }
 
-fn read_toml(path: &Path) -> Res<toml::Table> {
+pub fn read_toml(path: &Path) -> Res<toml::Table> {
     match std::fs::read_to_string(path) {
         Ok(s) => Ok(s.parse().map_err(|e| format!("{}: {e}", path.display()))?),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(toml::Table::new()),

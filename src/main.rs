@@ -31,6 +31,7 @@ mod mcp;
 mod memory;
 mod merge;
 mod order;
+mod outward;
 mod platform;
 mod recall;
 mod redact;
@@ -291,7 +292,8 @@ fn run(args: &[String]) -> Res<()> {
             let (repo, ask) = o.words.split_first().ok_or("trabalho <repo> <pedido>")?;
             let ask = ask.join(" ");
             let name: String = ask.split_whitespace().take(6).collect::<Vec<_>>().join(" ");
-            let args = serde_json::json!({"repo": repo, "nome": name, "briefing": ask});
+            let args =
+                serde_json::json!({"repo": repo, "nome": name, "briefing": ask, "palavras": ask});
             cfg.ensure_data_dir()?;
             let args = agents::launch_args(&cfg, &args, "geral")?;
             println!("{}", agents::launch(&cfg, &args)?);

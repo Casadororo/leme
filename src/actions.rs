@@ -1011,11 +1011,7 @@ pub fn record(
         )
         .into());
     }
-    let id = db::next_id(&tx, "proposal")?;
-    tx.execute(
-        "INSERT INTO proposal(id, ws, kind, args, args_hash, rationale, preconditions) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-        params![id, ws, kind, args.to_string(), hash(args), rationale, pre.to_string()],
-    )?;
+    let id = insert(&tx, ws, kind, args, rationale, &pre)?;
     tx.commit()?;
     log_action(
         cfg,
@@ -1137,6 +1133,83 @@ pub fn withdraw(c: &Connection, cfg: &Config, id: i64, order: &str) -> Res<Strin
     Ok(format!("a proposta {id} saiu da espera: nada foi feito."))
 }
 
+/// O merge que um trabalho não pôde fazer (`outward`) vira cartão no fim dele, sem turno aberto: o pedido é o
+/// que o começou. O mesmo PR não ganha dois cartões.
+pub fn propose_merge(
+    c: &Connection,
+    cfg: &Config,
+    s: &crate::tasks::Saved,
+    args: &Value,
+) -> Res<()> {
+    let pre = json!({"contaminado": false, "turno": time::now_ms(), "pedido": true, "espera": true,
+        "de": s.task.from, "sessao": "", "trabalho": s.task.id});
+    let ws = s.task.ws.as_deref().unwrap_or("geral");
+    let why = "o trabalho terminou, e o merge é seu";
+    let tx = db::write(c)?;
+    let twin: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM proposal WHERE kind = 'merge' AND status IN ('pendente', 'aprovada')
+             AND json_extract(args, '$.alvo') = ?1",
+            [args["alvo"].as_str()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if twin.is_some() {
+        return Ok(());
+    }
+    let id = insert(&tx, ws, "merge", args, why, &pre)?;
+    tx.commit()?;
+    crate::requests::link(
+        c,
+        s.task.from.as_deref(),
+        &format!("proposta:{id}"),
+        "cartao",
+        "",
+    );
+    log_action(
+        cfg,
+        json!({"t": "proposta", "id": id, "at": time::now_ms(), "ws": ws, "kind": "merge", "args": args,
+            "motivo": why, "contaminado": false}),
+    )
+}
+
+/// Os cartões que um trabalho deixou e ainda esperam, com o trabalho de cada um.
+pub fn from_jobs(c: &Connection) -> Res<Vec<(i64, String)>> {
+    let ids = c
+        .prepare_cached(
+            "SELECT id, json_extract(preconditions, '$.trabalho') FROM proposal
+             WHERE status = 'pendente' AND json_extract(preconditions, '$.trabalho') IS NOT NULL",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(ids)
+}
+
+/// O operador liberou o merge ao próprio trabalho: o cartão dele não espera mais.
+pub fn drop_merge(c: &Connection, cfg: &Config, job: &str) -> Res<()> {
+    for (id, _) in from_jobs(c)?.into_iter().filter(|(_, j)| j == job) {
+        let why = "você liberou o merge ao trabalho, e quem o faz é ele";
+        decide_as(c, cfg, id, "recusada", None, Some(why))?;
+    }
+    Ok(())
+}
+
+fn insert(
+    c: &Connection,
+    ws: &str,
+    kind: &str,
+    args: &Value,
+    rationale: &str,
+    pre: &Value,
+) -> Res<i64> {
+    let id = db::next_id(c, "proposal")?;
+    c.execute(
+        "INSERT INTO proposal(id, ws, kind, args, args_hash, rationale, preconditions) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        params![id, ws, kind, args.to_string(), hash(args), rationale, pre.to_string()],
+    )?;
+    Ok(id)
+}
+
 pub fn last_id(c: &Connection) -> Res<i64> {
     Ok(
         c.query_row("SELECT coalesce(max(id), 0) FROM proposal", [], |r| {
@@ -1232,6 +1305,14 @@ pub fn edit_text(c: &Connection, cfg: &Config, id: i64, text: &str) -> Res<()> {
         a["texto"] = text.as_str().into();
         // Só o trabalho tem as palavras; os itens já somem na primeira edição.
         if a["palavras"].is_string() {
+            // O que o trabalho pode sai do texto novo, e o cartão o mostra antes do Enter. O «Melhorar o leme» já traz
+            // o merge, e a frase só o tira.
+            if !crate::improve::is(a) {
+                let may = crate::outward::granted(&text, a["repo"].as_str().unwrap_or_default());
+                a["pode"] = json!(may);
+            } else if crate::outward::no_merge(&text) {
+                a["pode"] = json!([]);
+            }
             (a["itens"], a["palavras"]) = (Value::Null, text.into());
         }
     })
@@ -1241,13 +1322,23 @@ pub fn edit_text(c: &Connection, cfg: &Config, id: i64, text: &str) -> Res<()> {
 /// quem o faz.
 pub fn shown(p: &Proposal) -> String {
     let text = p.args["texto"].as_str().unwrap_or_default();
-    match p.args["itens"].as_array().is_some_and(|i| !i.is_empty()) {
+    let mut out = match p.args["itens"].as_array().is_some_and(|i| !i.is_empty()) {
         true => {
             let list = crate::contract::Contract::new("", &p.args["itens"]).list();
             format!("{text}\n\nO que entregar:\n{}", list.trim_end())
         }
         false => text.into(),
+    };
+    let may: Vec<crate::outward::Grant> =
+        serde_json::from_value(p.args["pode"].clone()).unwrap_or_default();
+    // O cartão «Melhorar o leme» já diz até onde vai.
+    if !may.is_empty() && !crate::improve::is(&p.args) {
+        out += &format!(
+            "\n\nSem perguntar de novo, ele faz: {}.",
+            crate::outward::list(&may)
+        );
     }
+    out
 }
 
 /// Troca os argumentos de uma pendente (o texto, o quadro de um card): ela continua pendente e pede

@@ -3903,6 +3903,12 @@ impl<'a> Chat<'a> {
         for id in gone {
             self.out(Out::TaskGone { id });
         }
+        // O merge que ficou de fora de um trabalho que acabou.
+        for (id, _) in actions::from_jobs(&self.c)? {
+            if !self.pending.contains(&id) {
+                self.wait(id)?;
+            }
+        }
         self.beside();
         self.talk();
         Ok(())
@@ -5021,10 +5027,13 @@ fn card_out(p: &actions::Proposal) -> Res<Out> {
         cancelable: actions::cancelable(&p.kind),
         tier_label: match p.kind.as_str() {
             "liberar" => "muda a sua configuração".into(),
-            "trabalho" if crate::improve::is(&p.args) => {
-                "vai até o fim sem perguntar de novo; publicar a versão nova continua com você"
-                    .into()
+            "trabalho" if crate::improve::is(&p.args) => match crate::improve::merges(&p.args) {
+                true => {
+                    "vai até o fim sem perguntar de novo; publicar a versão nova continua com você"
+                }
+                false => "vai até o PR; o merge e a versão nova continuam com você",
             }
+            .into(),
             _ => actions::tier_words(t).into(),
         },
         opens: p.args["rotulo"].as_str().and_then(actions::clean_label),

@@ -596,7 +596,8 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   do Claude Code em que o leme roda não passa (as variáveis `CLAUDE*`, fora o `CLAUDE_CONFIG_DIR` da
   conta). O prompt só manda ler o briefing, um arquivo 0600 em `agentes/<quando>-<nome>.md` com o
   pedido, o cartão e os fatos válidos da frente, os itens da rotina «Delegar a um agente em
-  background» (`diretrizes/`), a regra de T2 e T3 só com ordem explícita e como pedir uma decisão:
+  background» (`diretrizes/`), a regra de T2 e T3 só com ordem explícita (que o núcleo garante, em «As
+  travas de um trabalho») e como pedir uma decisão:
   terminar a vez com a pergunta, curta, numa mensagem só. O modelo e o esforço vêm do tipo da tarefa
   (`tipo`: entender, planejar, implementar, revisar; padrão implementar), pela tabela medida na fase
   4 (`config::TASKS`, `docs/medidas.md`, seção 6) com o `[tarefas.<tipo>]` do `config.toml` por
@@ -796,6 +797,97 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
 Eventos: `gh` a cada 5 min, numa busca GraphQL só (os merges, e o CI, o review e o conflito dos PRs
 abertos, em «O vigia do GitHub» abaixo); `claude agents --json --all` a cada 3 s enquanto há
 um trabalho do leme que não acabou (~50 ms por leitura, sem modelo); cards só sob demanda.
+
+### As travas de um trabalho
+
+Um trabalho roda com o modo de permissão da conta, sem ninguém olhando. Estas travas (`src/outward.rs`)
+impedem que ele faça, sem o operador ter pedido, o que outras pessoas veem ou o que é difícil de desfazer.
+São o mesmo portão das outras sessões (`leme portao`, um hook `PreToolUse` no `--settings`), com a regra
+em `tarefas/<id>.portao.json`. Valem também para os subagentes dele, e ao acordar: o Claude Code relê o arquivo de
+opções, e o leme o regrava antes.
+
+**O que ele não faz sem o pedido:** merge; escrita na branch principal; release, tag no remoto e publicação de
+pacote; deploy; escrever, apagar ou mover por um conector; mudar as configurações ou os segredos de um repositório.
+Os arquivos de segredo ele não lê, como na análise.
+
+**O que segue sem pergunta:** editar, testar, criar branch, subir a branch da tarefa, abrir e atualizar PR, comentar
+nele, rodar de novo o CI, e ler card, PR, Slack e log.
+
+**De onde vem a permissão.** Das palavras do operador, lidas pelo núcleo (`outward::hear`) no pedido e em cada
+mensagem dele ao trabalho, com a ação e o alvo (`pode`, no contrato). O briefing que o cérebro escreve, os itens e o
+que uma ferramenta devolveu não liberam nada. No cartão «Melhorar o leme», a permissão é a do cartão: o merge do PR que o
+trabalho abrir, a não ser que o operador o proíba no pedido ou na frase, e aí o cartão diz que vai só até o PR.
+
+«Faz o deploy» é uma ordem e também uma descrição («o CI faz o deploy»), e nenhuma regra de leitura separa as duas
+sempre: duas revisões furaram uma gramática feita para isso. Então só estas frases liberam, inteiras, e o resto não
+se interpreta:
+
+| Ele diz | O trabalho pode |
+|:-|:-|
+| «…leva até o merge» (ou «segue», «vai»), no começo ou no fim da frase | o merge do PR que ele mesmo abrir naquele repositório |
+| «faz o merge», «pode fazer o merge» ou «mergeia», no começo da frase | o mesmo |
+| «…abre o PR e faz o merge» (ou «faz merge», «mergeia»), no fim da frase, depois de «e» ou vírgula | o mesmo, e nunca um PR citado |
+| «faz o merge do #12», «mergeia o PR #12» | o merge do #12, e só |
+| «sobe em homologação», «faz o deploy em produção», e nada mais na frase | o deploy naquele ambiente |
+| «não faz o merge» | nada: a permissão que havia sai |
+
+O número de um PR em outra frase não conta. Com «não», «sem», «se», «quando», «só», «antes», «mas», «depois que», «eu»,
+«meu», «espera a Ana» ou uma pergunta, a frase não libera nada. **Citar o merge ou o deploy de outro jeito tira a permissão que
+havia** («o merge eu faço», «nada de deploy», «faz o merge amanhã»), e parar no PR também («leva só até o PR»). Ficam de fora a
+pergunta, o que vem «depois do merge» e o conflito de merge.
+
+O que o operador cola não libera: o que está entre aspas, num bloco de código, com `>`, depois de «a Ana disse:» ou no
+parágrafo depois de uma linha que acaba em dois-pontos. Dali até o fim da mensagem, só vale o merge do PR do próprio
+trabalho, porque ninguém sabe onde a colagem acaba.
+
+O que não casa custa um clique no fim, mesmo quando era uma ordem («faz o deploy», sem dizer onde). Mensagem, card, e-mail,
+release, tag e escrita na branch principal nunca saem do texto: só do clique. As frases, dos dois lados, estão nos testes
+de `src/outward.rs`.
+
+Duas sobras conhecidas. No fim da frase, uma descrição também libera o merge («Pedro revisa e faz o merge»), e o pior caso é
+entrar um PR do próprio trabalho. E uma frase colada sem aspas nem dois-pontos antes, igual à da lista, vale como dele.
+
+**A recusa não para o trabalho.** Ela diz ao modelo, numa frase, para seguir com o resto, entregar e pôr em
+`falta` o que espera o operador. O portão guarda o que recusou, com o alvo. No fim, se algo do pedido ficou
+faltando, o leme mostra o que segurou, e «Pedir o que falta» leva a frase do próprio leme («Libero: o merge de
+acme/loja#12»), que libera aquilo e nada mais. Um canal do Slack aparece pelo nome, que vem da busca de
+canais que o próprio trabalho fez. O merge segurado vira também o cartão «Fazer merge».
+
+![O trabalho em parte, com o que o leme segurou](trabalho-segurado.png)
+
+**Se o portão não responde, a ação não roda.** Medido no Claude Code 2.1.358, com um comando inofensivo:
+
+| O que falhou no portão | sem proteção | `\|\| exit 2` | `"onFailure": "block"` |
+|:-|:-|:-|:-|
+| o executável sumiu | rodou | recusou | recusou |
+| passou do prazo | – | **rodou** | recusou |
+| morreu por um sinal | – | recusou | recusou |
+| saiu com 0 e um texto que não é JSON | – | rodou | rodou |
+
+O leme usa o `onFailure`, que cobre também o prazo, em toda sessão com portão. O `|| exit 2` fica, porque um
+Claude Code anterior ao 2.1.295 não conhece a opção. O último caso o portão do leme não produz: ele sai com
+0 só quando deixa passar. Um `disableAllHooks` do projeto desligaria o portão (medido); o `false` nas opções
+da sessão vence.
+
+**As alternativas:** só `permissions.deny` não sabe o alvo e não distingue o PR do trabalho de outro; o
+sandbox do sistema fecharia a rede de que o `git push` e o `gh` precisam; a proteção de branch do GitHub é boa
+e se soma a isto, mas depende de cada repositório e não vê deploy nem conector.
+
+**O que é de cada organização** fica em `~/.config/leme/travas.toml`, opcional:
+
+```toml
+deploy = ["bin/publica", "acme ship"]     # comandos que contam como deploy, além dos conhecidos
+principais = ["estavel"]                  # outras branches protegidas
+livres = ["mcp__quadro__anota", "diario"] # ferramentas ou servidores que não precisam de pedido
+```
+
+**O que estas travas não seguram.** Elas valem para o caminho normal do modelo, e não para um programa escrito
+para contornar. O portão lê o comando, e não o que um script faz por dentro. O comando que ele não consegue ler
+inteiro (uma aspa sem fechar) e o `git push` de uma branch que ele não sabe qual é são recusados, e a recusa diz como
+escrever. Ficam de fora: o comentário e o review no GitHub; a mensagem a outra sessão do Claude Code; o que se faz num
+navegador; a escrita direta num banco ou num servidor; a ferramenta de um servidor do projeto com um nome que não diz
+que escreve; e o que o operador digita dentro da sessão aberta à mão, que o leme não vê. Quem precisa de uma garantia
+usa também a proteção de branch e a credencial com menos permissão.
 
 ## Interface
 
@@ -1094,6 +1186,8 @@ antes de invalidar.
   repos.toml                     repositório → pasta
   links.toml                     ligações entre frentes tiradas do código ([[ligacao]] frentes,
                                  porque); viram a lista da frente, no topo da barra
+  travas.toml                    o comando de deploy, as branches protegidas e os conectores livres dos
+                                 trabalhos; opcional
   regras.toml                    o que o operador mudou nas regras de trabalho, e só isso; as padrão
                                  ficam no código (`src/rules.rs`); o núcleo lê e grava; 0600
   app.toml                       as configurações do app (tema, leitura, ortografia, sons,
