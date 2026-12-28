@@ -1681,10 +1681,8 @@ pub fn follow(
                 && !(c.pronta && only_answered(&s, a.heard.worked, back))
         });
         let mut said = a.heard.said.clone();
-        // Com contrato, quem leva o fim da vez à conversa é a conferência (`close`); quem entregou,
-        // fechou a vez e segue à espera de algo não faz o operador esperar junto.
-        let waiting = running && delivered && a.heard.end.as_ref().is_some_and(|(_, over)| *over);
-        if waiting || !running && closes.is_none() {
+        // Com contrato, quem leva o fim da vez à conversa é a conferência (`close`).
+        if !running && closes.is_none() {
             said.extend(a.heard.end.iter().map(|(m, _)| m.clone()));
         }
         failed(&id, tasks::heard(&path, &said));
