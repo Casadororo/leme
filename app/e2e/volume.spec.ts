@@ -49,13 +49,13 @@ test('o dia cheio legível: avisos juntos, os prontos juntos, a pergunta, e a ba
   }
 })
 
-test('o trabalho vivo tem teto: um passo de agora, nada dele na conversa, e os arquivos na ficha', async () => {
+test('o trabalho vivo tem teto: uma linha do que faz agora, nada dele na conversa, e os arquivos na ficha', async () => {
   const { page, close } = await launch()
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
     await say(page, 'começa um trabalho na loja para corrigir a importação')
     const job = row(page, 'trabalho')
-    await expect(job.locator('.passos .p-agora')).toHaveCount(1, { timeout: 30_000 })
+    await expect(job.locator('.agora')).toContainText('conferir a chave', { timeout: 30_000 })
     await expect(page.locator('[data-testid^="bloco-trabalho:"]')).toHaveCount(0)
     expect((await job.boundingBox())!.height).toBeLessThanOrEqual(340)
     await job.locator('.cobre').click()

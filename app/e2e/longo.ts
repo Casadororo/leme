@@ -50,8 +50,8 @@ export function seedLongAsk(demo: string) {
   put(
     transcript,
     line('user', 'u0', began, 'Leia inteiro o briefing') +
-      line('assistant', 'a0', began + 10, 'Plano:\n- Ler a importação\n- Ler o webhook\n- Comparar os dois\n- Dizer o que fazer\n\nLendo a importação.') +
-      line('assistant', 'a1', began + 20, `Passo 4: escrevendo o que achei.\n\n${MESSAGE}`),
+      line('assistant', 'a0', began + 10, 'Lendo a importação.') +
+      line('assistant', 'a1', began + 20, MESSAGE),
   )
   const bg = (ext: string, body: string) => put(path.join(demo, 'bg', `${id}.${ext}`), body)
   bg('pasta', repo)
