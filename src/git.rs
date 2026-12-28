@@ -21,6 +21,11 @@ const CONFIG: &[(&str, &str)] = &[
     ("core.fsmonitor", "false"),
     ("core.hooksPath", "/dev/null"),
     ("log.showSignature", "false"),
+    // Um formato com nome ou uma ordem do config também pediriam para conferir a assinatura.
+    ("gpg.program", "false"),
+    ("gpg.openpgp.program", "false"),
+    ("gpg.x509.program", "false"),
+    ("gpg.ssh.program", "false"),
     ("diff.ignoreSubmodules", "dirty"),
     ("diff.submodule", "short"),
     ("submodule.recurse", "false"),

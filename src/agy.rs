@@ -271,18 +271,17 @@ pub fn is_secret_path(path: &str) -> bool {
     matches!(name, ".netrc" | "_netrc" | ".npmrc" | ".pypirc")
         || name.ends_with(".p12")
         || name.ends_with(".pfx")
-        || name.contains(".tfvars")
-        || name.contains("kubeconfig")
-        || name.starts_with(".env")
         || name.ends_with(".pem")
         || name.ends_with(".key")
-        || name.starts_with("id_rsa")
-        || name.starts_with("id_ed25519")
-        || name.contains("credentials")
-        || name.contains("secret")
-        || norm
-            .split('/')
-            .any(|seg| seg.contains("credentials") || seg.contains("secret"))
+        // O nome de uma pasta vale para tudo o que está nela (`.envs/producao/banco`).
+        || norm.split('/').any(|seg| {
+            [".env", "id_rsa", "id_ed25519"]
+                .iter()
+                .any(|p| seg.starts_with(p))
+                || [".tfvars", "kubeconfig", "credentials", "secret"]
+                    .iter()
+                    .any(|p| seg.contains(p))
+        })
 }
 
 /// Preço médio por milhão de tokens para estimar o custo: o `agy` informa só tokens, nunca dólares.
@@ -690,6 +689,10 @@ mod tests {
             "/repo/.kamal/secrets.common",
             "/repo/tmp/local_secret.txt",
             "/repo/secrets/app.yaml",
+            "/repo/.envs/.producao/.banco",
+            "/repo/infra/kubeconfig/prod",
+            "/repo/prod.tfvars.d/a",
+            "/repo/id_rsa.d/chave",
             "/home/u/.netrc",
             "/home/u/_netrc",
             "/repo/.npmrc",

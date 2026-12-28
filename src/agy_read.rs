@@ -921,6 +921,10 @@ fn without_color(line: &str) -> std::borrow::Cow<'_, str> {
 /// colunas, que esconderiam da conferência o nome de cada arquivo achado.
 fn git() -> std::process::Command {
     let mut cmd = crate::git::git();
+    // Estas mudam o que um caminho quer dizer, e com ele os que deixam o segredo de fora.
+    for kind in ["LITERAL", "GLOB", "NOGLOB", "ICASE"] {
+        cmd.env_remove(format!("GIT_{kind}_PATHSPECS"));
+    }
     cmd.args([
         "-c",
         "color.ui=never",
@@ -1350,6 +1354,9 @@ mod tests {
             "loja.pfx",
             "prod.auto.tfvars.json",
             "app/kubeconfig-prod.yaml",
+            ".envs/.producao/.banco",
+            "app/kubeconfig/prod",
+            "id_rsa.d/chave",
         ];
         for name in secret {
             assert!(secret_file(name), "{name}");
@@ -1372,6 +1379,11 @@ mod tests {
         sh(&["merge", "-q", "-s", "ours", "-m", "junta", "lado"]);
         sh(&["mv", "app/frete.txt", "app/novo.txt"]);
         save("muda de nome");
+
+        // O diff também os esconde.
+        let said = without_secrets(&["git".into()], &sh(&["log", "-p", "--all"])).unwrap();
+        assert!(said.matches("omitido").count() > secret.len(), "{said}");
+        assert!(!said.contains("isca-c"), "{said}");
 
         let server = Server::new(json!({"ferramentas": ["Read", "Bash"], "pastas": [dir]}));
         let ask = |sub: &str, cmd: &str| {
@@ -1491,6 +1503,14 @@ mod tests {
                 "remote.origin.uploadpack",
             ] {
                 sh(&["config", key, &program]);
+            }
+            for (key, value) in [
+                ("pretty.curto", "%h %G?"),
+                ("format.pretty", "curto"),
+                ("branch.sort", "signature"),
+                ("tag.sort", "signature"),
+            ] {
+                sh(&["config", key, value]);
             }
 
             // O que se põe depois de cada par de opções: o que faria cada comando deixar de ser leitura.
