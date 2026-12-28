@@ -5,8 +5,20 @@
 /* A barra que alarga empurra a folha da direita para o lugar: até ela pousar, a sombra, que é uma cópia dela, cobre o
  * vão que ficaria na beira da janela. */
 .folha.sobra { border-right-color: transparent; box-shadow: var(--sobra) 0 0 0 var(--bg2), var(--sobra) 0 0 1px var(--line); }
-.lateral > header { display: flex; align-items: center; gap: 6px; padding: 14px 10px 8px 18px; }
-.lateral > header > .icone { margin-left: auto; }
+/* A barra da janela: arrasta, menos no que se clica, e deixa à direita o lugar dos botões do sistema
+ * (`env(titlebar-area-width)`). Em tela cheia ela some, e a folha volta a ter a margem de cima. */
+#root { display: flex; flex-direction: column; }
+#root > .corpo { flex: 1; height: auto; }
+.barra { flex: none; height: var(--bar); display: flex; align-items: center; gap: 6px; padding: 0 calc(100vw - env(titlebar-area-width, 100vw)) 0 18px; app-region: drag; user-select: none; }
+.barra button { app-region: no-drag; }
+.corpo > .folha { margin-top: 0; }
+:root:fullscreen .barra { display: none; }
+:root:fullscreen .corpo > .folha { margin-top: 8px; }
+/* O que cobre a janela começa abaixo da barra: nada dele fica sob os botões, e ela segue arrastável. */
+dialog.settings, dialog.atualizacao, dialog.big { top: var(--bar); }
+dialog.settings { height: min(620px, 86vh, 100vh - var(--bar) - 16px); }
+dialog.atualizacao { max-height: min(86vh, 100vh - var(--bar) - 16px); }
+dialog.big, dialog.big img { max-height: min(92vh, 100vh - var(--bar) - 16px); }
 .marca-leme { display: inline-flex; align-items: center; gap: 8px; font-weight: 650; }
 /* A frente da conversa, ao lado do nome, quando não é a de sempre. */
 button.frente { min-height: 22px; min-width: 0; margin-top: 1px; padding: 0 7px; gap: 4px; border: 0; border-radius: 6px; background: none; color: var(--dim); font-size: var(--t-xs); anchor-name: --frente; }
@@ -63,9 +75,7 @@ button.frente:hover { color: var(--fg); background: color-mix(in srgb, var(--fg)
 
 @media (max-width: 1000px) {
   .lateral:not(.larga) { width: 54px; }
-  .lateral:not(.larga) :is(h3, .cresce, .tempo, .vazio, .miolo, .frente, footer span, footer em, .marca-leme > span:last-child, section > .ghost, button.parar) { display: none; }
-  .lateral:not(.larga) > header { flex-direction: column; gap: 8px; padding: 14px 0 6px; }
-  .lateral:not(.larga) > header > .icone { margin: 0; }
+  .lateral:not(.larga) :is(h3, .cresce, .tempo, .vazio, .miolo, footer span, footer em, section > .ghost, button.parar) { display: none; }
   .lateral:not(.larga) > .rola { gap: 10px; }
   .lateral:not(.larga) section + section { border-top: 1px solid var(--line); padding-top: 10px; }
   .lateral:not(.larga) .item { padding: 7px 10px; }

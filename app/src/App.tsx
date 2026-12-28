@@ -23,7 +23,7 @@ import QuickSettings from './QuickSettings'
 import { inView, useReading } from './reading'
 import SettingsView from './SettingsView'
 import Sheet from './Sheet'
-import Sidebar, { type Side } from './Sidebar'
+import Sidebar, { Bar, type Side } from './Sidebar'
 import { listener } from './sound'
 import { Answering, Asked, Mine, resetTalk, Rows, useRows, type Does } from './Talk'
 import { asked } from './tasks'
@@ -406,7 +406,7 @@ export default function App() {
   const close = () => show(null)
   // Nas configurações, que cobrem a janela, o cartão aparece nelas.
   const motor = voice.asked && voice.status && <VoiceCard status={voice.status} then={voice.asked.then} install={voice.install} close={voice.close} />
-  return (
+  const body = (
     <Mover className="corpo" step={[chat.moves, sheet, panel, wide, link, waits.length, !!motor].join()} still={!lively} settle={reading.settle}>
       <Sidebar
         tasks={chat.tasks}
@@ -415,15 +415,11 @@ export default function App() {
         analyses={chat.analyses}
         prs={chat.waiting.length}
         pulls={chat.prs.length > 0}
-        front={chat.front}
-        links={chat.links}
         idle={chat.busy ? 'Respondendo na conversa.' : acting ? 'Fazendo o que você aprovou.' : 'Nenhum trabalho em andamento.'}
-        thinking={chat.busy || acting}
         update={updateButton(app?.update, () => setUpdating(true))}
         opened={sheet}
         wide={wide}
         panel={panel}
-        widen={() => setWide(!wide)}
         show={show}
         open={openTask}
         go={setWant}
@@ -542,5 +538,11 @@ export default function App() {
         />
       )}
     </Mover>
+  )
+  return (
+    <>
+      <Bar front={chat.front} links={chat.links} thinking={chat.busy || acting} wide={wide} widen={() => setWide(!wide)} send={send} />
+      {body}
+    </>
   )
 }

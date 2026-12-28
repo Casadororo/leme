@@ -44,6 +44,12 @@ let core = null
 let up = false // o núcleo de `core` subiu e não caiu
 let quitting = false
 let win = null
+let framed = false // o sistema não deu os botões: a janela fica com a barra dele
+// Sem tela (os testes), pedir os botões derruba o Electron (segfault com o `--ozone-platform=headless`).
+const blind = headless || app.commandLine.getSwitchValue('ozone-platform') === 'headless'
+// Minimizar, maximizar e fechar são os do sistema, sobre a barra do leme (`--bar` em themes.css): fundo
+// transparente e o símbolo na cor do texto (`--fg`). `e2e/janela.spec.ts` confere que as duas batem.
+const buttons = () => ({ color: '#00000000', symbolColor: nativeTheme.shouldUseDarkColors ? '#e7e7ea' : '#1a1b1e', height: 40 })
 
 // O que a tela recebe ao ligar ou recarregar: o que o núcleo mandou desde o último `/clear`, sem os
 // pedaços de texto (o texto inteiro vem logo atrás, e cerca de 160 pedaços por resposta empurrariam a
@@ -181,6 +187,28 @@ function dictionary(l, state) {
     stuck = undefined
     tries = 0
   }
+}
+
+// O tema trocou: os símbolos dos botões trocam junto. No demo, o pedido vai para <demo>/botoes.txt.
+nativeTheme.on('updated', () => {
+  if (framed || !win || win.isDestroyed()) return
+  if (demo) fs.appendFileSync(path.join(demo, 'botoes.txt'), `${buttons().symbolColor}\n`)
+  if (!blind) win.setTitleBarOverlay(buttons())
+})
+
+// Sem os botões do sistema não haveria como fechar: a janela nasce de novo com a barra de sempre.
+// `<demo>/sem-botoes` faz o teste passar por aqui.
+function needButtons() {
+  if (framed || (blind && !(demo && fs.existsSync(path.join(demo, 'sem-botoes'))))) return
+  const asked = win
+  setTimeout(async () => {
+    if (asked !== win || win.isDestroyed()) return
+    const there = await win.webContents.executeJavaScript('navigator.windowControlsOverlay.visible || !!document.fullscreenElement').catch(() => false)
+    if (there || asked !== win || win.isDestroyed() || win.isFullScreen()) return
+    framed = true
+    createWindow()
+    asked.destroy()
+  }, 1000)
 }
 
 // A aparência da última vez (o tema claro/escuro e a cor de fundo que a tela mostrou), e a chave «Atualizar
@@ -412,6 +440,7 @@ function createWindow() {
     icon: path.join(__dirname, 'icon.png'),
     ...(look.bg && { backgroundColor: look.bg }),
     show: false, // só aparece depois da primeira pintura, já nas cores de quem usa
+    ...(!framed && { titleBarStyle: 'hidden', ...(!blind && { titleBarOverlay: buttons() }) }),
     ...(headless && { skipTaskbar: true, focusable: false, paintWhenInitiallyHidden: true }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -432,11 +461,12 @@ function createWindow() {
     setTimeout(appear, 3000)
   }
   win.webContents.once('did-finish-load', () => settings && remember(settings.settings))
+  win.webContents.once('did-finish-load', needButtons)
   win.setContentSize(1280, 800) // headless, a janela nasce 1×1 e o Playwright vê tudo «hidden»
   // No demo, a moldura da janela e a presença do menu se anotam em <demo>/janela.txt, para os testes.
   if (demo) {
     const frame = win.getBounds().height - win.getContentBounds().height
-    fs.writeFileSync(path.join(demo, 'janela.txt'), `${JSON.stringify({ frame, menu: Menu.getApplicationMenu() !== null })}\n`)
+    fs.writeFileSync(path.join(demo, 'janela.txt'), `${JSON.stringify({ frame, menu: Menu.getApplicationMenu() !== null, framed })}\n`)
   }
   win.webContents.on('context-menu', contextMenu)
   // Com `backgroundThrottling` desligado a página nunca se vê escondida (`document.hidden` fica falso):

@@ -16,6 +16,8 @@
   --t: 14px; --t-s: 13px; --t-xs: 12px; --strong: 590; --medium: 510;
   /* o canto de um cartão e o de um botão; a coluna da conversa, o que separa os blocos dela e a margem de cada lado */
   --r: 10px; --r-b: 7px; --col: 720px; --gap: 22px; --side: 24px;
+  /* a barra da janela; a mesma altura vai aos botões do sistema (`main.cjs`) */
+  --bar: 40px;
   --ease: cubic-bezier(.2, .8, .2, 1);
   /* As durações do movimento, as mesmas do `Mover` (`MS`): o que reage ao toque, o que entra e o que anda. */
   --d-toque: .15s; --d-entra: .26s; --d-anda: .34s;
@@ -31,6 +33,7 @@
   --shadow: 0 1px 2px rgb(20 22 30 / 5%), 0 3px 10px rgb(20 22 30 / 4%); --shadow-pop: 0 12px 32px rgb(20 30 50 / 16%), 0 2px 6px rgb(20 30 50 / 8%);
   --scrim: rgb(20 24 32 / 46%);
 }
+:root:fullscreen { --bar: 0px; }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #0e0f10; --bg2: #151618; --surface: #18191b; --surface2: #242629; --mine: #242629;

@@ -159,6 +159,8 @@ function appEnv(demo: string, more: Record<string, string> = {}): NodeJS.Process
   const env: NodeJS.ProcessEnv = { ...process.env, VITE_DEV_URL: undefined, ...more, LEME_DEMO: demo }
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY
+  // Só `janela.spec.ts`: um display virtual (no CI, o do `xvfb-run`), nunca o de quem trabalha.
+  if (env.LEME_TELA) env.DISPLAY = env.LEME_TELA
   return env
 }
 
@@ -169,7 +171,7 @@ function start(env: NodeJS.ProcessEnv, more: string[]): ChildProcess {
   // conferem que o som foi tocado espiando o Web Audio, nunca ouvindo.
   const flags = win32
     ? ['--mute-audio', '--leme-headless', '--disable-gpu', ...more]
-    : ['--mute-audio', '--no-sandbox', '--ozone-platform=headless', '--disable-gpu', ...more]
+    : ['--mute-audio', '--no-sandbox', `--ozone-platform=${env.LEME_TELA ? 'x11' : 'headless'}`, '--disable-gpu', ...more]
   if (!flags.includes('--mute-audio')) throw new Error('o app de teste sobe sempre mudo (--mute-audio)')
   const packaged = process.env.LEME_APP
   return packaged
