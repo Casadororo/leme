@@ -1074,9 +1074,7 @@ mod tests {
         let (mut cfg, repo, c) = shop("ordem-melhorar", false);
         std::fs::write(repo.join("Cargo.toml"), "[package]\nname = \"leme\"\n").unwrap();
         cfg.repos = vec![("acme/remo".into(), repo.clone())];
-        let trusted =
-            json!({"projects": {repo.to_str().unwrap(): {"hasTrustDialogAccepted": true}}});
-        std::fs::write(cfg.claude_dir.join(".claude.json"), trusted.to_string()).unwrap();
+        crate::trust::grant(&cfg, &repo).unwrap();
         let screen = |outs: &[Out]| {
             let lines: Vec<String> = outs.iter().map(|o| json!(o).to_string()).collect();
             std::fs::write(cfg.data_dir.join(crate::chat::SCREEN), lines.join("\n")).unwrap();

@@ -607,7 +607,7 @@ fn the_deep_research_runs_in_the_background() {
     let turn = until(&mut s, "done");
     let answered = t0.elapsed();
     assert!(
-        answered < Duration::from_secs(3),
+        !turn.iter().any(|v| v["task"]["state"] == "pronto"),
         "esperou a pesquisa: {answered:?}"
     );
     let text = turn.iter().find(|v| v["t"] == "text").unwrap();

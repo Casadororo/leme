@@ -65,7 +65,10 @@ jobs:
           key: dicionarios-${{ runner.os }}-${{ hashFiles('app/e2e/dicionarios.ts') }}
       - run: npm --prefix app ci --ignore-scripts
       - run: npm --prefix app run typecheck
-      - run: env -u DISPLAY -u WAYLAND_DISPLAY npm --prefix app run test:e2e -- --shard=${{ matrix.part }}/4
+      # A part takes about 6 minutes. Once one hung past the job's limit and its log was lost, so both limits here are
+      # shorter: Playwright's, then the step's. The log of a part Playwright stopped ends at the last finished test.
+      - run: env -u DISPLAY -u WAYLAND_DISPLAY npm --prefix app run test:e2e -- --shard=${{ matrix.part }}/4 --global-timeout=720000
+        timeout-minutes: 15
 
   # The one check a merge looks at: green only when the four parts are.
   app:

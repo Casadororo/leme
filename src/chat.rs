@@ -8030,25 +8030,33 @@ pub mod tests {
         run(&cfg, vec![line("oi")]);
         let (tx, _rx) = channel();
         let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
-        let turn = |key: &str| actions::read_at(&actions::turn_file(&cfg, key)).unwrap();
-        r.input(line("devagar: e o frete?")).unwrap();
+        let turn = |key: &str| {
+            actions::read_at(&actions::turn_file(&cfg, key))
+                .unwrap_or_else(|| panic!("sem o turno {key}"))
+        };
+        let work = brain::work_dir(&cfg).unwrap();
+        let go = |name: &str| std::fs::write(work.join(name), "").unwrap();
+        r.input(line("SEGURA_AQUI: e o frete?")).unwrap();
         // A principal propõe antes de a cópia abrir: para a cópia, é de outro turno que ainda roda.
         let args = json!({"texto": "x"});
         actions::open_turn(&cfg, "geral", "x").unwrap();
         actions::propose(&r.c, &cfg, "regra", &args, "x", false).unwrap();
-        r.input(line("DEMORADO: e a nota?")).unwrap();
+        r.input(line("SEGURA_AQUI: e a nota?")).unwrap();
         let copy = turn("geral#3");
         assert_eq!((&copy["ao_lado"], &copy["desde"]), (&json!([2]), &json!(0)));
         assert_eq!(actions::Kept::in_turn(&copy), Clean);
         // A principal lê o Slack antes de a cópia começar a ler a conversa.
         actions::contaminate_at(&actions::turn_file(&cfg, "geral")).unwrap();
+        go("confirma");
         let t0 = Instant::now();
         while actions::Kept::in_turn(&turn("geral#3")) == Clean {
-            assert!(t0.elapsed() < Duration::from_secs(3), "a marca não veio");
+            // Com a máquina cheia, a cópia demora a subir.
+            assert!(t0.elapsed() < Duration::from_secs(60), "a marca não veio");
             std::thread::sleep(Duration::from_millis(20));
         }
-        r.input(line("devagar: e o prazo?")).unwrap();
+        r.input(line("SEGURA_AQUI: e o prazo?")).unwrap();
         assert_eq!(actions::Kept::in_turn(&turn("geral#4")), Others);
+        go("responde");
         r.settle().unwrap();
         assert_eq!(r.running.len(), 0);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
@@ -8060,12 +8068,18 @@ pub mod tests {
         let (tx, _rx) = channel();
         let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
         let turn = |key: &str| actions::read_at(&actions::turn_file(&cfg, key)).unwrap();
-        r.input(line("devagar: e o frete?")).unwrap();
-        r.input(line("devagar: e a nota?")).unwrap();
+        let work = brain::work_dir(&cfg).unwrap();
+        let go = |name: &str| std::fs::write(work.join(name), "").unwrap();
+        r.input(line("SEGURA_AQUI: e o frete?")).unwrap();
+        r.input(line("SEGURA_AQUI: e a nota?")).unwrap();
         actions::contaminate_at(&actions::turn_file(&cfg, "geral#3")).unwrap();
+        go("confirma");
+        go("responde");
         r.settle().unwrap();
-        r.input(line("devagar: e agora?")).unwrap();
+        std::fs::remove_file(work.join("responde")).unwrap();
+        r.input(line("SEGURA_AQUI: e agora?")).unwrap();
         assert_eq!(actions::Kept::in_turn(&turn("geral")), Others);
+        go("responde");
         r.settle().unwrap();
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
@@ -11448,7 +11462,8 @@ pub mod tests {
         std::fs::write(&down, "recusada").unwrap();
         let t = Instant::now();
         assert_eq!(hint(false), (true, vec![true]));
-        assert!(t.elapsed() < Duration::from_secs(3), "na segunda recusa");
+        // Antes do prazo de quem tem pressa: quem respondeu foi a segunda recusa, e não ele.
+        assert!(t.elapsed() < worker::ANSWER, "{:?}", t.elapsed());
         assert_eq!(hint(true), (true, vec![]), "a janela voltou, a rede não");
         std::fs::remove_file(&down).unwrap();
         assert_eq!(hint(true), (true, vec![false]));
@@ -11456,7 +11471,8 @@ pub mod tests {
         std::fs::write(&down, "mudo").unwrap();
         let t = Instant::now();
         assert_eq!(hint(false), (true, vec![true]));
-        assert!(t.elapsed() < Duration::from_secs(7), "{:?}", t.elapsed());
+        // O prazo curto, e não o de quem tem calma.
+        assert!(t.elapsed() < OFFLINE_EVERY, "{:?}", t.elapsed());
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -11509,7 +11525,8 @@ pub mod tests {
             let run = cfg.data_dir.join("run");
             actions::keep(&run, &session, actions::Kept::Clean).unwrap();
             until(&|o| matches!(o, Out::Offline { on: true }));
-            assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
+            // Antes dos 20 s em que o turno mudo pararia de qualquer jeito (`mind`).
+            assert!(t.elapsed() < OFFLINE_EVERY, "{:?}", t.elapsed());
             let answered = |o: &Out| matches!(o, Out::Done { .. });
             if acts {
                 let end = until(&answered);

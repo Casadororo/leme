@@ -95,6 +95,8 @@ test('a atualização: cada passo na janelinha, e com a chave desligada nada bai
       // Ligar vale na hora: o pedido de novo arma a instalação ao fechar; desligar a desarma.
       await auto(page).check()
       await expect.poll(calls).toContain('baixar true true')
+      // O dublê olha as chaves a cada 50 ms: desligar antes de ele anotar as ligadas não deixa registro nenhum.
+      await expect.poll(() => calls().at(-1)).toBe('chaves true true')
       await expect(dialog(page).getByTestId('passo')).toHaveText(/entra quando você fechar o leme/)
       await auto(page).uncheck()
       await expect.poll(() => calls().at(-1)).toBe('chaves false false')
