@@ -252,10 +252,10 @@ pub fn gate_rule(cfg: &Config, cwd: &std::path::Path) -> Value {
         "negar": denied,
         "recusa": if agy {
             "o leme só lê por aqui. Escrever para fora (card, mensagem, merge) vai por \
-             mcp__leme__propor_card, propor_envio e propor_merge, que pedem o Enter do operador"
+             mcp__leme__propor_card, mexer_no_card, propor_envio e propor_merge, que pedem o Enter do operador"
         } else {
             "o leme só lê por aqui. Escrever para fora (card, mensagem, merge, começar trabalho) \
-             vai por mcp__leme__propor_card, propor_envio, propor_merge e comecar_trabalho, que \
+             vai por mcp__leme__propor_card, mexer_no_card, propor_envio, propor_merge e comecar_trabalho, que \
              pedem o Enter do operador"
         },
     })
@@ -466,7 +466,7 @@ const UNREAD: Duration = Duration::from_secs(10);
 /// Uma frase só e curta antes de uma ferramenta que lê («Vou ver o card.») é andamento, e só muda a
 /// aparência. Antes de uma que grava, propõe ou começa algo, o texto costuma ser a resposta.
 fn passing_remark(text: &str, tool: &str) -> bool {
-    const ACTS: [&str; 14] = [
+    const ACTS: [&str; 15] = [
         "retirar_cartao",
         "aprofundar",
         "abrir_analise",
@@ -474,6 +474,7 @@ fn passing_remark(text: &str, tool: &str) -> bool {
         "propor_envio",
         "propor_merge",
         "propor_card",
+        "mexer_no_card",
         "propor_versao",
         "comecar_trabalho",
         "parar_tarefa",
