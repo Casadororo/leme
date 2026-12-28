@@ -122,6 +122,16 @@ test('a novidade vira tarefa pronta, e o lembrete chega na hora, com o som e a n
     await expect.poll(() => notices(demo).length).toBe(2)
     expect(notices(demo)[1]).toMatchObject({ group: 'precisa', title: 'Lembrete · conferir a versão no ar', body: '', to: { k: 'agenda' } })
     expect(notices(demo)[1].to.id).toMatch(/^agenda:e2e@/)
+
+    // A espera: aconteceu, uma linha com o link e a notificação.
+    await away(page, false)
+    await away(page, true)
+    order(demo, { id: 'agenda:espera', kind: 'espera', title: 'protótipo do card 12', target: 'card 12', next: Date.now() + 1500 })
+    const found = page.locator('.event.espera')
+    await expect(found).toContainText('protótipo do card 12', { timeout: 15_000 })
+    await expect(found.getByTestId('abrir-link')).toHaveAttribute('href', 'https://itens.example.test/c/12')
+    await expect.poll(() => notices(demo).length).toBe(3)
+    expect(notices(demo)[2]).toMatchObject({ group: 'precisa', title: 'Aconteceu o que você esperava: protótipo do card 12', to: { k: 'agenda' } })
   } finally {
     await close()
     await removeDir(demo)

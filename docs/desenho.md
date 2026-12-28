@@ -1118,8 +1118,12 @@ na hora marcada ou a cada intervalo. O cérebro a grava pela ferramenta `agendar
 operador em `ordem` (como o T1, o núcleo confere que estão na mensagem do turno); `agenda` lista e
 `cancelar_agendada` tira uma, com as palavras dele também.
 
-- **Em arquivo:** `agenda/<id>.json` (0600, trocado por renomeação), com o tipo (`lembrete` ou
-  `pesquisa`), o texto, a frente, quando (a hora e a data, os dias da semana ou o intervalo em
+- **A espera** (`src/espera.rs`) é o terceiro tipo, para o que só um conector mostra: um trabalhador
+  barato (o modelo leve, esforço baixo, só as ferramentas de leitura declaradas, uma leitura e «aconteceu:
+  sim ou não») a cada 30 min no horário de trabalho, sem pesquisa. Achou, grava o evento `espera` com o
+  link; as regras estão em `.claude/rules/seguranca.md`, «A espera».
+- **Em arquivo:** `agenda/<id>.json` (0600, trocado por renomeação), com o tipo (`lembrete`,
+  `pesquisa` ou `espera`), o texto, a frente, quando (a hora e a data, os dias da semana ou o intervalo em
   minutos), até quando (`ate`, `ate_achar`), a próxima vez, a última resposta e o gasto do dia. O
   intervalo começa agora e, sem `ate`, acaba no fim do dia; o mínimo é de 5 min, e cabem 20 ativas.
 - **O agendador** é o mesmo laço que lê os eventos (a cada segundo, `Chat::agenda`). O lembrete

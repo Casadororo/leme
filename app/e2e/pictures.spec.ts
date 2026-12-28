@@ -500,6 +500,9 @@ scene('a agenda na conversa: o que passou com o leme fechado, e o lembrete na ho
   order(demo, { id: 'agenda:agora', kind: 'lembrete', title: 'conferir a versão no ar', next: Date.now() + 1000 })
   await expect(page.locator('.event.lembrete')).toBeVisible({ timeout: 10_000 })
   await take('agenda-conversa')
+  order(demo, { id: 'agenda:espera', kind: 'espera', title: 'protótipo do card 12', target: 'card 12', next: Date.now() + 1000 })
+  await expect(page.locator('.event.espera')).toBeVisible({ timeout: 15_000 })
+  await take('agenda-espera')
 }, { before: (demo) => order(demo, { id: 'agenda:passou', kind: 'lembrete', title: 'revisar o PR do frete', next: Date.now() - 10 * 60_000 }) })
 
 // A memória, aberta pelo «lembrou 5» da resposta.

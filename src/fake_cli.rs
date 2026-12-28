@@ -405,7 +405,9 @@ fn fake_claude(args: &[String]) {
 fn worker_mode(args: &[String], all: &str) {
     let stdin = io::stdin();
     let mut lines = stdin.lock().lines();
-    let st = if Path::new("conector-pendente").exists() {
+    let st = if Path::new("conector-sem-login").exists() {
+        "needs-auth"
+    } else if Path::new("conector-pendente").exists() {
         "pending"
     } else {
         "connected"
@@ -435,6 +437,34 @@ fn worker_mode(args: &[String], all: &str) {
     out(&format!(
         "{{\"type\":\"system\",\"subtype\":\"init\",\"mcp_servers\":[{servers},{{\"name\":\"claude.ai Novo\",\"status\":\"needs-auth\"}}],\"tools\":[\"mcp__claude_ai_Slack__slack_send_message\",\"mcp__claude_ai_Slack__slack_read_thread\"]}}"
     ));
+    // A espera: o teste deixa a resposta em `espera.json` e o que a ferramenta devolveu em `espera-lido.json`.
+    if line.contains("Você vigia uma coisa") {
+        append_line("args-worker.txt", all);
+        append_line("pedidos-worker.txt", &line);
+        // Como o CLI de verdade: a chamada ao conector, o que ela devolveu e, por fim, a da resposta em
+        // formato fechado, que também volta como resultado de ferramenta.
+        if let Ok(read) = fs::read_to_string("espera-lido.json") {
+            out(
+                "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"mcp__cartoes__ler_card\",\"input\":{}}]}}",
+            );
+            out(&format!(
+                "{{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"{}\"}}]}}}}",
+                json_escape(read.trim())
+            ));
+        }
+        out(
+            "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t2\",\"name\":\"StructuredOutput\",\"input\":{}}]}}",
+        );
+        out(
+            "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t2\",\"content\":\"Structured output provided successfully\"}]}}",
+        );
+        let said = fs::read_to_string("espera.json").unwrap_or_default();
+        out(&format!(
+            "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.02,\"result\":\"{}\"}}",
+            json_escape(said.trim())
+        ));
+        return;
+    }
     // O leitor que confere de quem é um id (`slack::resolve`).
     if line.contains("Você confere um destino do Slack") {
         let thread = if line.contains("slack_read_thread") {
