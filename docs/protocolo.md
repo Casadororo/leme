@@ -119,9 +119,10 @@ Os nomes se traduzem para os dos padrões abertos A2A e MCP Tasks (`working`, `i
 ## A conferência
 
 Uma por entrega, nunca uma por passo. O revisor é uma sessão do leme que só lê (arquivos, `git` e `gh`),
-recebe as suas palavras, os itens, a entrega e os comandos que o leme viu o agente rodar (com o fim da
-saída de cada um, e não o que ele diz que rodou), e devolve, para cada item, `confirmado`, `falta` ou
-`sem_como_conferir`, e uma saída (abaixo). O `sem_como_conferir` não conta como confirmado: o pedido não
+recebe as suas palavras, os itens, a entrega e o que o leme viu o agente fazer: os comandos, com o fim da
+saída de cada um, e as chamadas aos conectores, com o começo da resposta. O card que o sistema respondeu
+estar em pronto é prova; o que o agente diz ter feito não é. Devolve, para cada item, `confirmado`, `falta`
+ou `sem_como_conferir`, e uma saída (abaixo). O `sem_como_conferir` não conta como confirmado: o pedido não
 fecha como completo, e a resposta que chega a você diz, numa linha do leme, qual item ele não conferiu e
 por quê («não conferi se o e-mail chegou: o leme não lê essa caixa»). Também não gasta uma volta, porque
 o agente não tem como resolver. As saídas:
