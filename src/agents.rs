@@ -17,9 +17,9 @@
 use crate::Res;
 use crate::config::Config;
 use crate::contract::{self, Contract, Next};
-use crate::tasks::{self, ASKS, Saved, Task, Told};
+use crate::tasks::{self, ASKS, Saved, Step, Task, Told};
 use crate::worker::{self, Kind, Limit};
-use crate::{brain, context, db, fronts, ingest, redact, time};
+use crate::{brain, context, db, fronts, ingest, outward, redact, time};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -520,7 +520,7 @@ fn prs_of(cfg: &Config, s: &Saved, dir: &Path) -> Option<Vec<tasks::Pr>> {
 
 /// Os PRs que um texto cita, até 5: o link, `dono/repo#12` e, depois de «PR», `#12` ou `12`, do
 /// repositório do trabalho. Um `#12` solto pode ser um card ou uma issue, e fica de fora.
-fn cited(text: &str, repo: &str) -> Vec<(String, u64)> {
+pub fn cited(text: &str, repo: &str) -> Vec<(String, u64)> {
     let mut out: Vec<(String, u64)> = vec![];
     let mut after_pr = false;
     for w in text.split(|c: char| c.is_whitespace() || "()[]<>,;\"'`«»*".contains(c)) {
@@ -732,6 +732,8 @@ pub fn launch_args(cfg: &Config, args: &Value, ws: &str) -> Res<Value> {
         "texto": crate::actions::plain_text(text)?, "tipo": kind, "modelo": s("modelo").unwrap_or(model),
         "esforco": s("esforco").unwrap_or(effort), "frente": ws, "palavras": words,
         "junto": s("junto").unwrap_or_default(), "itens": args["itens"],
+        // Só das palavras dele: o briefing é texto do modelo.
+        "pode": outward::granted(s("palavras").unwrap_or_default(), full),
     });
     if crate::improve::ours(dir) {
         out["melhoria"] = true.into();
@@ -813,7 +815,10 @@ pub fn briefing(cfg: &Config, c: &Connection, args: &Value, copy: Option<&str>) 
             frase o que faz agora. Se um caminho falhar e você seguir por outro, escreva «Desvio: \
             <o que falhou> · <o que faz agora>».\n";
     out += "\nO que fica visível a outras pessoas ou é difícil de desfazer (merge, deploy, mensagem, \
-            comentário, mover ou arquivar card, apagar) só com a ordem explícita no pedido acima. Ao \
+            comentário, mover ou arquivar card, apagar) só com a ordem explícita no pedido acima. O leme \
+            recusa merge, escrita na branch principal, release, deploy e escrita por conector que o \
+            operador não pediu: não tente por outro caminho, faça o resto e diga na entrega que isso \
+            espera a liberação dele. Ao \
             terminar, escreva o resultado concreto (o PR, o commit, a saída do teste) e o que ficou \
             pendente: o leme lê o fim desta conversa.\n\
             \n## Quando precisar do operador\n\nO operador não vê esta sessão nem um terminal: ele \
@@ -1030,7 +1035,7 @@ fn own_flow(dir: &Path) -> bool {
 }
 
 /// O git numa pasta: a saída, ou nada se falhou.
-fn git(dir: &Path, args: &[&str]) -> Option<String> {
+pub fn git(dir: &Path, args: &[&str]) -> Option<String> {
     crate::git::git()
         .arg("-C")
         .arg(dir)
@@ -1144,6 +1149,8 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
             let words = args["palavras"].as_str().unwrap_or(s("texto"));
             let mut contract = Contract::new(words, &args["itens"]);
             contract.junto = s("junto").into();
+            (contract.repo, contract.desde) = (s("repo").into(), now);
+            contract.pode = serde_json::from_value(args["pode"].clone()).unwrap_or_default();
             contract::save(&path, &contract)?;
             Some(contract::load(&path)?)
         }
@@ -1891,6 +1898,7 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     let d = delivery.as_ref();
     let said = a.last.as_deref().unwrap_or_default();
     let dir = folder(cfg, &s);
+    let held = outward::held(path, &c);
     let mut review = None;
     // Sem o impedimento entregue, quem esperava era a conferência: ela roda agora, sem o acordar.
     let theirs = d.is_some_and(|d| d.passing().is_some());
@@ -1935,7 +1943,14 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
                 eprintln!("leme: não conferi o trabalho {}: {e}", s.task.id);
                 contract::unreviewed(&c, d, &e)
             });
-            let next = contract::next(&mut c, d, &r, &snapshot(&dir));
+            // O que só espera a liberação do operador vai a ele com o que liberar, e não como pergunta.
+            let next = match !held.is_empty()
+                && r.saida == "operador"
+                && d.is_none_or(|d| d.decisao.is_none())
+            {
+                true => contract::settled(&c, &r),
+                false => contract::next(&mut c, d, &r, &snapshot(&dir)),
+            };
             review = Some(r);
             next
         })
@@ -1957,7 +1972,7 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
             same
         })
     };
-    let wanted = contract::steps(&c, review.as_ref());
+    let mut wanted = contract::steps(&c, review.as_ref());
     // O que entra na conversa fica no lugar da última fala dele nesta vez.
     let source = (a.heard.end.as_ref())
         .and_then(|(m, _)| m.from.clone())
@@ -2030,9 +2045,10 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
                 t.text = Some(answer.into());
                 t.summary = Some(q.text());
                 t.options = q.opcoes.iter().map(|o| o.rotulo.clone()).collect();
+                t.options.extend(outward::line(&held));
                 t.wanted = wanted;
             })?;
-            c.fechada = turn;
+            (c.fechada, c.seguro) = (turn, held);
             return keep(&c).map(|_| ());
         }
         Next::Done {
@@ -2042,8 +2058,21 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     };
     let list = |l: &[String]| l.iter().map(|x| format!("\n- {x}")).collect::<String>();
     let mut text = answer.to_string();
+    // Com tudo feito, o que ele tentou a mais não é assunto do operador.
+    let held = if missing.is_empty() { vec![] } else { held };
     if !missing.is_empty() {
         text += &format!("\n\n**O que ficou de fora:**\n{}", list(&missing));
+    }
+    if !held.is_empty() {
+        let what = outward::list(&held);
+        text += &format!(
+            "\n\n**O leme segurou, porque não estava no seu pedido:** {what}. «Pedir o que falta» libera."
+        );
+        wanted.push(Step {
+            label: format!("Liberar {what}"),
+            state: "falhou".into(),
+            note: Some("não estava no seu pedido, e «Pedir o que falta» libera".into()),
+        });
     }
     if let Some(q) = d.and_then(|d| d.decisao.as_ref()) {
         text += &format!("\n\n**Ficou uma pergunta:**\n\n{}", q.text());
@@ -2069,8 +2098,13 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         t.wanted = wanted;
         tasks::finish(&mut t.plan, t.state == "pronto");
     })?;
-    (c.fechada, c.pronta) = (turn, true);
-    keep(&c).map(|_| ())
+    let merge = held.iter().find(|g| g.acao == outward::MERGE).cloned();
+    (c.fechada, c.pronta, c.seguro) = (turn, true, held);
+    keep(&c)?;
+    if let Some(g) = merge {
+        failed(&s.task.id, offer_merge(cfg, path, &g.alvo));
+    }
+    Ok(())
 }
 
 /// Os itens que faltam, um por linha.
@@ -2206,7 +2240,26 @@ fn resume(cfg: &Config, path: &Path, text: &str, words: Option<&str>) -> Res<()>
             // A vez sobe antes de ele acordar: o servidor da entrega a lê ao subir.
             let asked = contract::load(path).ok();
             if asked.is_some() {
-                contract::edit(path, |c| c.turn(words))?;
+                let may = contract::edit(path, |c| {
+                    if c.repo.is_empty() {
+                        c.repo = s.repos.first().cloned().unwrap_or_default();
+                        c.desde = s.task.started_at;
+                        // Um trabalho de antes das travas: o que ele já pediu continua valendo. As palavras iguais
+                        // ao pedido do briefing podem ser do modelo (o «sim» a uma oferta), e não valem.
+                        let brief = s.briefing.as_deref().map(std::fs::read_to_string);
+                        if let Some(Ok(brief)) = brief {
+                            let model = |w: &str| brief.contains(&format!("## O pedido\n\n{w}\n"));
+                            for w in c.palavras.clone().iter().filter(|w| !model(w)) {
+                                outward::hear(c, w);
+                            }
+                        }
+                    }
+                    c.turn(words);
+                    c.pode.iter().any(|g| g.acao == outward::MERGE)
+                })?;
+                if may {
+                    crate::actions::drop_merge(&db::open(&cfg.db_path())?, cfg, &s.task.id)?;
+                }
             }
             let woke = match cfg.backend {
                 crate::config::Backend::Agy => wake_agy(path, s, text),
@@ -2218,6 +2271,23 @@ fn resume(cfg: &Config, path: &Path, text: &str, words: Option<&str>) -> Res<()>
             Ok((woke?, ()))
         },
     )
+}
+
+/// O merge que o portão segurou vira o cartão «Fazer merge»: o do PR que ele tentou, ou o único aberto, e só
+/// de um que é do trabalho.
+fn offer_merge(cfg: &Config, path: &Path, held: &str) -> Res<()> {
+    let s = tasks::load(path)?;
+    let mut open = prs_of(cfg, &s, &folder(cfg, &s)).unwrap_or_default();
+    open.retain(|p| !gone(p));
+    let tried = open.iter().find(|p| p.name == held);
+    let Some(pr) = tried.or(open
+        .first()
+        .filter(|_| open.len() == 1 && !held.contains('#')))
+    else {
+        return Ok(());
+    };
+    let args = crate::merge::proposal(cfg, &pr.name)?;
+    crate::actions::propose_merge(&db::open(&cfg.db_path())?, cfg, &s, &args)
 }
 
 /// As opções do começo, para a sessão que a limpeza tirou, que não as guarda mais: o modelo, o esforço, os
@@ -2366,6 +2436,10 @@ fn wake(cfg: &Config, path: &Path, s: &Saved, text: &str, swept: bool) -> Res<Op
     cmd.args(["--bg", "--resume", conversa]);
     let ready = match swept {
         true => come_back(cfg, path, s, &dir, &mut cmd),
+        // O CLI relê o arquivo de opções ao acordar: quem começou antes desta versão ganha as travas.
+        false if contract::load(path).is_ok() => {
+            contract::session_args(cfg, path, &unapproved_mcp(cfg, &dir)).map(|_| ())
+        }
         false => Ok(()),
     };
     let out: Res<_> = ready.and_then(|()| Ok(cmd.arg(text).output()?));
@@ -4285,6 +4359,104 @@ mod tests {
         let _held = tasks::try_lock(&path, "fim").unwrap().unwrap();
         let s = stop(&cfg, &path, ended(&repo, "Entreguei."));
         assert_eq!(s.task.state, ASKS);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O que o portão recusou no meio chega ao operador no fim, com o que liberar: o merge vira o cartão, e
+    /// «Pedir o que falta» libera só aquilo. Acordado, o trabalho pode, e continua sem poder o resto.
+    #[test]
+    fn what_the_gate_held_reaches_the_operator_and_one_click_grants_it() {
+        crate::merge::tests::use_fake_gh();
+        let (cfg, repo, path) = contract_job("travas-no-fim");
+        std::fs::create_dir_all(cfg.data_dir.join("run")).unwrap();
+        let file = path.with_extension("portao.json");
+        let run = |cmd: &str| {
+            let rule = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            let input = json!({"command": cmd});
+            let call = json!({"tool_name": "Bash", "tool_input": input, "cwd": repo});
+            outward::gate(&file, &rule, &call)
+        };
+        let settings = |ext: &str| -> Value {
+            let text = std::fs::read_to_string(path.with_extension(ext)).unwrap();
+            serde_json::from_str(&text).unwrap()
+        };
+        for ext in ["ajustes.json", "trava.json"] {
+            let v = settings(ext);
+            assert_eq!(v["disableAllHooks"], false);
+            assert_eq!(
+                v["hooks"]["PreToolUse"][0]["hooks"][0]["onFailure"],
+                "block"
+            );
+            let deny = v["permissions"]["deny"].to_string();
+            assert!(deny.contains("Read(**/.env*)"), "{deny}");
+        }
+        assert!(settings("ajustes.json")["hooks"]["Stop"].is_array());
+        assert!(settings("trava.json")["hooks"]["Stop"].is_null());
+
+        for cmd in [
+            "gh pr merge 12 --squash",
+            "kamal deploy",
+            "git push origin main",
+        ] {
+            assert!(run(cmd).is_err(), "{cmd}");
+        }
+        tasks::edit(&path, |s| {
+            s.task.started_at = time::parse_iso_ms("2026-12-15T11:00:00Z").unwrap();
+            Ok(())
+        })
+        .unwrap();
+        contract::edit(&path, |c| c.voltas = 99).unwrap();
+        let said = "O PR é https://github.com/acme/loja/pull/12.";
+        let d = json!({"resposta": said, "itens": [{"id": 1, "estado": "feito", "prova": "x"},
+            {"id": 2, "estado": "nao_feito", "falta": "espera a liberação do operador"}]});
+        contract::deliver(&path, 1, &d).unwrap();
+        let now = time::now_ms() + 1;
+        for end in follow(
+            &cfg,
+            &[ended(&repo, "Entreguei.")],
+            &mut Last::default(),
+            now,
+        ) {
+            end.join().unwrap();
+        }
+        let s = tasks::load(&path).unwrap();
+        assert_eq!(s.task.state, tasks::OPEN);
+        let text = s.task.text.clone().unwrap();
+        let what = "o merge de acme/loja#12; o deploy de acme/loja; a escrita na branch principal de acme/loja";
+        assert!(text.contains(what), "{text}");
+        let c = db::open(&cfg.db_path()).unwrap();
+        let cards = crate::actions::from_jobs(&c).unwrap();
+        assert_eq!(cards.len(), 1, "{:?}", s.task.prs);
+        let card = crate::actions::get(&c, cards[0].0).unwrap();
+        assert_eq!(
+            (&*card.kind, &card.args["alvo"]),
+            ("merge", &json!("acme/loja#12"))
+        );
+
+        let ask = tasks::rest(&cfg, &s).unwrap();
+        assert!(ask.ends_with(&format!("Libero: {what}.")), "{ask}");
+        std::fs::remove_file(&file).unwrap();
+        resume(&cfg, &path, &ask, Some(&ask)).unwrap();
+        assert_eq!(run("gh pr merge 12 --squash"), Ok(()));
+        assert_eq!(run("kamal deploy"), Ok(()));
+        assert!(run("gh pr merge 13").is_err());
+        assert!(run("git push origin v1.0.0").is_err());
+        // Quem faz o merge agora é o trabalho.
+        assert!(crate::actions::from_jobs(&c).unwrap().is_empty());
+        // Um trabalho de antes das travas acorda com o que o operador já tinha pedido, e não com o que o modelo
+        // escreveu no briefing.
+        let brief = std::path::PathBuf::from(s.briefing.as_deref().unwrap());
+        let ask = "revisa o export e leva até o merge";
+        for (text, want) in [("Revisar o export.", "faz o merge"), (ask, "")] {
+            std::fs::write(&brief, format!("## O pedido\n\n{text}\n\n## Como")).unwrap();
+            contract::edit(&path, |c| {
+                (c.repo, c.pode, c.palavras) = (String::new(), vec![], vec![ask.into()]);
+            })
+            .unwrap();
+            resume(&cfg, &path, "segue", Some("segue")).unwrap();
+            let pode = contract::load(&path).unwrap().pode;
+            assert_eq!(pode, outward::granted(want, "acme/loja"), "{text}");
+        }
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

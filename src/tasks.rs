@@ -428,6 +428,9 @@ fn is_aside(p: &Path) -> bool {
         .is_some()
 }
 
+/// Como começa o pedido do que ficou de fora ([`rest`]). Os itens que ele lista quem escreveu foi o modelo.
+pub const REST: &str = "Complete o que faltou: ";
+
 /// Quantas mensagens esperam a tarefa ler, e o tamanho de cada uma.
 pub const MAX_TOLD: usize = 20;
 pub const TOLD_CHARS: usize = 8_000;
@@ -592,13 +595,22 @@ pub fn leave(cfg: &Config, id: &str) -> Res<()> {
 /// de cada um quem escreveu foi o trabalho, e não volta a ele como palavra do operador.
 pub fn rest(cfg: &Config, s: &Saved) -> Option<String> {
     let t = &s.task;
+    // O que o portão segurou vai na frase do núcleo, que o clique libera (`outward::hear`).
+    let held = crate::contract::load(&path(cfg, &t.id)).ok();
+    let free = held.and_then(|c| crate::outward::line(&c.seguro));
     let missing: Vec<&str> = (t.wanted.iter())
-        .filter(|i| i.state == "falhou")
+        .filter(|i| i.state == "falhou" && !(free.is_some() && i.label.starts_with("Liberar ")))
         .map(|i| i.label.trim_end_matches('.'))
         .collect();
-    let asks = t.kind == "trabalho" && t.state == OPEN && !missing.is_empty();
+    let asks = t.kind == "trabalho" && t.state == OPEN && !(missing.is_empty() && free.is_none());
     (asks && hears(cfg, s).is_ok()).then(|| {
-        let text = format!("Complete o que faltou: {}.", missing.join("; "));
+        let mut text = format!("{REST}{}.", missing.join("; "));
+        if let Some(l) = free {
+            text = match missing.is_empty() {
+                true => l,
+                false => format!("{} {l}", crate::context::cut(&text, TOLD_CHARS / 2)),
+            };
+        }
         crate::context::cut(&text, TOLD_CHARS - 1)
     })
 }
