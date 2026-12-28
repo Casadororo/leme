@@ -257,12 +257,13 @@ leme». O repositório é público, e a conversa que explica o pedido não é.
   que a principal do repositório nunca teve; e a foto do operador. A comparação ignora caixa e acento, abre
   o `\u00e3` de um JSON e acha o nome colado a outra palavra. O que tem cara de nome só é público se a principal
   o tem como palavra inteira («Sinatura» não é o «assinatura» de lá). A palavra da frase que ele aprovou no
-  cartão pode sair, se não tem cara de nome ou é o rótulo de um botão, menu ou aba que só ela cita. Na dúvida (um
+  cartão pode sair, se não tem cara de nome; o rótulo de um botão, menu ou aba não tem. Na dúvida (um
   registro sumiu, o prazo estourou, o leme saiu do lugar), nada sai.
 - **O que ela não vê:** o que está escrito dentro de uma imagem nova, e a foto do operador recortada ou salva de
-  novo; a palavra comum que é nome de alguém e que a principal já tem («Ana», «Vale»), que por isso vai no
-  `proibidos.txt`; o nome em minúsculas que só a janela mostrava, fora da cena; e quem quiser driblá-la de propósito. No Windows, o `gh` do leme na frente do verdadeiro
-  ainda não foi provado: sem a prova da sessão, o `gh` é recusado.
+  novo; a palavra comum que é nome de alguém e que a principal já tem («Ana», «Vale»); o nome em minúsculas que
+  só a janela mostrava, fora da cena, ou que cabe numa palavra da principal («sinatura»); e quem quiser driblá-la
+  de propósito. O `proibidos.txt` cobre os nomes. No Windows, o `gh` do leme na frente do verdadeiro ainda não
+  foi provado: sem a prova da sessão, o `gh` é recusado.
 
 ## Liberar uma pasta (`src/trust.rs`)
 

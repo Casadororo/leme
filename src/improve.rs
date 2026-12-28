@@ -470,12 +470,17 @@ fn gh(rule: &Value, args: &[String]) -> Result<Option<Vec<u8>>, String> {
                 .into(),
         )
     };
-    // `-if`, `-dF`: a que leva o texto se esconde atrás da outra.
-    if let Some(a) = args.iter().find(|a| {
-        let letters = a.strip_prefix('-').unwrap_or_default();
-        let run = letters.chars().take_while(char::is_ascii_alphabetic);
-        run.skip(1).any(|c| c.eq_ignore_ascii_case(&'f')) && !letters.starts_with(['f', 'F'])
-    }) {
+    // `-if`, `-dF`, `-fF`: a que leva o texto se esconde atrás da outra. Depois de um `-F`, tudo é o valor.
+    let hides = |a: &&String| {
+        let letters = a.strip_prefix('-').unwrap_or_default().chars();
+        let mut run = letters.take_while(char::is_ascii_alphabetic);
+        match run.next() {
+            Some('F') => false,
+            Some('f') => run.any(|c| c == 'F'),
+            _ => run.any(|c| c.eq_ignore_ascii_case(&'f')),
+        }
+    };
+    if let Some(a) = args.iter().find(hides) {
         return Err(format!(
             "escreva separadas as opções e o valor de «{a}», para dar para conferir"
         ));
@@ -502,9 +507,13 @@ fn gh(rule: &Value, args: &[String]) -> Result<Option<Vec<u8>>, String> {
     let mut typed = None;
     for a in args {
         // `-F corpo.md`, `-Fcorpo.md`, `--body-file=corpo.md`, `-F body=@corpo.md`.
-        let value = a.split_once('=').map_or(a.as_str(), |(_, v)| v);
-        let glued = value.strip_prefix("-F").unwrap_or(value);
-        let name = glued.strip_prefix('@').unwrap_or(glued);
+        let glued = a.strip_prefix("-F").unwrap_or(a);
+        let value = glued.split_once('=').map_or(glued, |(_, v)| v);
+        // O nome do arquivo também pode ter um `=`.
+        let name = match Path::new(glued).is_file() {
+            true => glued,
+            false => value.strip_prefix('@').unwrap_or(value),
+        };
         let body = if name == "-" {
             let read = || {
                 let mut all = Vec::new();
@@ -784,7 +793,7 @@ fn flat(text: &str) -> String {
     spaced(text, true) + &spaced(text, false)
 }
 
-/// Um texto e, de novo, as linhas em que um JSON esconde uma letra (`Uni\u00e3o`) ou gruda a quebra de linha na
+/// Um texto e, de novo, as linhas em que um JSON esconde uma letra (`Uni\u00e3o`, `Uni\u{e3}o`) ou gruda a quebra de linha na
 /// palavra (`\nana`), com o que elas dizem.
 fn open(text: &str) -> String {
     let mut out = String::from(text);
@@ -793,12 +802,15 @@ fn open(text: &str) -> String {
         let mut parts = line.split('\\');
         out += parts.next().unwrap_or_default();
         for p in parts {
-            let hex = p.strip_prefix('u').and_then(|h| h.get(..4));
+            let (hex, len) = match p.strip_prefix("u{").and_then(|h| h.split_once('}')) {
+                Some((h, _)) => (Some(h), h.len() + 3),
+                None => (p.strip_prefix('u').and_then(|h| h.get(..4)), 5),
+            };
             let letter = hex.and_then(|h| u32::from_str_radix(h, 16).ok());
             match (letter.and_then(char::from_u32), p.chars().next()) {
                 (Some(c), _) => {
                     out.push(c);
-                    out += &p[5..];
+                    out += &p[len..];
                 }
                 (None, Some('n' | 'r' | 't')) => {
                     out.push(' ');
@@ -880,12 +892,7 @@ fn names(rule: &Value) -> Result<Told, String> {
     told.take(&strings(&rule["vista"]), false);
     told.take(&strings(&rule["repos"]), false);
     let asked = flat(rule["frase"].as_str().unwrap_or_default());
-    // «O botão Silenciar»: o rótulo que o pedido manda escrever, se nada além da frase diz que é um nome.
-    let words: Vec<&str> = asked.split_whitespace().collect();
-    let label = |w: &&[&str]| ["botao", "menu", "aba"].contains(&w[0]) && !told.sure.contains(w[1]);
-    let labels: HashSet<&str> = words.windows(2).filter(label).map(|w| w[1]).collect();
     told.take(&read("briefing")?, false);
-    told.sure.retain(|n| !labels.contains(n.as_str()));
     let own = flat(rule["proprio"].as_str().unwrap_or_default());
     let Told { all, sure } = &mut told;
     all.retain(|n| !own.contains(&format!(" {n} ")) && (sure.contains(n) || !has(&asked, n)));
@@ -911,8 +918,9 @@ impl Told {
                 if p.is_empty() {
                     continue;
                 }
-                // A maiúscula do começo da frase não diz que é um nome.
-                let first = before.is_empty() || before.ends_with(['.', '!', '?', ':']);
+                // A maiúscula do começo da frase não diz que é um nome, nem a do rótulo: «o botão Silenciar».
+                let label = ["botao", "menu", "aba"].contains(&spaced(before, false).trim());
+                let first = label || before.is_empty() || before.ends_with(['.', '!', '?', ':']);
                 let number = p.chars().filter(|c| c.is_numeric()).count();
                 let inner = p.chars().skip(1).any(char::is_uppercase);
                 let address = p.contains(['/', '@', '.', '_']);
@@ -923,7 +931,8 @@ impl Told {
                     }
                 }
                 // «Porto Seguro»: cada palavra é comum, e as duas juntas são um nome.
-                if capital(p) && capital(before) && before.ends_with(char::is_alphanumeric) {
+                let two = capital(p) && capital(before) && !label;
+                if two && before.ends_with(char::is_alphanumeric) {
                     let both = [before, p].map(|w| spaced(w, false)).concat();
                     let both = both.split_whitespace().collect::<Vec<_>>().join(" ");
                     self.sure.insert(both.clone());
@@ -1007,6 +1016,9 @@ mod tests {
     use super::*;
     use crate::fronts::tests::config;
 
+    /// A frase que o operador aprovou no cartão.
+    const ASKED: &str = "Silenciar um aviso em 1366 passa a recolher, com o botão Agrupar.";
+
     fn sh(dir: &Path, args: &[&str]) -> std::process::Output {
         let mut cmd = std::process::Command::new("git");
         for (k, v) in [
@@ -1072,7 +1084,7 @@ mod tests {
         };
         std::fs::write(
             cfg.data_dir.join(crate::chat::SCREEN),
-            format!("{}\n", line("abre a nota da Valdirene")),
+            format!("{}\n", line(&format!("abre a nota da Valdirene. {ASKED}"))),
         )
         .unwrap();
         let (scene, brief) = (cfg.data_dir.join("cena.md"), cfg.data_dir.join("brief.md"));
@@ -1080,7 +1092,7 @@ mod tests {
             &scene,
             "Operador: o card 48213 da Quimbaya no Portal não recolhe, vi com a Doralice \
              (doralice@quimbaya.test) em https://portal.quimbaya.test/x. Enter não faz nada. É da União, da \
-             Porto Seguro, da XP, da Sinatura, da zilda e da zurique. Silenciar em 1366 também não",
+             Porto Seguro, da XP, da Sinatura, da zilda e da zurique. Silenciar em 1366 também não. Põe um botão Agrupar aí",
         )
         .unwrap();
         std::fs::write(
@@ -1093,10 +1105,11 @@ mod tests {
         std::fs::write(pics.join("1-0.png"), b"\x89PNG a foto").unwrap();
         let task = cfg.data_dir.join("trabalho_x.json");
         let args = json!({"pasta": clone, "repo": "dona/remo",
-            "texto": "Silenciar um aviso em 1366 passa a recolher, com o botão Agrupar."});
+            "texto": ASKED});
         arm(&cfg, exe, &task, &args, [&brief, &scene]).unwrap();
         let mut talk = crate::contract::Contract::new("x", &Value::Null);
-        talk.palavras.push("o caso da Genoveva é igual".into());
+        // Começar grava nele a própria frase do cartão.
+        talk.palavras = vec![ASKED.into(), "o caso da Genoveva é igual".into()];
         crate::contract::save(&task, &talk).unwrap();
         let rule =
             serde_json::from_str(&std::fs::read_to_string(rule_path(&task)).unwrap()).unwrap();
@@ -1164,6 +1177,7 @@ mod tests {
             "// Sinatura",
             "{\"a\": \"Uni\\u00e3o\"}",
             "{\"a\": \"x\\nzilda\"}",
+            "let a = \"Uni\\u{e3}o\";",
         ] {
             assert!(code(&format!("{leak}\n")).is_err(), "{leak}");
         }
@@ -1217,6 +1231,16 @@ mod tests {
         ] {
             commit(file, body, more);
             assert!(out(to).is_err(), "{what} saiu");
+        }
+        // Aprovar uma frase que cita o cliente não o libera: só o rótulo.
+        let mut named = rule.clone();
+        named["frase"] = "A lista da Quimbaya passa a recolher, com o botão Agrupar.".into();
+        for (body, fine) in [("// botão Agrupar\n", true), ("// Quimbaya\n", false)] {
+            commit("b.rs", body.as_bytes(), &["-m", "x"]);
+            let head = ok(&clone, &["rev-parse", "HEAD"]);
+            let refs = format!("refs/heads/x {head} {to} {}\n", "0".repeat(40));
+            let sent = push(&named, &refs);
+            assert_eq!(sent.is_ok(), fine, "{body}: {sent:?}");
         }
         // Só o nome é novo: o conteúdo a principal já tem.
         ok(&clone, &["reset", "-q", "--hard", &base]);
@@ -1274,6 +1298,7 @@ mod tests {
         let good = file("bom.md", b"A lista recolhe");
         let bad = file("ruim.md", b"Como a Quimbaya pediu");
         let pic = file("a.png", b"\x89PNG\xff a foto");
+        let odd = file("a=b.md", b"da Quimbaya");
         let tag = file("tag.graphql", b"mutation { createRef }");
         let json = file("c.json", br#"{"body": "pedido da Uni\u00e3o"}"#);
         let call = |args: &[&str]| {
@@ -1305,6 +1330,7 @@ mod tests {
             &["pr", "comment", "12", &format!("-F{good}")],
             &["-R", "dona/remo", "pr", "view", "quimbaya"],
             &["config", "get", "git_protocol"],
+            &["pr", "create", "--title", "feat: botão Agrupar"],
             &["pr", "comment", "12", "--body", "- refaz a lista"],
             &[
                 "api",
@@ -1394,6 +1420,9 @@ mod tests {
             &["--repo=dona/remo", "release", "create", "v9.9.9"],
             &["pr", "--title", "view", "create", "--body", "Quimbaya"],
             &["pr", "create", "--title", "x", &format!("-dF{bad}")],
+            &["pr", "create", "--title", "x", &format!("-fF{bad}")],
+            &["pr", "create", "--title", "x", "--body-file", &odd],
+            &["pr", "create", "--title", "x", &format!("-F{odd}")],
             &["api", "repos/dona/remo/issues/1/comments", "-if", "body=x"],
             &[
                 "api",
