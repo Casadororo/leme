@@ -968,7 +968,9 @@ dois grupos, «precisa de você» (pergunta, cartão e agenda) e «terminou», a
 só a conta, os tipos, os três primeiros nomes e o primeiro, que é o alvo do clique; o que chega junto
 (300 ms) sai numa notificação só. Ela pede ao processo principal pela ponte (`leme:notify`), e ele
 mostra o `Notification` do Electron, sem som do sistema e com o texto escapado (os servidores do Linux
-leem marcação), uma à vista por grupo: a seguinte do grupo fecha a anterior. O clique traz a janela
+leem marcação), uma à vista por grupo: a seguinte do grupo fecha a anterior, e a volta à janela fecha
+as que restam (a tela manda `null`), que o Ubuntu guardaria na lista dele. A de versão baixada fica de
+fora: ela vale até o leme fechar. O clique traz a janela
 para a frente e manda à tela `goto`, que rola até a pergunta, o cartão ou o resultado da tarefa (sem ele
 na conversa, abre a ficha dela). No demo
 nenhuma sai na área de trabalho: o pedido vai para `<demo>/notificacoes.txt`, e um SIGUSR2 ao

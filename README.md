@@ -615,7 +615,8 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   trabalho, o cartão que espera o Enter, a tarefa que terminou e a agenda (a hora de um lembrete, a
   novidade de uma ordem agendada). Sai com a janela fora de foco; com o
   leme na frente, fica o som. Seguidas, elas se juntam numa só, como os avisos da conversa («2
-  precisam de você», «3 terminaram: 2 trabalhos e 1 pesquisa»), até você voltar à janela. O clique
+  precisam de você», «3 terminaram: 2 trabalhos e 1 pesquisa»), até você voltar à janela, e aí somem
+  da lista do sistema. O clique
   traz o leme para a frente, na pergunta, no cartão ou na tarefa (a primeira do grupo). Como o som,
   nunca sai pela conversa que volta ao abrir ou recarregar.
 - **Três modos de leitura:** *acompanhar quando estiver no fim* (o padrão) segue o fim só se você já
