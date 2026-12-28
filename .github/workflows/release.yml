@@ -1,9 +1,10 @@
 name: Release
 
 # A tag v* builds the Linux (.deb + AppImage) and Windows (NSIS + portable) packages, tests both
-# packaged apps end to end and publishes all assets with latest-linux.yml and latest.yml, which
-# electron-updater reads (.claude/rules/app.md). A PR that touches the packaging only builds and tests
-# the Linux one.
+# packaged apps end to end and publishes what electron-updater reads (.claude/rules/app.md). Linux is
+# built once, tested in parts that run at the same time and published as soon as every part passes;
+# Windows is added to the same release when and if it finishes. A PR that touches the packaging only
+# builds and tests the Linux one.
 on:
   push:
     tags: ['v*']
@@ -21,12 +22,14 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  package-linux:
-    timeout-minutes: 40
+  linux-build:
+    timeout-minutes: 20
     # The oldest glibc we build on is the oldest one the core runs on.
     runs-on: ubuntu-22.04
     permissions:
       contents: read
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }} # what is tested and what is published are checked against these
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -35,11 +38,6 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: node --version
-      # The spelling dictionaries the tests serve from this machine (app/e2e/dicionarios.ts).
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: ~/.cache/leme-dicionarios
-          key: dicionarios-${{ runner.os }}-${{ hashFiles('app/e2e/dicionarios.ts') }}
       - run: npm --prefix app ci --ignore-scripts
       # The version comes from the tag (v0.1.2 builds 0.1.2); a PR builds package.json's.
       - name: Package
@@ -47,17 +45,69 @@ jobs:
           version=$(node -p "require('./app/package.json').version")
           if [ "$GITHUB_REF_TYPE" = tag ]; then version=${GITHUB_REF_NAME#v}; fi
           npm --prefix app run dist -- -c.extraMetadata.version="$version" --publish never
-      - name: The packaged app opens and talks
-        run: env -u DISPLAY -u WAYLAND_DISPLAY LEME_APP="$PWD/app/release/linux-unpacked/leme-app" npm --prefix app run test:e2e
-      - name: Upload Linux release assets
-        if: github.ref_type == 'tag'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - id: sums
+        working-directory: app/release
+        run: |
+          { echo 'sums<<EOF'; sha256sum leme-*.AppImage leme_*.deb latest-linux.yml; echo EOF; } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-linux
+          compression-level: 0 # the packages are already compressed
+          retention-days: 7
+          overwrite: true
           path: |
             app/release/leme-*.AppImage
             app/release/leme_*.deb
             app/release/latest-linux.yml
+
+  # The whole end-to-end suite against the AppImage that will be published, in parts.
+  linux-part:
+    needs: linux-build
+    timeout-minutes: 20
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - run: node --version
+      # The spelling dictionaries the tests serve from this machine (app/e2e/dicionarios.ts).
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/leme-dicionarios
+          key: dicionarios-${{ runner.os }}-${{ hashFiles('app/e2e/dicionarios.ts') }}
+      - run: npm --prefix app ci --ignore-scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-linux
+          path: app/release
+      - name: Unpack the AppImage that will be published
+        working-directory: app/release
+        env:
+          SUMS: ${{ needs.linux-build.outputs.sums }}
+        run: |
+          sha256sum -c <<<"$SUMS"
+          chmod +x leme-*.AppImage
+          ./leme-*.AppImage --appimage-extract > /dev/null
+      # --fully-parallel: the parts split test by test (one file at a time they ran from 2 to 4 minutes). One worker still.
+      - name: The packaged app opens and talks
+        run: env -u DISPLAY -u WAYLAND_DISPLAY LEME_APP="$PWD/app/release/squashfs-root/leme-app" npm --prefix app run test:e2e -- --fully-parallel --shard=${{ matrix.part }}/6 --global-timeout=720000
+        timeout-minutes: 15
+
+  # The check a merge, the release and «Publicar a versão» look at: green only when every part is.
+  package-linux:
+    if: always()
+    needs: linux-part
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - run: test "${{ needs.linux-part.result }}" = success
 
   package-windows:
     if: github.ref_type == 'tag' # a PR packages only Linux
@@ -105,9 +155,8 @@ jobs:
 
   publish:
     timeout-minutes: 10
-    needs: [package-linux, package-windows]
-    # O Windows não segura: só com o Linux pronto, a versão sai.
-    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.package-linux.result == 'success' }}
+    needs: [linux-build, package-linux]
+    if: github.ref_type == 'tag' # never waits for Windows
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -119,15 +168,50 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
+          name: release-linux
           path: release-assets
-          merge-multiple: true
       - name: Publish
+        env:
+          SUMS: ${{ needs.linux-build.outputs.sums }}
         # As notas são as do cartão «Publicar a versão», dentro da mensagem da tag (depois do título). Sem
         # elas (tag feita à mão), o GitHub gera.
         run: |
+          (cd release-assets && sha256sum -c <<<"$SUMS")
           sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)
           gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" \
             --jq '.message | split("\n\n")[1:] | join("\n\n")' > notes.md || : > notes.md
           if grep -q . notes.md; then notes=(--notes-file notes.md); else notes=(--generate-notes); fi
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "leme $GITHUB_REF_NAME" "${notes[@]}" \
-            release-assets/*
+          # A draft, which nobody sees, until the files are checked. Running the job again finds it.
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "leme $GITHUB_REF_NAME" "${notes[@]}"
+          gh release upload "$GITHUB_REF_NAME" --clobber release-assets/*
+          # The release holds, byte for byte, what was tested. GitHub may take a moment to show a digest.
+          for _ in 1 2 3 4 5 6; do
+            diff <(sort <<<"$SUMS") <(gh release view "$GITHUB_REF_NAME" --json assets \
+              --jq '.assets[] | .digest[7:] + "  " + .name' | sort) &&
+              { gh release edit "$GITHUB_REF_NAME" --draft=false; exit; }
+            sleep 5
+          done
+          exit 1
+
+  # Adds Windows to the release Linux already published. latest.yml goes last: it is what the app on
+  # Windows reads, so it only sees the version once its files are there.
+  publish-windows:
+    timeout-minutes: 10
+    needs: [package-windows, publish]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-windows
+          path: release-assets
+      - name: Add the Windows files
+        run: |
+          gh release upload "$GITHUB_REF_NAME" --clobber release-assets/leme-*
+          gh release upload "$GITHUB_REF_NAME" --clobber release-assets/latest.yml

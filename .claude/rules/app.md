@@ -137,12 +137,13 @@ if (devUrl) {
 - **O que a máquina de quem usa precisa:** nada além do que qualquer Linux desktop já tem (GTK3, NSS,
   X11 ou Wayland) ou Windows 10/11 x64. O `.deb` declara essas dependências e o apt resolve sozinho; o
   Chromium e o núcleo (`leme` / `leme.exe`) vão dentro do pacote. Nada de `-dev`, nada de WebKitGTK.
-- **Release:** uma tag `v*` dispara o workflow que compila o núcleo e empacota no `ubuntu-22.04`
-  (glibc mais antiga, roda em mais distros) e no `windows-latest` (NSIS + portátil), roda os testes e2e
-  nos dois apps empacotados e só então anexa `.deb`, AppImage, `latest-linux.yml`, instalador NSIS,
-  portátil e `latest.yml` ao GitHub Release (`gh release create`). Se só o Windows falhar, sai o Linux. As notas
-  são o texto da tag anotada (o do cartão «Publicar a versão»); sem ele, as do GitHub. Um PR que mexe no pacote
-  empacota e testa só o Linux, sem publicar.
+- **Release:** uma tag `v*` dispara o workflow. No Linux, um trabalho monta o pacote no `ubuntu-22.04`
+  (glibc mais antiga, roda em mais distros) e seis partes simultâneas rodam a suíte e2e inteira contra o
+  AppImage que vai ser publicado, desempacotado e com o sha256 conferido; `package-linux` junta o
+  resultado. Verde, a release sai com `.deb`, AppImage e `latest-linux.yml`, sem esperar o Windows. O
+  Windows (`windows-latest`, NSIS + portátil, testado empacotado) acrescenta os arquivos dele à mesma
+  release quando e se terminar, o `latest.yml` por último; sem ele, o app no Windows se diz em dia. Um PR
+  que mexe no pacote empacota e testa só o Linux, sem publicar.
 - **Atualização:** `electron-updater` lendo o GitHub Release, ao abrir e a cada 4 horas, só no pacote
   e nunca no demo. O passo (procurando, disponível, baixando, pronta, erro) se decide em
   `app/update.cjs`, e a janelinha (`Update.tsx`) só o mostra e pede «procure», «baixe» ou «reinicie». A

@@ -9,7 +9,7 @@ const path = require('node:path')
 const WHY = [
   [/ENOTFOUND|EAI_AGAIN|ECONN|ETIMEDOUT|ENETUNREACH|net::ERR_/, 'Sem conexão com o GitHub. Confira a internet.'],
   [/CHECKSUM|sha512/i, 'O arquivo baixado veio diferente do publicado e não foi instalado.'],
-  [/\b40[134]\b|(CHANNEL_FILE|LATEST_VERSION)_NOT_FOUND|NO_PUBLISHED_VERSIONS/, 'O GitHub não entregou a versão nova. Tente de novo daqui a pouco.'],
+  [/\b40[134]\b|LATEST_VERSION_NOT_FOUND|NO_PUBLISHED_VERSIONS/, 'O GitHub não entregou a versão nova. Tente de novo daqui a pouco.'],
   [/ENOSPC/, 'O disco está cheio.'],
   [/EACCES|EPERM|EROFS/, 'O leme não tem permissão para trocar o arquivo dele.'],
 ]
@@ -58,6 +58,8 @@ module.exports = function updates({ engine, auto, tell, prepare, ready, beforeIn
     if (step === 'instalando') installFailed()
     // A procura de fundo que falhou não tira o que já se achou.
     else if (step === 'pronta' || step === 'disponivel') return
+    // A versão saiu sem o arquivo deste sistema (o Windows entra depois do Linux): para ele ainda não há versão nova.
+    if (e?.code === 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND') return set({ step: 'em-dia' })
     const what = `${e?.code ?? ''} ${e?.message ?? e}`
     set({ step: 'erro', version, notes, error: WHY.find(([re]) => re.test(what))?.[1] ?? FAILED[step] ?? FAILED.procurando })
   })

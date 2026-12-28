@@ -56,6 +56,12 @@ test('a atualização: cada passo na janelinha, e com a chave desligada nada bai
       await primary(page).filter({ hasText: 'Tentar de novo' }).click()
       await expect.poll(() => count('procurar')).toBe(3)
 
+      // A versão que ainda não tem o arquivo deste sistema (o Windows entra depois do Linux) não é erro.
+      emit('error', { code: 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND', message: 'Cannot find latest.yml: HttpError 404' })
+      await expect(dialog(page).getByTestId('passo')).toHaveText('O leme está em dia.')
+      await primary(page).filter({ hasText: 'Procurar agora' }).click()
+      await expect.poll(() => count('procurar')).toBe(4)
+
       // Desligada, a versão achada só se avisa: as duas chaves do atualizador ficam desligadas.
       await auto(page).uncheck()
       await expect.poll(calls).toContain('chaves false false')

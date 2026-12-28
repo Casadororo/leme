@@ -341,7 +341,8 @@ Enter.
   resposta, é `incerta`.
 - **Depois do Enter o núcleo acompanha** pela tarefa `versao`, gravada antes da tag: fechar o leme não perde
   nada. Um passo que falha roda de novo uma vez. O Windows não segura: com o Linux publicado, a versão está
-  pronta. A linha termina em «A versão X está pronta» ou no motivo. Publicar nunca reinicia o app.
+  pronta, e o cartão seguinte não espera. A linha termina em «A versão X está pronta», dizendo se o pacote do
+  Windows entrou, ou no motivo. Publicar nunca reinicia o app.
 
 ## Liberar uma pasta (`src/trust.rs`)
 

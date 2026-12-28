@@ -716,7 +716,9 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   pedido em `versao.json`, e uma thread do núcleo lê o GitHub (a última release, o que entrou na principal, os
   testes), pede as notas a um modelo sem ferramenta e propõe o cartão. O Enter cria a tag anotada pela API, com
   as notas na mensagem, e a mesma thread acompanha o workflow pela tarefa `versao`. O cartão também nasce
-  sozinho quando o PR de um «Melhorar o leme» entra na principal.
+  sozinho quando o PR de um «Melhorar o leme» entra na principal. A versão fica pronta quando o Linux sai; o
+  Windows entra depois na mesma release, e a linha final diz se entrou. Enquanto só falta ele, o próximo cartão
+  não espera.
   - *Por que as notas na mensagem da tag:* a release nasce já com elas, num passo só. Editar a release depois
     (`gh release edit`) é um segundo passo que pode falhar calado, e um `CHANGELOG.md` pediria um PR antes de
     cada versão.
