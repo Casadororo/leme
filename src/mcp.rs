@@ -150,9 +150,11 @@ pub(crate) fn tools(cfg: &Config) -> Value {
                 "repo": repos,
                 "nome": {"type": "string", "description": "nome curto do trabalho, como aparece na barra"},
                 "briefing": {"type": "string", "description": "o que fazer: o pedido, o que entregar e em que formato, o que é proibido, o critério de parada. O trabalho não tem a memória nem a conversa: ponha aqui o que a memória e a conversa trouxeram."},
-                "itens": {"type": "array", "description": "tudo o que o operador pediu a este trabalho, um item por pedido, sem juntar nem deixar de fora: o leme confere cada um antes de a resposta chegar a ele. Só o que ele pediu, nunca ideia sua", "items": {"type": "object", "properties": {
+                "itens": {"type": "array", "description": "tudo o que o operador pediu a este trabalho, um item por pedido ou por etapa, na ordem, sem juntar nem deixar de fora: o leme confere cada um antes de a resposta chegar a ele. Pedido de várias etapas vai inteiro aqui, também as que ficam para outro PR: nunca mande o trabalho fazer a primeira e só listar as outras. Só o que ele pediu, nunca ideia sua", "items": {"type": "object", "properties": {
                     "texto": {"type": "string", "description": "o pedido, curto, como ele entenderia"},
-                    "conferir": {"type": "string", "description": "como se vê o resultado pronto (o que passa a existir ou a valer). Nunca «ou o que falta»: um relatório do que ficou por fazer não é o trabalho feito"}}, "required": ["texto"]}},
+                    "conferir": {"type": "string", "description": "como se vê o resultado pronto (o que passa a existir ou a valer). Nunca «ou o que falta»: um relatório do que ficou por fazer não é o trabalho feito"},
+                    "depois": {"type": "boolean", "description": "a etapa que vai num trabalho seguinte, no mesmo repositório (outro PR): o leme a começa sozinho quando este termina"},
+                    "pergunta": {"type": "string", "description": "só numa etapa `depois` que depende de uma decisão dele, também quando ele pediu para ver, testar ou aprovar antes dela: a pergunta. O leme a mostra em vez de começar"}}, "required": ["texto"]}},
                 "ordem": {"type": "string", "description": "as palavras do operador neste turno, literais, que pediram o trabalho ou aceitaram a sua oferta"},
                 "tipo": {"type": "string", "enum": ["entender", "planejar", "implementar", "revisar"], "description": "o tipo do trabalho, que escolhe o modelo e o esforço (padrão: implementar)"},
                 "complexo": {"type": "boolean", "description": COMPLEX},
@@ -196,7 +198,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "dizer_ao_trabalho",
-            "description": "Deixa uma mensagem do operador para uma pesquisa que está rodando ou para um trabalho num repositório, rodando, esperando resposta ou já acabado: ela vai na próxima pausa dele, sem perder o que ele já fez, e ele responde na conversa dele. Só com as palavras do operador neste turno, literais, em texto: «diz ao trabalho das settings: só o backend» leva «só o backend». Nunca para dizer algo seu. O trabalho que parou antes de começar não recebe mensagem: se o operador quer tentar de novo ou desistir, com quaisquer palavras, diga qual em parado. Ache o id com tarefa, sem id.",
+            "description": "Deixa uma mensagem do operador para uma pesquisa que está rodando ou para um trabalho num repositório, rodando, esperando resposta ou já acabado: ela vai na próxima pausa dele, sem perder o que ele já fez, e ele responde na conversa dele. Só com as palavras do operador neste turno, literais, em texto: «diz ao trabalho das settings: só o backend» leva «só o backend». Nunca para dizer algo seu. Desistir, adiar ou mudar uma etapa que ainda não começou (a lista de tarefa mostra «depois:») é mensagem ao trabalho que está antes dela, com as palavras dele: sem isso o leme a começa sozinho. O trabalho que parou antes de começar não recebe mensagem: se o operador quer tentar de novo ou desistir, com quaisquer palavras, diga qual em parado. Ache o id com tarefa, sem id.",
             "inputSchema": {"type": "object", "properties": {
                 "id": {"type": "string", "description": "o id da tarefa, como a lista de tarefa o mostra"},
                 "texto": {"type": "string", "description": "o que o operador mandou dizer, com as palavras dele, literais"},

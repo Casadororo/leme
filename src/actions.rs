@@ -931,7 +931,7 @@ pub fn push_at(path: &Path, key: &str, v: &Value) -> Res<()> {
 }
 
 /// `log/acoes.jsonl`: o que foi proposto, decidido e feito; só acréscimo, 0600.
-fn log_action(cfg: &Config, v: Value) -> Res<()> {
+pub(crate) fn log_action(cfg: &Config, v: Value) -> Res<()> {
     let mut f = crate::platform::open_private(
         std::fs::OpenOptions::new().create(true).append(true),
         &cfg.data_dir.join("log").join("acoes.jsonl"),
