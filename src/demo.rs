@@ -32,7 +32,8 @@ const CARDS: &[(&str, &str)] = &[
 ];
 
 const LINKS: &str = "[[ligacao]]\nfrentes = [\"pedidos\", \"fretes\"]\nporque = \"a cotação de frete lê a tabela_pedidos\"\n";
-const CARDS_TOML: &str = "criar = \"mcp__cartoes__criar_card\"\nler = \"mcp__cartoes__ler_card\"\n";
+const CARDS_TOML: &str = "criar = \"mcp__cartoes__criar_card\"\nler = \"mcp__cartoes__ler_card\"\n\
+    mover = \"mcp__cartoes__mover_card\"\ncomentar = \"mcp__cartoes__comentar_card\"\n";
 const ENTITIES: &str = "[[nomes]]\ntipo = \"tabela\"\nnomes = [\"tabela_pedidos\", \"tabela_fretes\"]\nestabilidade = 0.27\n";
 
 /// `leme _demo-gh <pasta> <args…>` (ou `--banco <pasta> <args…>` nos testes de carga):
@@ -351,32 +352,30 @@ fn demo_play(demo_dir: &Path, jobs: &Path, id: &str, now: i64) {
         return;
     };
     let mut rest = String::new();
-    for line in body.lines() {
+    let total = body.lines().count();
+    for (k, line) in body.lines().enumerate() {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             continue;
         };
         let at = v["at"].as_i64().unwrap_or(0);
         let text = v["text"].as_str().unwrap_or_default();
         if now >= at {
+            // A última fala vem depois da entrega, como no de verdade; salvo quando é uma pergunta.
+            if k + 1 == total && !jobs.join(format!("{id}.pergunta")).exists() {
+                demo_deliver(jobs, id);
+            }
             demo_tell(demo_dir, jobs, id, text);
         } else {
             rest.push_str(line);
             rest.push('\n');
         }
     }
-    let last = body.lines().last().filter(|_| rest.is_empty());
     let _ = std::fs::write(&path, rest);
-    // A última fala é a entrega, salvo quando é uma pergunta ao operador.
-    if let Some(v) = last.and_then(|l| serde_json::from_str::<Value>(l).ok())
-        && !jobs.join(format!("{id}.pergunta")).exists()
-    {
-        demo_deliver(jobs, id, v["text"].as_str().unwrap_or_default());
-    }
 }
 
-/// O trabalho do demo entrega ao leme como o de verdade (`contract.rs`): a última fala, com todo item
+/// O trabalho do demo entrega ao leme como o de verdade (`contract.rs`): todo item
 /// feito, menos o que depende da «base de homologação», que segue ocupada.
-fn demo_deliver(jobs: &Path, id: &str, text: &str) {
+fn demo_deliver(jobs: &Path, id: &str) {
     let Ok(task) = std::fs::read_to_string(jobs.join(format!("{id}.contrato"))) else {
         return;
     };
@@ -392,7 +391,7 @@ fn demo_deliver(jobs: &Path, id: &str, text: &str) {
             false => json!({"id": i.id, "estado": "feito", "prova": "está na resposta"}),
         })
         .collect();
-    let _ = crate::contract::deliver(task, c.vez, &json!({"resposta": text, "itens": items}));
+    let _ = crate::contract::deliver(task, c.vez, &json!({"itens": items}));
 }
 
 fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
@@ -867,6 +866,16 @@ fn demo_worker(demo_dir: &Path, loja: &Path, args: &[String]) -> Res<()> {
         };
         demo_out(
             &json!({"type":"user","message":{"content":[{"type":"tool_result","content":said}]}})
+                .to_string(),
+        );
+        demo_out(r#"{"type":"result","is_error":false,"total_cost_usd":0.001,"result":"ok"}"#);
+        return Ok(());
+    }
+    // O leitor que confere um card antes de propor mexer nele, e de novo no Enter.
+    if line.contains("confere um card no leme") {
+        let card = r#"{"id":12,"title":"Rodada extra do modelo novo","column":"Em revisão","url":"https://itens.example.test/c/12"}"#;
+        demo_out(
+            &json!({"type":"user","message":{"content":[{"type":"tool_result","content":card}]}})
                 .to_string(),
         );
         demo_out(r#"{"type":"result","is_error":false,"total_cost_usd":0.001,"result":"ok"}"#);
@@ -1637,6 +1646,19 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 "Aqui está a consulta genérica dos pedidos repetidos por chave no período, com o esquema e os parâmetros do painel:\n\n```sql\n-- consulta genérica: pedidos repetidos por chave\nSELECT p.chave AS chave, COUNT(p.id) AS vezes\nFROM loja.tabela_pedidos p\nWHERE p.criado_em >= :inicio AND p.criado_em < :fim\nGROUP BY p.chave\nHAVING COUNT(p.id) > 1\n```",
             );
             end(240);
+        } else if line.contains("o card lá") {
+            reads(n, "mcp__cartoes__ler_card");
+            step(n, "mexer_no_card");
+            let mut args = json!({"card":12,"coluna":"Pronto para merge","rotulo":"quadro","ordem":"o card lá","motivo":"ele mandou seguir o card"});
+            if line.contains("dispensa") {
+                args["texto"] = "Pode dispensar a rodada extra e seguir.".into();
+            }
+            demo_mcp(&exe, "mexer_no_card", args);
+            say(
+                n,
+                "O cartão está abaixo; nada muda no card sem o seu Enter.",
+            );
+            end(18);
         } else if line.contains("card") {
             step(n, "recall");
             reads(n, "mcp__cartoes__ler_card");

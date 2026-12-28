@@ -386,10 +386,10 @@ pub fn written(
 ) -> Res<String> {
     let result = out.results.join("\n");
     let gate_passed = out.allowed > 0;
-    let done = if thing == "a mensagem" {
-        "enviada"
-    } else {
-        "criado"
+    let done = match thing {
+        "a mensagem" | "a resposta" => "enviada",
+        "a decisão" | "a mudança de coluna" => "feita",
+        _ => "criado",
     };
     // A escrita foi vista e a trava não a marcou: não passou pela conferência, e pode ter saído.
     if out.unmarked {

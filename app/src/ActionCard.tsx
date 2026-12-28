@@ -95,7 +95,7 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
       {pick && waiting && p.swap && !editing && <Boards boards={p.boards} swap={p.swap} choose={(b) => (b !== p.boards[0] && decide(p.id, 'board', b), setPick(false), moves())} />}
       {draft !== null && waiting ? (
         <textarea className="edita" aria-label="texto da proposta" data-edicao autoFocus value={draft} rows={2} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && (e.preventDefault(), setDraft(null))} />
-      ) : (
+      ) : p.kind === 'mexer' && !p.text ? null : (
         <blockquote ref={watch} className={`cartao-texto exact ${titled ? 'com-nome' : ''}`} data-testid="texto-do-cartao" style={expanded ? undefined : { maxHeight: TALL }}>
           <Text p={p} />
         </blockquote>
@@ -140,7 +140,7 @@ export function ActionCard({ c, decide, keys, age }: { c: Card; decide: Decide; 
         </details>
       )}
       {waiting && p.warn && <p className="porque aviso warn">{p.warn}</p>}
-      {waiting && p.contaminated && p.tier !== 'T1' && <p className="porque aviso">Este texto usa mensagens de outras pessoas. Confira antes de {p.verb.toLowerCase()}.</p>}
+      {waiting && p.contaminated && p.tier !== 'T1' && p.text && <p className="porque aviso">Este texto usa mensagens de outras pessoas. Confira antes de {p.verb.toLowerCase()}.</p>}
       {waiting && p.confirm && !editing && (
         <label className="confirma">
           <span>
@@ -290,6 +290,8 @@ function told(p: Proposal): [string, string] {
       return p.scene ? [p.done, p.to] : ['Trabalho começou', `em ${p.to.split(' · ').at(-1)}`]
     case 'merge':
       return [place, 'entrou']
+    case 'mexer':
+      return [p.done, '']
     case 'publicar':
       return [p.done, `versão ${place}`]
     default:
@@ -313,7 +315,7 @@ function Line({ c, status }: { c: Card; status: string }) {
           </span>
           <b>{what}</b>
           <span>{where}</span>
-          {done && (
+          {done && p.kind !== 'mexer' && (
             <em className={`checked ${checked ? (checked.ok ? 'ok' : 'bad') : 'wait'}`} data-testid="conferencia">
               {checked ? checked.line : decided?.check ? 'conferindo…' : decided?.line.replace(/^✓ /, '')}
             </em>
