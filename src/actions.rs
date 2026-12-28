@@ -1682,6 +1682,19 @@ pub fn started(c: &Connection, cfg: &Config, args: &Value) -> Res<()> {
                 "resultado": "o trabalho já começou"}),
         )?;
     }
+    // O que o leme tirou deste pedido também não volta mais: o Enter nele subiria o segundo.
+    c.execute(
+        &format!(
+            "UPDATE proposal SET preconditions = json_remove(preconditions, '$.{PULLED}')
+             WHERE status = 'recusada' AND kind IN ('trabalho', 'liberar') AND json_extract(args, '$.frente') = ?1
+             AND json_extract(args, '$.repo') = ?2 AND json_extract(args, '$.nome') = ?3"
+        ),
+        params![
+            args["frente"].as_str(),
+            args["repo"].as_str(),
+            args["nome"].as_str()
+        ],
+    )?;
     Ok(())
 }
 

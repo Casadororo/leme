@@ -396,9 +396,9 @@ Enter.
 - «Comecei» só se diz depois do primeiro passo da sessão. Parada antes dele, a linha diz o que falta
   e oferece tentar de novo ou cancelar: nos botões, ou com quaisquer palavras do operador, e o modelo diz
   qual das duas elas pedem. Pela conversa, o núcleo confere como num começo (`order::way_out`): numa
-  conversa marcada, tentar de novo é só no clique, e cancelar também, no turno que leu. Desistir, daqui
-  ou de um cartão, aceita uma palavra só («esquece»), se ela é a mensagem inteira: nada roda, e a tela diz
-  quem tirou e por quais palavras.
+  conversa marcada, tentar de novo é só no clique, e cancelar também, no turno que leu. Desistir daqui
+  aceita uma palavra só («esquece»), se ela é a mensagem inteira: nada roda, e a tela diz quem tirou e por
+  quais palavras. O cartão que espera sai com `retirar_cartao` (abaixo).
 
 ## Executar uma ação aprovada
 
@@ -419,7 +419,7 @@ Enter.
   palavras do operador e também num turno que leu texto de terceiros: nada é executado, a linha diz o motivo, e
   «trazer de volta» devolve o cartão como estava (`actions::restore`, só do operador e só para o que o leme tirou).
   O novo de uma troca nasce pendente, com o Enter e o aviso de sempre, e a tecla apertada na hora da troca, ou o
-  nome de um T3 digitado ali, não vale para ele. O cartão de versão tirado não volta se já há outro esperando. Continuam fechados: aprovar, editar por ele e tirar o que já se decidiu ou está rodando. Um
+  nome de um T3 digitado ali, não vale para ele. O cartão de versão tirado não volta se já há outro esperando, nem o de um trabalho que já começou. Continuam fechados: aprovar, editar por ele e tirar o que já se decidiu ou está rodando. Um
   trabalho não tem turno, e não alcança nenhum dos dois.
 - **Uma tecla nunca aprova o que não foi lido:**
   - As teclas são de um cartão só, o que as mostra. O que chega ou muda ao lado não as toma: ele fica com

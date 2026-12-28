@@ -1824,6 +1824,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// O trabalho começou por outro caminho: o cartão tirado dele não volta.
+    #[test]
+    fn a_pulled_work_card_stays_out_once_the_job_started() {
+        let cfg = crate::fronts::tests::config("mcp-trabalho-volta");
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        actions::open_turn(&cfg, "geral", "arruma o lote").unwrap();
+        let args = json!({"frente": "geral", "repo": "acme/loja", "nome": "lote"});
+        let id = actions::propose(&c, &cfg, "trabalho", &args, "", true).unwrap();
+        actions::withdraw(&c, &cfg, id, "vai sair pela mensagem").unwrap();
+        actions::started(&c, &cfg, &args).unwrap();
+        assert!(actions::restore(&c, &cfg, id).is_err());
+        actions::close_turn(&cfg);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// `substitui`: o novo entra e o antigo sai na mesma gravação; se o antigo já se decidiu, nada é
     /// proposto.
     #[test]
