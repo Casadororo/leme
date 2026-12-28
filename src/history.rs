@@ -1310,7 +1310,7 @@ fn third_party_gh(w: &[String]) -> bool {
 }
 
 /// Cada subcomando do git que o portão aceita, com as opções dele.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn accepted() -> Vec<(&'static str, Vec<String>)> {
     let options = |g: &Git| {
         let long = g.long.iter().copied().flatten().map(|o| format!("--{o}"));
