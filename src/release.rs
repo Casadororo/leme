@@ -442,12 +442,23 @@ fn pass(cfg: &Config) -> Duration {
 
 fn step(cfg: &Config, c: &Connection, repo: &str) -> Res<Duration> {
     let running = going(cfg);
+    let mut held = false;
     for s in &running {
-        follow(cfg, repo, s)?;
+        held |= follow(cfg, repo, s)?;
     }
-    if !running.is_empty() {
+    if held {
         return Ok(soon());
     }
+    let wait = cards(cfg, c, repo)?;
+    // A que só espera o Windows não segura o próximo cartão, e continua acompanhada de perto.
+    Ok(match running.is_empty() {
+        true => wait,
+        false => wait.min(soon()),
+    })
+}
+
+/// O cartão da próxima versão: faz aparecer e mantém em dia.
+fn cards(cfg: &Config, c: &Connection, repo: &str) -> Res<Duration> {
     let st = load(cfg);
     let card = pending(c)?;
     let mut new = improvements(cfg, repo);
@@ -938,6 +949,8 @@ const PACKING: &str = "gerando os pacotes";
 #[derive(Debug, PartialEq)]
 enum Stage {
     Going(String),
+    /// O Linux já saiu, e o pacote do Windows ainda vem: a próxima versão não espera por ele.
+    Windows(String),
     Ready(String),
     /// Não saiu: o motivo, com o que dá para fazer, e onde ver.
     Failed(String, Option<String>),
@@ -945,16 +958,19 @@ enum Stage {
 
 /// Confere no GitHub como vai a versão e grava na tarefa o andamento ou o fim. O estado todo está lá: fechar o leme no
 /// meio não perde nada.
-fn follow(cfg: &Config, repo: &str, s: &Saved) -> Res<()> {
+///
+/// Devolve se ela ainda segura a próxima: só enquanto o Linux não saiu.
+fn follow(cfg: &Config, repo: &str, s: &Saved) -> Res<bool> {
     let version = s.task.title.rsplit(' ').next().unwrap_or_default();
     let age = time::now_ms() - s.task.started_at;
     // Sem o GitHub não se sabe de nada: a linha diz isso, e a versão continua sendo acompanhada.
     let stage = stage(cfg, repo, version, age)
         .unwrap_or_else(|_| Stage::Going("sem resposta do GitHub; tento de novo".into()));
+    let holds = matches!(stage, Stage::Going(_));
     tasks::edit(&tasks::path(cfg, &s.task.id), |s| {
         let t = &mut s.task;
         let (state, said, url) = match stage {
-            Stage::Going(line) => {
+            Stage::Going(line) | Stage::Windows(line) => {
                 t.progress = Some(line);
                 return Ok(());
             }
@@ -974,7 +990,8 @@ fn follow(cfg: &Config, repo: &str, s: &Saved) -> Res<()> {
             label: "GitHub".into(),
         });
         Ok(())
-    })
+    })?;
+    Ok(holds)
 }
 
 fn stage(cfg: &Config, repo: &str, version: &str, age: i64) -> Res<Stage> {
@@ -987,15 +1004,18 @@ fn stage(cfg: &Config, repo: &str, version: &str, age: i64) -> Res<Stage> {
             .flatten()
             .any(|a| a["name"].as_str().is_some_and(|n| n.ends_with(end)))
     };
-    // O pacote e o arquivo que a atualização lê.
-    if has(".AppImage") && has("latest-linux.yml") {
-        return Ok(Stage::Ready(match has("latest.yml") {
-            true => format!("A versão {version} está pronta"),
-            false => format!(
-                "A versão {version} está pronta só para o Linux: o pacote do Windows falhou"
-            ),
-        }));
+    // O pacote e o arquivo que a atualização lê. O do Windows entra por último.
+    let linux_out = has(".AppImage") && has("latest-linux.yml");
+    if linux_out && has("latest.yml") {
+        return Ok(Stage::Ready(format!(
+            "A versão {version} está pronta, com o pacote do Windows"
+        )));
     }
+    let only_linux = || {
+        Stage::Ready(format!(
+            "A versão {version} está pronta só para o Linux: o pacote do Windows não entrou"
+        ))
+    };
     let runs = api(
         cfg,
         &format!(
@@ -1003,6 +1023,15 @@ fn stage(cfg: &Config, repo: &str, version: &str, age: i64) -> Res<Stage> {
         ),
     )?;
     let run = &runs["workflow_runs"][0];
+    if linux_out {
+        // Sem a execução (uma release feita à mão) ou com ela acabada, o Windows não vem mais.
+        return Ok(match run["id"].is_u64() && run["status"] != "completed" {
+            true => Stage::Windows(format!(
+                "A versão {version} está pronta; o pacote do Windows ainda vem"
+            )),
+            false => only_linux(),
+        });
+    }
     let Some(id) = run["id"].as_u64() else {
         if age < START_MS {
             return Ok(Stage::Going(PACKING.into()));
@@ -1032,21 +1061,11 @@ fn stage(cfg: &Config, repo: &str, version: &str, age: i64) -> Res<Stage> {
             .cloned()
             .unwrap_or_default()
     };
-    let [linux, windows, publish] = ["package-linux", "package-windows", "publish"].map(job);
+    let [linux, publish] = ["package-linux", "publish"].map(job);
     if run["status"] != "completed" {
-        let line = match (
-            &linux["conclusion"],
-            &windows["conclusion"],
-            &publish["status"],
-        ) {
-            (_, _, s) if s == "in_progress" => "publicando",
-            (l, w, _) if l == "success" && w.is_null() => {
-                "o pacote do Linux está pronto; falta o do Windows"
-            }
-            (l, w, _) if w == "success" && l.is_null() => {
-                "o pacote do Windows está pronto; falta o do Linux"
-            }
-            _ => PACKING,
+        let line = match linux["conclusion"] == "success" || publish["status"] == "in_progress" {
+            true => "publicando",
+            false => PACKING,
         };
         return Ok(Stage::Going(line.into()));
     }
@@ -1456,21 +1475,34 @@ mod tests {
         run("in_progress", "", 1);
         jobs(json!("success"), Value::Null);
         pass(&cfg);
-        assert_eq!(
-            state().as_deref(),
-            Some("o pacote do Linux está pronto; falta o do Windows")
-        );
+        assert_eq!(state().as_deref(), Some("publicando"));
         run("completed", "failure", 1);
         jobs(json!("failure"), json!("success"));
         pass(&cfg);
         assert!(sent(&cfg).contains("run rerun 7 --failed --repo acme/leme"));
-        // Só o Windows falhou: a release saiu com o Linux.
-        put(
-            &cfg,
-            "releases/tags/v0.8.0",
-            json!({"assets": [
-            {"name": "leme-0.8.0.AppImage"}, {"name": "latest-linux.yml"}]}),
+        // O Linux saiu e o Windows ainda roda: pronta, e um pedido novo não espera por ele.
+        let linux = [
+            json!({"name": "leme-0.8.0.AppImage"}),
+            json!({"name": "latest-linux.yml"}),
+        ];
+        put(&cfg, "releases/tags/v0.8.0", json!({"assets": linux}));
+        run("in_progress", "", 1);
+        remember(&cfg, |s| {
+            s.pedido = Some(Ask {
+                at: time::now_ms(),
+                de: None,
+                ws: "geral".into(),
+            })
+        })
+        .unwrap();
+        pass(&cfg);
+        assert_eq!(
+            state().as_deref(),
+            Some("A versão 0.8.0 está pronta; o pacote do Windows ainda vem")
         );
+        assert_eq!(cards(&c).len(), 1, "o cartão da próxima");
+        // O Windows falhou.
+        run("completed", "failure", 1);
         pass(&cfg);
         let done = &tasks::all(&cfg)
             .into_iter()
@@ -1480,7 +1512,7 @@ mod tests {
         assert_eq!(done.state, "pronto");
         assert_eq!(
             done.summary.as_deref(),
-            Some("A versão 0.8.0 está pronta só para o Linux: o pacote do Windows falhou")
+            Some("A versão 0.8.0 está pronta só para o Linux: o pacote do Windows não entrou")
         );
         assert_eq!(
             done.link.as_ref().unwrap().url,
