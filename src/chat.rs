@@ -2899,14 +2899,20 @@ impl<'a> Chat<'a> {
         }
         // O que as tarefas em segundo plano da frente trouxeram desde a última mensagem dela.
         let (results, web, marked) = context::results(&self.c, &ws, cfg.tz_hours)?;
+        // O que ele marcou «não vale mais», diferente para a sessão que continua e para a nova.
+        let void = |since: Option<i64>| match since {
+            Some(since) => context::marked(&self.c, since),
+            None => Ok(Default::default()),
+        };
+        let ((marks, mut gone), (anew_marks, more)) = (void(since)?, void(anew_since)?);
+        gone.extend(more);
         // O pedido da tarefa, que o começo da conversa dela leva, também foi o cérebro que escreveu.
         let kept = match marked || task.as_ref().is_some_and(|t| !t.limpa) {
             true => actions::Kept::Others,
             false => from
                 .iter()
                 .map(|s| actions::kept(&run, s))
-                .max()
-                .unwrap_or(actions::Kept::Clean),
+                .fold(memory::mark(&self.c, cfg, &gone)?, Ord::max),
         };
         prompt += &results;
         prompt += &self.waiting_cards(&ws)?;
@@ -2925,11 +2931,6 @@ impl<'a> Chat<'a> {
         if task.is_none() {
             prompt += &context::prs(&self.c, &ws, cfg.tz_hours)?;
         }
-        let marked = |since: Option<i64>| match since {
-            Some(since) => context::marked(&self.c, since),
-            None => Ok(String::new()),
-        };
-        let (marks, anew_marks) = (marked(since)?, marked(anew_since)?);
         // As marcas entram aqui, diferentes para a sessão que continua e para a nova.
         let at = prompt.len();
         let web = web || task.is_some_and(|t| t.web);
@@ -10654,7 +10655,21 @@ pub mod tests {
         c.execute("DELETE FROM brain", []).unwrap();
         c.execute("UPDATE round SET origin = 'antes'", []).unwrap();
         run(&cfg, vec![line("bom dia")]);
-        assert_eq!(mark(&saved_session(&cfg).unwrap()), Clean);
+        let third = saved_session(&cfg).unwrap();
+        assert_eq!(mark(&third), Clean);
+        // O texto do que o operador marca «não vale mais» também entra na conversa, com a marca dele.
+        for (id, origin, src, want) in [
+            ("h1", "operador", "history.jsonl:1", Clean),
+            ("t1", "sessão", "projects/a.jsonl:1-2", Others),
+        ] {
+            let sql =
+                "INSERT INTO round(id, at, origin, src, text) VALUES(?1, 1, ?2, ?3, 'o prazo')";
+            c.execute(sql, params![id, origin, src]).unwrap();
+            db::invalidate(&c, "trecho", id, time::now_ms(), false).unwrap();
+            run(&cfg, vec![line("e o prazo?")]);
+            assert_eq!(saved_session(&cfg).as_ref(), Some(&third));
+            assert_eq!(mark(&third), want, "{id}");
+        }
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

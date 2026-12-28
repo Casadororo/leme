@@ -863,6 +863,15 @@ pub fn contaminate_by_check(cfg: &Config) -> Res<()> {
     }
 }
 
+/// O que entrou no turno já trazia `what` de outro lugar (a memória): a marca vai junto.
+pub fn contaminate_as(cfg: &Config, what: Kept) -> Res<()> {
+    match what {
+        Kept::Clean => Ok(()),
+        Kept::Checks => contaminate_by_check(cfg),
+        Kept::Others => contaminate(cfg),
+    }
+}
+
 /// A conferência pede o Enter quando entrou na conversa texto de terceiros (Slack, card, web, conversa
 /// antiga): ele pode ter escrito a consulta. O que só as próprias conferências trouxeram não conta,
 /// senão corrigir a consulta e conferir de novo pararia a cada vez.
@@ -2142,12 +2151,20 @@ mod tests {
                 });
             }
             s.spawn(|| contaminate_at(&path).unwrap());
+            s.spawn(|| {
+                for i in 0..20 {
+                    let id = i.to_string();
+                    let kind = "fato".into();
+                    crate::memory::used_at(&path, &[crate::memory::Memo { kind, id }]).unwrap();
+                }
+            });
             // Quem só lê acha sempre o turno inteiro.
             s.spawn(|| (0..500).for_each(|_| assert!(read_at(&path).is_some())));
         });
         let t = close_turn(&cfg).unwrap();
         assert_eq!(t["contaminado"], true);
         assert_eq!(t["passos"].as_array().unwrap().len(), 160);
+        assert_eq!(crate::memory::of_turn(&t).len(), 20);
         assert!(!path.with_extension(LOCK).exists());
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }

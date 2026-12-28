@@ -5,6 +5,7 @@
 //! repositórios) morreu: o contexto é o da própria sessão, e o cérebro busca o que falta. A conversa
 //! de uma tarefa (`/abrir`) ainda começa com o resultado dela (`task_l1`).
 
+use crate::memory::Memo;
 use crate::{Res, time};
 use rusqlite::{Connection, params};
 
@@ -136,27 +137,33 @@ pub fn sessions_of(c: &Connection, ws: &str) -> Res<Vec<String>> {
 
 /// O que o operador marcou «não vale mais» depois de `since`: o texto ainda está na conversa da
 /// sessão, então a mensagem seguinte diz que não vale.
-pub fn marked(c: &Connection, since: i64) -> Res<String> {
-    let texts: Vec<Option<String>> = c
+/// Devolve também as lembranças: o texto delas entra na conversa (`memory::mark`).
+pub fn marked(c: &Connection, since: i64) -> Res<(String, Vec<Memo>)> {
+    let found: Vec<(Option<String>, Memo)> = c
         .prepare_cached(
-            "SELECT CASE i.kind
+            "SELECT i.kind, i.id, CASE i.kind
                  WHEN 'fato' THEN (SELECT text FROM fact WHERE id = CAST(i.id AS INTEGER))
                  ELSE (SELECT text FROM round WHERE id = i.id) END
              FROM invalid i WHERE i.at > ?1 ORDER BY i.at DESC",
         )?
-        .query_map(params![since], |r| r.get(0))?
+        .query_map(params![since], |r| {
+            let (kind, id) = (r.get(0)?, r.get(1)?);
+            Ok((r.get(2)?, Memo { kind, id }))
+        })?
         .collect::<Result<_, _>>()?;
-    let mut out = String::new();
-    for text in texts.into_iter().flatten() {
+    let (mut out, mut memos) = (String::new(), Vec::new());
+    for (text, m) in found {
+        let Some(text) = text else { continue };
         out += &format!("\n- {}", cut(text.trim(), MARKED_MAX));
+        memos.push(m);
     }
-    if out.is_empty() {
-        return Ok(out);
+    if !out.is_empty() {
+        out = format!(
+            "\n[leme · o operador marcou que isto NÃO VALE MAIS. Não afirme nem use, mesmo que esteja \
+             antes nesta conversa:{out}]"
+        );
     }
-    Ok(format!(
-        "\n[leme · o operador marcou que isto NÃO VALE MAIS. Não afirme nem use, mesmo que esteja \
-         antes nesta conversa:{out}]"
-    ))
+    Ok((out, memos))
 }
 
 /// O que as tarefas em segundo plano da frente `ws` trouxeram desde a última mensagem dela (a última
