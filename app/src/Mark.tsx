@@ -1,7 +1,8 @@
 // O sinal de uma tarefa, o mesmo na lateral, na ficha e na conversa: o que anda enche como uma pizza, o que espera
 // você é âmbar, o que terminou diz como. E o timão, a marca do leme.
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Icon } from './icons'
+import { away } from './pieces'
 import type { Look } from './tasks'
 
 const SIGN: Partial<Record<Look, string>> = {
@@ -33,12 +34,19 @@ export function Mark({ look, share, size = 18 }: { look: Look; share?: number | 
   )
 }
 
-/** O timão: anda um raio a cada passo do pensamento, e só então. */
-export const Helm = ({ n = 0, size = 18 }: { n?: number; size?: number }) => (
-  <span className="timao" style={{ transform: `rotate(${n * 45}deg)` }}>
-    <Icon n="leme" size={size} />
-  </span>
-)
+/** O timão: anda um raio a cada passo do pensamento e, com `on`, vai e volta como na mão de quem conduz. Ao parar, termina
+ * a volta em vez de saltar. */
+export function Helm({ n = 0, size = 18, on = false }: { n?: number; size?: number; on?: boolean }) {
+  const [turns, setTurns] = useState(on)
+  // Escondida ou com o movimento reduzido, não há volta a terminar. O `calm` do Mover não vem para cá: os testes leem
+  // este arquivo fora da janela.
+  if (on !== turns && (on || away() || matchMedia('(prefers-reduced-motion: reduce)').matches)) setTurns(on)
+  return (
+    <span className={`timao ${turns ? 'gira' : ''}`} style={{ transform: `rotate(${n * 45}deg)` }} onAnimationIteration={() => on || setTurns(false)}>
+      <Icon n="leme" size={size} />
+    </span>
+  )
+}
 
 /** Abre e fecha com a altura animada pelo CSS. Fechado, o que está dentro não recebe foco nem leitura. */
 export const Fold = ({ on, children }: { on: boolean; children: ReactNode }) => (

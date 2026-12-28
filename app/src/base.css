@@ -64,6 +64,9 @@ button.cobre { position: absolute; inset: 0; width: 100%; height: 100%; min-heig
 .marca:is(.m-cancelado, .m-inconclusivo) .sinal { stroke: var(--dim); }
 .ponto { width: 9px; height: 9px; border-radius: 50%; background: var(--warn-full); flex: none; margin: 0 4px; }
 .timao { display: inline-flex; color: var(--accent); transition: transform .5s cubic-bezier(.3, 1.3, .5, 1); flex: none; }
+/* Oito raios iguais: acabar a 45° é acabar onde começou. */
+@keyframes timao { 40%, 50% { transform: rotate(135deg); } 90%, 100% { transform: rotate(45deg); } }
+.timao.gira > svg { animation: timao 2.8s cubic-bezier(.45, 0, .2, 1) infinite; }
 
 /* ---- as partes de uma tarefa ---- */
 .agora { display: block; color: var(--dim); font-size: var(--t-s); min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

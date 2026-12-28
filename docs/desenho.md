@@ -893,9 +893,13 @@ as análises e o que está agendado) e «Hoje» (as terminadas nas últimas 16 h
 linha, e o círculo diz quanto do plano já foi. «Hoje» mostra as que cabem na janela, e «Mostrar as N» o resto. Os PRs que
 esperam o operador vêm do vigia e ficam atrás da porta «Pull requests», com a conta.
 
+**Enquanto pensa**, o timão gira na linha do passo e na marca da barra, e uma palavra à toa (`app/src/words.ts`) troca a
+cada 4 s, ao lado do último passo de verdade. A palavra é só graça: nenhuma se confunde com um passo, e o leitor de tela
+não a ouve. Falta espaço, quem encolhe é ela.
+
 **Leve parado:** com nada acontecendo, a tela não anima nem relê nada: a linha do passo de agora só
-anda durante um turno, e as animações (o timão que gira enquanto o leme pensa) param fora da vista (`IntersectionObserver`),
-com a janela escondida e com o movimento reduzido do sistema.
+anda durante um turno, e as animações (o timão que gira enquanto o leme pensa) param com a janela escondida e com o
+movimento reduzido do sistema.
 
 **O operador vê só o leme.** Nada na tela, na TUI, na linha de comando ou nas respostas do cérebro
 mostra o Claude Code por baixo: as sessões da conta, um id de sessão, os estados do CLI, os
