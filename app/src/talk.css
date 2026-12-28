@@ -30,6 +30,7 @@ button.recibo:hover { background: var(--surface2); color: var(--fg); }
 .recibo.espera { color: var(--warn); line-height: 18px; }
 .recibo.erro { color: var(--fail); }
 .recibo button.link { font-size: inherit; }
+.recibo.com-parar { padding: 0; }
 .told-edit { width: min(480px, 60vw); display: flex; flex-wrap: wrap; gap: 8px; }
 .told-edit textarea { flex-basis: 100%; }
 /* As imagens: miniaturas na conversa e na caixa, e a grande num diálogo. */

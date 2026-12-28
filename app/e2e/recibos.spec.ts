@@ -18,7 +18,11 @@ test('o recibo segue o que nasceu da mensagem: o trabalho anda e termina, o cart
     await say(page, 'começa um trabalho na loja para contar os arquivos da raiz')
     const job = mine(page, 'contar os arquivos').getByTestId('recibo')
     await expect(job).toHaveText('virou trabalho', { timeout: 20_000 })
+    // Enquanto anda, a própria mensagem tem o «Parar»; terminado, ele sai.
+    const stop = mine(page, 'contar os arquivos').getByRole('button', { name: /^parar o trabalho/ })
+    await expect(stop).toBeVisible()
     await is(row(page, 'trabalho'), 'pronto', 30_000)
+    await expect(stop).toHaveCount(0)
     await expect(job).toHaveText('pronto')
     await job.click()
     await expect(page.getByTestId('ficha')).toBeVisible()

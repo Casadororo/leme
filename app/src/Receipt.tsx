@@ -114,10 +114,20 @@ export function Stub({ r, open, go, again }: { r: Receipt; open: (line: string) 
   )
   const what = { className: `recibo ${r.tone ?? ''}`, 'data-testid': r.test ?? 'recibo' }
   if (t?.open || card !== undefined) {
-    return (
+    const stub = (
       <button {...what} title={t?.title} onClick={() => (t?.open ? open(t.open) : go({ k: 'card', id: String(card) }))}>
         {body}
       </button>
+    )
+    // O trabalho começa sem cartão: enquanto anda, um clique na própria mensagem para.
+    if (t?.kind !== 'trabalho' || !t.stop || t.ended_at !== null) return stub
+    return (
+      <span className="recibo com-parar">
+        {stub}
+        <button className="link" aria-label={`parar o trabalho ${t.title}`} onClick={() => open(t.stop!)}>
+          Parar
+        </button>
+      </span>
     )
   }
   return (

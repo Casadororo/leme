@@ -154,7 +154,7 @@ núcleo, com teste.
   | Nível | Exemplos | Como roda |
   |:-|:-|:-|
   | T0 descobrir | memória, conferência, ler código e docs, ler Slack, ler cards, aprofundar (o trabalhador de pesquisa, só dentro de um turno aberto pelo operador; com a web, só com a conversa limpa ou com a pergunta ditada pelo operador) | direto |
-  | T1 interno e reversível | começar um trabalho num repositório; mudar uma regra de trabalho (com as palavras dele, sem valer o «sim», e sempre cartão + Enter); uma conferência ou uma pesquisa na web numa conversa contaminada | só pedido pelo operador (abaixo, «Quando a palavra do operador basta»); direto e cancelável, ou cartão + Enter com a conversa contaminada. A ideia do leme não vira ação nem cartão: vira uma frase de oferta na resposta |
+  | T1 interno e reversível | começar um trabalho num repositório; mudar uma regra de trabalho (com as palavras dele, sem valer o «sim», e sempre cartão + Enter); uma conferência ou uma pesquisa na web numa conversa contaminada | só pedido pelo operador (abaixo, «Quando a palavra do operador basta»); direto e cancelável, ou cartão + Enter com a conversa contaminada (um trabalho ali começa direto com a ordem completa dele, abaixo). A ideia do leme não vira ação nem cartão: vira uma frase de oferta na resposta |
   | T2 visível a outras pessoas | mensagem no Slack, abrir card, comentário em PR ou card | cartão com o texto e o destino exatos + Enter; editou, pede de novo |
   | T3 difícil de desfazer | merge, deploy, mover, arquivar ou decidir card, apagar | ordem explícita + o nome do alvo digitado (o núcleo recusa a aprovação sem ele, venha de onde vier) |
 
@@ -221,9 +221,23 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
   tendo proposto algo da mesma espécie volta ao modelo uma vez, na mesma gravação do banco, para ele dizer se é o mesmo
   pedido. A mensagem que completa ou corrige um pedido em andamento vai a quem o atende: quem diz isso é o modelo, e na
   dúvida ela se junta, porque agir duas vezes é pior do que demorar.
-- **Um trabalho, só com a conversa limpa** (`actions::third_party`): na marcada, o texto que iria a ele
-  pode ter saído do que outra pessoa escreveu, então vira cartão e o operador o lê. A análise não vira
-  cartão: na conversa marcada ela perde a web (abaixo, «Análise na pasta»).
+- **Na conversa marcada** (`actions::third_party`), o texto que o modelo escreve pode ter saído do que outra
+  pessoa escreveu. A análise não vira cartão: perde a web (abaixo, «Análise na pasta»). Um trabalho só começa
+  sem Enter com a **ordem completa** dele (`order::his`); o resto vira cartão, e o operador lê o texto.
+  - **Quem diz que é ordem só vê as palavras dele:** uma leitura à parte, sem ferramentas, sem conversa e sem
+    memória, com a resposta num formato fechado (manda ou não, em qual repositório, quantos trabalhos). Falhou,
+    estourou o prazo ou respondeu fora do formato: cartão.
+  - **Antes dela, o núcleo recusa** o trecho curto, o negado, o citado (entre aspas, depois de «>», num bloco
+    de código ou de «a Ana disse:»), o que está numa pergunta, o desmentido por uma mensagem depois e a volta de
+    uma análise, que reabre uma mensagem de antes.
+  - **O repositório** é o que a mensagem diz; sem nenhum, só o dos trabalhos desta frente, e se é um só.
+  - **O pedido do trabalho são as palavras dele** (e os itens, o trecho). O que o modelo escreveu, o cartão e os
+    fatos da frente vão citados, como contexto não conferido, e o nome não vai no título do briefing. O que o
+    trabalho pode mandar para fora continua saindo só das palavras dele (`outward::granted`).
+  - **A mesma ordem não começa dois:** o trabalho guarda o trecho, e o mesmo, na mesma mensagem (ele repetiu, a
+    rede caiu, o leme reabriu), não abre outro enquanto aquele não acaba.
+  - **O que ela não vê:** o texto que ele colou sem aspas conta como dele. «Melhorar o leme» continua sempre
+    cartão.
 - **Na dúvida, cartão com Enter.** O leme nunca pede uma palavra certa nem explica esta conferência.
 - **O pedido que não começou é o cartão que espera** (a pasta fechada, uma falha do CLI), sem prazo e
   com os argumentos com que nasceu. **O núcleo nunca o começa sozinho:** ele só lembra ao modelo, a cada

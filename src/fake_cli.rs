@@ -507,6 +507,29 @@ fn worker_mode(args: &[String], all: &str) {
         );
         return;
     }
+    // Quem lê a ordem na conversa marcada (`order::his`): a resposta sai de marcas na mensagem.
+    if line.contains("Você confere, para o leme") {
+        append_line("leitor.txt", &line);
+        let said = line.split("<mensagem>").nth(1).unwrap_or_default();
+        let said = said.split("</mensagem>").next().unwrap_or_default();
+        if said.contains("SEM_LEITOR") {
+            out(
+                "{\"type\":\"result\",\"is_error\":true,\"total_cost_usd\":0.0,\"result\":\"falhou\"}",
+            );
+            return;
+        }
+        let repo = match said {
+            s if s.contains("loja") => "acme/loja",
+            s if s.contains("DUVIDA") => "duvida",
+            _ => "nao_dito",
+        };
+        let manda = !said.contains("NAO_MANDA");
+        let quantos = if said.contains("dois agentes") { 2 } else { 1 };
+        out(&format!(
+            "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.001,\"result\":\"{{\\\"manda\\\":{manda},\\\"repo\\\":\\\"{repo}\\\",\\\"quantos\\\":{quantos}}}\"}}"
+        ));
+        return;
+    }
     // O revisor: falta o que a entrega diz que não fez; a decisão é do operador.
     if line.contains("Você é o revisor do leme") {
         append_line("revisor.txt", &line);
