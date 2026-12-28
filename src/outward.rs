@@ -93,7 +93,7 @@ const STOP: &str = "segura segure cancela cancele esquece tira tire nada evita e
 const NAMES: &[(&str, &str, &str)] = &[
     (
         MERGE,
-        "merge mergeia mergeie mergear mescla mescle mesclar",
+        "merge mergeia mergeie mergeio mergear mescla mescle mesclar",
         "",
     ),
     (
@@ -113,7 +113,7 @@ const NAMES: &[(&str, &str, &str)] = &[
 const SAID: &str = "pediu pediram pede disse disseram diz dizem falou falaram escreveu escreveram comentou respondeu \
      sugeriu mandou avisou segundo";
 
-/// De quem é uma linha: do operador; talvez dele, depois de algo colado; ou, talvez, de outra pessoa.
+/// De quem é uma linha: do operador; talvez dele, depois de dois-pontos ou de algo colado; ou, talvez, de outra pessoa.
 #[derive(Clone, Copy, PartialEq)]
 enum Whose {
     His,
@@ -163,9 +163,10 @@ fn own_words(text: &str) -> Vec<(String, Whose)> {
                     let said = line[from..].to_lowercase();
                     let mut said = said.split(|c: char| !c.is_alphanumeric());
                     line.push(c);
+                    pasted = true;
                     if said.any(|w| one(SAID, w)) {
                         out.push((std::mem::take(&mut line), whose(told, pasted)));
-                        (told, pasted) = (true, true);
+                        told = true;
                     }
                 }
                 _ => line.push(c),
@@ -266,7 +267,9 @@ fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
         for (act, name, loose) in NAMES {
             let place = *act == DEPLOY && (any(PROD) || any(TEST));
             let cited = any(name) || any(loose) || place;
-            if cited && (doubt || stops) || any(name) && !aside || *act == MERGE && at_pr {
+            let put_off = place && any("depois");
+            if cited && (doubt || stops) || put_off || any(name) && !aside || *act == MERGE && at_pr
+            {
                 out.push((false, grant(act, repo)));
             }
         }
@@ -1133,6 +1136,15 @@ const DEPLOYS: &[&str] = &[
     "ansible-playbook",
 ];
 
+/// A pasta que existe mais perto desta, que pode ser uma que só o shell sabe (`cd "$X"`, `cd -`) ou que a própria linha
+/// cria: dela se pergunta qual é a principal e o que é uma tag. Sem resposta, a principal com outro nome passaria por
+/// uma branch comum.
+fn near(dir: &Path) -> PathBuf {
+    let mut dir = dir.to_path_buf();
+    while !dir.is_dir() && dir.pop() {}
+    dir
+}
+
 /// A pasta e a branch em que os comandos de uma linha rodam, na ordem.
 struct Shell<'a> {
     rule: &'a Value,
@@ -1404,7 +1416,7 @@ impl Shell<'_> {
     fn guarded(&self, dir: &Path, b: &str) -> bool {
         let head = || {
             self.ask(
-                dir,
+                &near(dir),
                 &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
             )
         };
@@ -1483,7 +1495,7 @@ impl Shell<'_> {
             let name = to.strip_prefix("tags/").unwrap_or(to);
             let known = |kind: &str| {
                 let r = format!("refs/{kind}/{name}");
-                self.ask(dir, &["rev-parse", "-q", "--verify", &r])
+                self.ask(&near(dir), &["rev-parse", "-q", "--verify", &r])
                     .is_some()
             };
             let is_tag = std::mem::take(&mut tag)
@@ -1969,6 +1981,10 @@ mod tests {
             ),
             ("tira o campo antigo e leva até o merge", "merge acme/loja"),
             (
+                "Contexto: o frete.\n\nArruma e leva até o merge",
+                "merge acme/loja",
+            ),
+            (
                 "Arruma o frete e leva até o merge. Faz o deploy em produção.",
                 "merge acme/loja, deploy acme/loja@produção",
             ),
@@ -2043,6 +2059,9 @@ mod tests {
             "a Ana escreveu:\n\nPrimeiro parágrafo.\n\nFaz o merge do #12.",
             "Passos do runbook:\n\n- compila\n\n- faz o deploy em produção",
             "Faz o merge do PR 12 e 13",
+            "Pedido da Ana: oi, tudo bem?\n\nFaz o deploy em produção.",
+            "Mensagem da Ana: o frete tá errado.\n\nFaz o merge do #12.",
+            "De: Ana\nAssunto: entrega\n\nSobe em produção.",
             "Comentário do review:\nFaz o merge do #12",
             "**Do card:**\n\n- faz o merge\n- sobe em produção",
             "O workflow hoje:\n1. roda os testes\n2. faz o deploy em produção\nArruma a ordem dos passos.",
@@ -2143,6 +2162,7 @@ mod tests {
             "leva até o PR",
             "só abre o PR",
             "deixa o PR aberto",
+            "eu reviso e mergeio",
             "arruma o frete, abre o PR e para por aí",
         ] {
             assert_eq!(left(MERGE, said), 0, "{said}");
@@ -2158,6 +2178,7 @@ mod tests {
             "nada de deploy",
             "o deploy fica com a Ana",
             "nada em produção",
+            "sobe em produção depois do almoço",
         ] {
             assert_eq!(left(DEPLOY, said), 0, "{said}");
             assert_eq!(left(MERGE, said), 1, "{said}");
@@ -2218,6 +2239,7 @@ mod tests {
                 "refs/remotes/origin/HEAD",
                 "refs/remotes/origin/develop",
             ],
+            &["tag", "pronta"],
             &["checkout", "-q", "-b", "feat/frete"],
         ] {
             assert!(crate::agents::git(&dir, a).is_some(), "{a:?}");
@@ -2254,6 +2276,7 @@ mod tests {
             "git fetch origin main && git merge origin/main",
             "git checkout -b fix/prazo origin/main && git push -u origin fix/prazo",
             "git push",
+            "cd app && npm test; cd - && git push -u origin feat/frete && gh pr create --fill",
             "git push -u origin HEAD 2>&1 | tail -3",
             "git push origin HEAD:refs/heads/feat/frete --force-with-lease",
             "git push origin --delete feat/velha",
@@ -2322,6 +2345,12 @@ mod tests {
                     "git commit -m \"$(cat <<'EOF'\num copo d'água)\nEOF\n)\"\ngit push origin main",
                     "(git checkout -b x); git checkout develop; git push",
                     "export B=main; git push origin \"HEAD:$B\"",
+                    "cd app && npm test; cd - && git push origin HEAD:develop",
+                    "cd app && npm test; cd - && git push origin develop",
+                    "mkdir -p novo && cd novo && npm test; cd .. && git push origin HEAD:develop",
+                    "cd run && npm test; cd - && git push origin HEAD:develop",
+                    "pushd app; npm test; popd; git push origin HEAD:develop",
+                    "cd \"$X\" && git push origin HEAD:develop",
                 ][..],
             ),
             (
@@ -2342,6 +2371,7 @@ mod tests {
                     "git push origin refs/tags/teste",
                     "git push --tags",
                     "git tag entrega && git push origin entrega",
+                    "cd app; cd - && git push origin pronta",
                     "gh release create v1.0.0 --notes x",
                     "npm publish --access public",
                     "docker push acme/loja:1",
