@@ -120,6 +120,10 @@ proposal: number | null,
  */
 rest: string | null, 
 /**
+ * O que esse botão diz quando o clique libera um bypass ou um comando. Sem ele, «Pedir o que falta».
+ */
+rest_label?: string | null, 
+/**
  * O fim (`ended_at`) que o operador deixou como está, em parte: se ele roda de novo, deixa de valer.
  */
 left: number | null, };

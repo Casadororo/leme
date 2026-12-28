@@ -843,7 +843,8 @@ se interpreta:
 | «…abre o PR e faz o merge» (ou «faz merge», «mergeia»), no fim da frase, depois de «e» ou vírgula | o mesmo, e nunca um PR citado |
 | «faz o merge do #12», «mergeia o PR #12» | o merge do #12, e só |
 | «sobe em homologação», «faz o deploy em produção», e nada mais na frase | o deploy naquele ambiente |
-| «não faz o merge» | nada: a permissão que havia sai |
+| «faz o merge com bypass», «pode dar bypass» (também «no #12»), «mergeia sem esperar aprovação» | o merge com `--admin`, e o merge comum |
+| «não faz o merge» | nada: a permissão que havia sai, também a do bypass |
 
 O número de um PR em outra frase não conta. Com «não», «sem», «se», «quando», «só», «antes», «mas», «depois que», «eu»,
 «meu», «espera a Ana» ou uma pergunta, a frase não libera nada. **Citar o merge ou o deploy de outro jeito tira a permissão que
@@ -861,11 +862,21 @@ de `src/outward.rs`.
 Duas sobras conhecidas. No fim da frase, uma descrição também libera o merge («Pedro revisa e faz o merge»), e o pior caso é
 entrar um PR do próprio trabalho. E uma frase colada sem aspas nem dois-pontos antes, igual à da lista, vale como dele.
 
+**O merge com bypass** (`gh pr merge --admin`) passa por cima das regras do repositório, e por isso tem permissão
+própria: a do merge comum não o libera. Era uma recusa sem liberação, e um PR pronto, faltando só a aprovação
+obrigatória, parava o trabalho mesmo quando o operador é o administrador e faz isso sempre. Agora, se ele disse
+na ordem ou numa resposta, roda direto; se não disse, o fim do trabalho troca o «Pedir o que falta» por «Fazer o
+merge com bypass de acme/loja#12 (sem a aprovação obrigatória)», e um clique conclui. O portão pergunta ao GitHub
+o que se pula (a aprovação, o check que falhou, o CI rodando), e a linha final repete: «entrou sem a aprovação
+obrigatória». Um «não faz bypass» na mensagem vence qualquer outra frase dela, e uma frase com «disse», «falou» ou
+parecido não libera bypass.
+
 **A recusa não para o trabalho.** Ela diz ao modelo, numa frase, para seguir com o resto, entregar e pôr em
 `falta` o que espera o operador. O portão guarda o que recusou, com o alvo. No fim, se algo do pedido ficou
 faltando, o leme mostra o que segurou, e «Pedir o que falta» leva a frase do próprio leme («Libero: o merge de
 acme/loja#12»), que libera aquilo e nada mais. Um canal do Slack aparece pelo nome, que vem da busca de
-canais que o próprio trabalho fez. O merge segurado vira também o cartão «Fazer merge».
+canais que o próprio trabalho fez. O merge segurado vira também o cartão «Fazer merge», ou «Fazer merge com
+bypass», e o cartão de um merge que o GitHub recusa só pela regra do repositório volta oferecendo o bypass.
 
 ![O trabalho em parte, com o que o leme segurou](trabalho-segurado.png)
 

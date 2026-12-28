@@ -6801,6 +6801,50 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// O GitHub recusa o merge pela regra do repositório: o cartão volta oferecendo o bypass, pedindo o nome de
+    /// novo, e só então o merge passa por cima da regra.
+    #[test]
+    fn a_merge_the_rule_refuses_comes_back_as_a_bypass_card() {
+        crate::merge::tests::use_fake_gh();
+        let cfg = crate::fronts::tests::config("cartao-bypass");
+        cfg.ensure_data_dir().unwrap();
+        let run = cfg.data_dir.join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(run.join("sem-aprovacao-12"), "").unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        actions::open_turn(&cfg, "pedidos", "mergeia o 12").unwrap();
+        let a = crate::merge::proposal(&cfg, "acme/loja#12").unwrap();
+        let id = actions::propose(&c, &cfg, "merge", &a, "", true).unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        let approve = |r: &mut Chat| {
+            read(r, id);
+            r.input(In::Decide {
+                id,
+                choice: Choice::Approve,
+                text: Some("acme/loja#12".into()),
+                enter: None,
+            })
+            .unwrap();
+            r.settle().unwrap();
+        };
+        approve(&mut r);
+        let outs: Vec<Out> = rx.try_iter().collect();
+        assert!(
+            outs.iter()
+                .any(|o| matches!(o, Out::Proposal { verb, warn: Some(w), .. }
+                if verb == "Fazer merge com bypass" && w.contains("regra do repositório"))),
+            "{outs:?}"
+        );
+        assert_eq!(r.pending, [id], "continua esperando o nome");
+        assert!(!run.join("gh-merge.txt").exists());
+        approve(&mut r);
+        assert_eq!(actions::get(&r.c, id).unwrap().status, "feita");
+        let merge = std::fs::read_to_string(run.join("gh-merge.txt")).unwrap();
+        assert!(merge.trim().ends_with("--admin"), "{merge}");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// Um cartão cancelado antes da escrita, que voltou a esperar, não vira «não sei se saiu» quando o
     /// núcleo fecha com ele esperando; um que só rodou (sem voltar) sim.
     #[test]

@@ -2111,7 +2111,10 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         wanted.push(Step {
             label: format!("Liberar {what}"),
             state: "falhou".into(),
-            note: Some(format!("não estava no seu pedido, e {} libera", button.to_lowercase())),
+            note: Some(format!(
+                "não estava no seu pedido, e {} libera",
+                button.to_lowercase()
+            )),
         });
     }
     if let Some(q) = d.and_then(|d| d.decisao.as_ref()) {
@@ -4520,6 +4523,67 @@ mod tests {
             let pode = contract::load(&path).unwrap().pode;
             assert_eq!(pode, outward::granted(want, "acme/loja"), "{text}");
         }
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Faltando só a aprovação, o trabalho termina com o botão do bypass. Um clique, ele faz o merge, e o fim
+    /// diz o que foi pulado.
+    #[test]
+    fn a_held_bypass_is_one_click_and_the_end_says_what_was_skipped() {
+        crate::merge::tests::use_fake_gh();
+        let (cfg, repo, path) = contract_job("bypass-no-fim");
+        std::fs::create_dir_all(cfg.data_dir.join("run")).unwrap();
+        std::fs::write(repo.join("sem-aprovacao-12"), "").unwrap();
+        std::fs::write(cfg.data_dir.join("run/sem-aprovacao-12"), "").unwrap();
+        let file = path.with_extension("portao.json");
+        let run = |cmd: &str| {
+            let rule = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            let input = json!({"command": cmd});
+            let call = json!({"tool_name": "Bash", "tool_input": input, "cwd": repo});
+            outward::gate(&file, &rule, &call)
+        };
+        tasks::edit(&path, |s| {
+            s.task.started_at = time::parse_iso_ms("2026-12-15T11:00:00Z").unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert!(run("gh pr merge 12 --admin --merge").is_err());
+        contract::edit(&path, |c| c.voltas = 99).unwrap();
+        let end = |turn: u32, state: &str| {
+            let said = "O PR é https://github.com/acme/loja/pull/12.";
+            let d = json!({"resposta": said, "itens": [{"id": 1, "estado": "feito", "prova": "x"},
+                {"id": 2, "estado": state, "falta": "espera a liberação do operador", "prova": "x"}]});
+            contract::deliver(&path, turn, &d).unwrap();
+            let now = time::now_ms() + i64::from(turn);
+            let mut last = Last::default();
+            for end in follow(&cfg, &[ended(&repo, "Entreguei.")], &mut last, now) {
+                end.join().unwrap();
+            }
+            tasks::load(&path).unwrap()
+        };
+        let s = end(1, "nao_feito");
+        assert_eq!(s.task.state, tasks::OPEN);
+        let button = "Fazer o merge com bypass de acme/loja#12 (sem a aprovação obrigatória).";
+        assert_eq!(tasks::rest_label(&cfg, &s).as_deref(), Some(button));
+        let ask = tasks::rest(&cfg, &s).unwrap();
+        assert!(ask.ends_with(button), "{ask}");
+        // O cartão da conversa principal já vem com o bypass.
+        let c = db::open(&cfg.db_path()).unwrap();
+        let cards = crate::actions::from_jobs(&c).unwrap();
+        let card = crate::actions::get(&c, cards[0].0).unwrap();
+        assert_eq!(card.args["bypass"], true, "{}", card.args);
+        std::fs::remove_file(&file).unwrap();
+        resume(&cfg, &path, &ask, Some(&ask)).unwrap();
+        assert!(crate::actions::from_jobs(&c).unwrap().is_empty());
+        assert_eq!(run("gh pr merge 12 --admin --merge"), Ok(()));
+        assert!(run("gh pr merge 13 --admin").is_err());
+        std::fs::write(cfg.data_dir.join("run/merged-12"), "").unwrap();
+        let s = end(contract::load(&path).unwrap().vez, "feito");
+        let line = "acme/loja#12 entrou sem a aprovação obrigatória.";
+        let text = s.task.text.clone().unwrap();
+        assert!(text.contains(line), "{text}");
+        let summary = s.task.summary.clone().unwrap();
+        assert!(summary.contains(line), "{summary}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

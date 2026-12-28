@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import fs from 'node:fs'
-import { asks, closed, demoDir, is, launch, openRow, removeDir, row, say, stuck, tell } from './app'
+import { asks, BYPASS, closed, demoDir, gateLog, holdBypass, is, launch, openRow, removeDir, row, say, stuck, tell } from './app'
 
 const block = '[data-testid^="bloco-trabalho:"]'
 
@@ -179,6 +179,27 @@ test('o pedido conferido: o leme devolve o que falta e só então traz o resulta
     await expect(sheet.locator('header p')).toHaveText(/levou .*, pronto em parte/)
   } finally {
     await close()
+  }
+})
+
+test('o trabalho que só espera a aprovação: o botão diz o bypass, e um clique manda o trabalho seguir', async () => {
+  test.setTimeout(120_000)
+  const demo = demoDir()
+  const { page, close } = await launch({ demo })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await say(page, 'começa um trabalho para a conferência do fechamento')
+    holdBypass(demo, await gateLog(demo))
+    const job = row(page, 'trabalho')
+    await is(job, 'pronto em parte', 45_000)
+    const result = page.locator(block)
+    await expect(result.getByRole('button', { name: 'Pedir o que falta' })).toHaveCount(0)
+    await result.getByRole('button', { name: BYPASS }).click()
+    await expect(result.getByRole('button', { name: BYPASS })).toHaveCount(0)
+    await is(job, 'rodando', 15_000)
+  } finally {
+    await close()
+    await removeDir(demo)
   }
 })
 

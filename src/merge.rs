@@ -388,6 +388,62 @@ pub mod tests {
         assert_eq!(state(&json!({"state": "CLOSED"})), "fechado");
     }
 
+    /// O que o bypass pula, em meia linha, e o que conta como recusa só pela regra do repositório.
+    #[test]
+    fn says_what_a_bypass_skips() {
+        let red = json!({"name": "lint`\n", "status": "COMPLETED", "conclusion": "FAILURE"});
+        for (v, want) in [
+            (
+                json!({"reviewDecision": "REVIEW_REQUIRED"}),
+                "sem a aprovação obrigatória",
+            ),
+            (
+                json!({"reviewDecision": "REVIEW_REQUIRED", "statusCheckRollup": [red]}),
+                "sem a aprovação obrigatória e com o check lint falhando",
+            ),
+            (
+                json!({"statusCheckRollup": [{"status": "QUEUED"}]}),
+                "com o CI ainda rodando",
+            ),
+            (json!({}), "passando pelas regras do repositório"),
+        ] {
+            assert_eq!(skipped(&v), want);
+        }
+        assert!(only_the_rule(
+            "o gh recusou: GraphQL: At least 1 approving review is required"
+        ));
+        assert!(!only_the_rule(
+            "the merge commit cannot be cleanly created; use the `--admin` flag"
+        ));
+        assert!(!only_the_rule("connection reset by peer"));
+    }
+
+    /// A regra do repositório não é falha: o cartão volta oferecendo o bypass, e só ele leva o `--admin`.
+    #[test]
+    fn a_rule_refusal_offers_the_bypass() {
+        use_fake_gh();
+        let cfg = config("bypass");
+        cfg.ensure_data_dir().unwrap();
+        let run_dir = cfg.data_dir.join("run");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        std::fs::write(run_dir.join("sem-aprovacao-12"), "").unwrap();
+        let p = proposal(&cfg, "acme/loja#12").unwrap();
+        let err = run(&cfg, &p).map(|d| d.said).unwrap_err();
+        assert!(matches!(err.downcast_ref(), Some(Halt::Stale(_))), "{err}");
+        assert!(!run_dir.join("gh-merge.txt").exists());
+        let done = run(&cfg, &with_bypass(&p)).unwrap();
+        assert_eq!(
+            done.said,
+            "acme/loja#12 mergeado com bypass: entrou sem a aprovação obrigatória"
+        );
+        let merge = std::fs::read_to_string(run_dir.join("gh-merge.txt")).unwrap();
+        assert_eq!(
+            merge.trim(),
+            "pr merge 12 --repo acme/loja --merge --match-head-commit abc1234def --admin"
+        );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     #[test]
     fn parses_the_pr_reference() {
         assert_eq!(parse("acme/loja#12"), Some(("acme/loja".into(), 12)));
