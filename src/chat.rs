@@ -3900,10 +3900,10 @@ impl<'a> Chat<'a> {
             let stuck = agents::unborn(&s);
             let rest = tasks::rest(cfg, &s);
             let label = rest.as_ref().and_then(|_| tasks::rest_label(cfg, &s));
-            let s_next = tasks::waiting_stage(cfg, &s);
+            let (s_next, note) = (tasks::waiting_stage(cfg, &s), tasks::stage_note(cfg, &s));
             let mut t = s.task;
             (t.rest, t.rest_label) = (rest, label);
-            t.next = s_next;
+            (t.next, t.next_note) = (s_next, note);
             if t.ended_at.is_some_and(|e| now - e > tasks::SHOWN_MS) {
                 continue;
             }

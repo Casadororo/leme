@@ -180,6 +180,9 @@ pub struct Task {
     /// A próxima etapa do pedido, que espera o clique dele (`In::Next`). Sem ela, não há o botão.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
+    /// O que o clique nesse botão leva junto: a pergunta da etapa e até onde o trabalho vai.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_note: Option<String>,
     /// O fim (`ended_at`) que o operador deixou como está, em parte: se ele roda de novo, deixa de valer.
     #[serde(default)]
     #[cfg_attr(test, ts(type = "number | null"))]
@@ -642,6 +645,24 @@ pub fn waiting_stage(cfg: &Config, s: &Saved) -> Option<String> {
     let c = crate::contract::load(&path(cfg, &t.id)).ok()?;
     let first = c.seguir.is_object().then(|| c.later())?.into_iter().next();
     first.map(|w| w.label)
+}
+
+/// O que o clique na próxima etapa leva além do texto dela, dito junto do botão.
+pub fn stage_note(cfg: &Config, s: &Saved) -> Option<String> {
+    waiting_stage(cfg, s)?;
+    let c = crate::contract::load(&path(cfg, &s.task.id)).ok()?;
+    let ask = c.depois[0]["pergunta"]
+        .as_str()
+        .map(|q| format!("Antes, você decide: {q}"));
+    let merge = (!crate::agents::passes(&c).is_empty()).then(|| "Vai até o merge.".to_string());
+    Some(
+        [ask, merge]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · "),
+    )
+    .filter(|n| !n.is_empty())
 }
 
 /// O que o botão de [`rest`] diz (`outward::button`).

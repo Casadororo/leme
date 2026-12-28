@@ -1830,7 +1830,8 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                     &exe,
                     "comecar_trabalho",
                     json!({"repo":"acme/loja","nome":"prazo de entrega","briefing":"Realize a proposta do prazo de entrega.","ordem":"começa um trabalho","motivo":"o operador pediu",
-                        "itens":[{"texto":STAGED,"conferir":"o teste passa"}]}),
+                        "itens":[{"texto":STAGED,"conferir":"o teste passa"},
+                            {"texto":"Mostrar o prazo de entrega no resumo do pedido","depois":true,"pergunta":"em dias úteis ou corridos?"}]}),
                 );
                 say(n, "Comecei o trabalho do prazo de entrega na acme/loja.");
             } else if line.contains("fechamento") {

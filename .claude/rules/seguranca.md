@@ -173,8 +173,12 @@ núcleo, com teste.
     que o modelo não alcança): a escrita numa conversa com texto de outras pessoas, a que o próprio trabalho
     declarou (`etapas` na entrega) e a que já ficou esperando uma vez. O botão leva o texto inteiro da etapa, o
     núcleo só aceita o clique sobre o texto que está esperando, e a etapa é uma linha, sem caractere invisível.
-    O clique começa só ela; a permissão não vem do texto. Numa melhoria do leme, o clique vale pelo cartão:
-    a trava dela é armada como em todo começo.
+    O clique começa só ela; a permissão não vem do texto, e o botão avisa quando ela leva o merge.
+  - **O clique só vale para o que ele leu:** o «como se confere» de uma etapa que esperou o clique não vai ao
+    trabalho novo, e a pergunta dela aparece junto do botão antes de ir ao briefing. A etapa e a pergunta que o
+    modelo escreve têm até 300 letras; acima disso, o pedido volta a ele.
+  - Numa melhoria do leme, o clique vale pelo cartão: a frase da trava é só a do cartão mais o texto da etapa,
+    e o que ele disse na conversa do trabalho anterior conta como dito ao trabalho e não sai.
   - Fica aberto: um «não» dito na conversa principal, que o modelo não repassar ao trabalho com
     `dizer_ao_trabalho`, não segura a etapa que começa sozinha.
 - **Turno contaminado:** se entrou texto de terceiros no turno (Slack, a web que o aprofundar leu,

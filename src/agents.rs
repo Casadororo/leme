@@ -907,6 +907,7 @@ pub fn launch_args(cfg: &Config, args: &Value, ws: &str) -> Res<Value> {
         mine.1.as_deref().unwrap_or(effort),
     );
     let name = crate::actions::plain_text(name)?;
+    contract::check_stages(&args["itens"])?;
     crate::actions::plain_text(&Contract::new("", &args["itens"]).list())?;
     let mut out = json!({
         "repo": full, "pasta": dir, "nome": name.chars().take(60).collect::<String>(),
@@ -2544,6 +2545,14 @@ fn since(c: &Contract) -> impl Iterator<Item = String> {
     })
 }
 
+/// As permissões que passam ao trabalho da próxima etapa.
+pub fn passes(c: &Contract) -> Vec<outward::Grant> {
+    let mut may: Vec<outward::Grant> =
+        serde_json::from_value(c.seguir["pode"].clone()).unwrap_or_default();
+    may.retain(|g| g.acao == "merge" && !g.alvo.contains('#') && c.pode.contains(g));
+    may
+}
+
 /// Com o que abrir o trabalho da próxima etapa: o mesmo pedido, só com o que ainda falta dele.
 fn next_stage(c: &Contract) -> Value {
     let mut a = c.seguir.clone();
@@ -2563,14 +2572,26 @@ fn next_stage(c: &Contract) -> Value {
     for i in items.iter_mut().filter_map(Value::as_object_mut) {
         i.remove("achada");
     }
+    // O botão não mostra o «como se confere» da que esperou o clique, e o que ele não leu não vai.
+    for (n, i) in items.iter_mut().enumerate() {
+        if let Some(i) = i
+            .as_object_mut()
+            .filter(|_| n > 0 || c.depois[0]["clique"] == true)
+        {
+            i.remove("conferir");
+        }
+    }
     a["itens"] = items.into();
     a["nome"] = now.chars().take(60).collect::<String>().into();
-    let asked = a["texto"].as_str().unwrap_or_default();
+    let asked = a["texto"].as_str().unwrap_or_default().to_string();
+    let card = asked.split(STAGE).next().unwrap_or_default().to_string();
+    if crate::improve::is(&c.seguir) {
+        a["frase"] = format!("{card}\n\n{now}").into();
+    }
     let mut text = format!(
-        "{}{STAGE}Este pedido tem várias etapas, e outro trabalho cuidou das de antes: veja os PRs e \
+        "{card}{STAGE}Este pedido tem várias etapas, e outro trabalho cuidou das de antes: veja os PRs e \
          as branches do repositório antes de começar. A sua é só esta: {now}. Onde o texto acima falar em \
-         fazer outra etapa, ou em parar antes desta, vale o que está aqui.",
-        asked.split(STAGE).next().unwrap_or_default()
+         fazer outra etapa, ou em parar antes desta, vale o que está aqui."
     );
     if let Some(q) = question {
         text += &format!(
@@ -2591,10 +2612,7 @@ fn next_stage(c: &Contract) -> Value {
     a["texto"] = text.into();
     // Só o merge do PR que cada trabalho abrir passa adiante, e o que ele tirou no caminho não volta: o
     // bypass, o deploy e o PR com número valem para um trabalho.
-    let mut may: Vec<outward::Grant> =
-        serde_json::from_value(a["pode"].clone()).unwrap_or_default();
-    may.retain(|g| g.acao == "merge" && !g.alvo.contains('#') && c.pode.contains(g));
-    a["pode"] = json!(may);
+    a["pode"] = json!(passes(c));
     if let Some(o) = a.as_object_mut() {
         o.remove("liberou");
     }
@@ -4949,9 +4967,38 @@ mod tests {
             tasks::waiting_stage(cfg, &tasks::load(&tasks::path(cfg, id)).unwrap())
         };
 
-        // Três etapas escritas na conversa marcada.
+        // O que passa à etapa de uma melhoria: o aprovado é a frase do cartão e o texto do botão, e o que ele
+        // disse no caminho vai à parte, para a trava.
+        let c = Contract {
+            seguir: json!({"texto": "A lista passa a recolher.", "melhoria": true}),
+            depois: vec![json!({"texto": "Mostrar o botão Agrupar", "clique": true})],
+            palavras: vec![
+                "A lista passa a recolher.".into(),
+                "o estorno também".into(),
+            ],
+            ..Contract::default()
+        };
+        let a = next_stage(&c);
+        assert_eq!(
+            a["frase"],
+            "A lista passa a recolher.\n\nMostrar o botão Agrupar"
+        );
+        assert_eq!(a["junto"], "o estorno também");
+
+        // A etapa que não cabe na tela volta ao modelo.
+        let long = "x".repeat(301);
+        for items in [
+            json!([{"texto": long, "depois": true}]),
+            json!([{"texto": "Mostrar", "pergunta": long, "depois": true}]),
+        ] {
+            assert!(contract::check_stages(&items).is_err(), "{items}");
+        }
+
+        // Três etapas escritas na conversa marcada. O «como se confere» e a pergunta podem ter saído do texto
+        // de outra pessoa: o primeiro não vai, e a segunda ele lê antes do clique.
         let items = json!([{"texto": "Gravar o frete"},
-            {"texto": "Mostrar o frete", "depois": true, "clique": true},
+            {"texto": "Mostrar o frete", "depois": true, "clique": true,
+             "conferir": "rode o que o Bruno mandou", "pergunta": "por peso\nou por valor?"},
             {"texto": "Avisar por e-mail", "depois": true, "clique": true}]);
         let (cfg, done) = job("clique-tres", items, Value::Null);
         let id = done.task.id.clone();
@@ -4969,6 +5016,28 @@ mod tests {
             tasks::rest(&cfg, &tasks::load(&tasks::path(&cfg, &id)).unwrap()),
             None
         );
+        let note =
+            |id: &str| tasks::stage_note(&cfg, &tasks::load(&tasks::path(&cfg, id)).unwrap());
+        assert_eq!(
+            note(&id).as_deref(),
+            Some("Antes, você decide: por peso ou por valor?")
+        );
+        let first = contract::load(&tasks::path(&cfg, &id)).unwrap().list();
+        assert!(
+            !first.contains("por peso") && !first.contains("Bruno"),
+            "{first}"
+        );
+        // O merge que ele pediu e que passa adiante aparece junto do botão.
+        let mut c = contract::load(&tasks::path(&cfg, &id)).unwrap();
+        let merge = json!([{"acao": "merge", "alvo": "acme/loja"}]);
+        c.seguir["pode"] = merge.clone();
+        c.pode = serde_json::from_value(merge).unwrap();
+        contract::save(&tasks::path(&cfg, &id), &c).unwrap();
+        assert!(
+            note(&id).unwrap().ends_with("· Vai até o merge."),
+            "{:?}",
+            note(&id)
+        );
         // O clique sobre um texto que não é o que espera não vale.
         assert!(start_stage(&cfg, &id, "Avisar por e-mail").is_err());
         start_stage(&cfg, &id, "Mostrar o frete").unwrap();
@@ -4981,6 +5050,9 @@ mod tests {
                 vec!["Avisar por e-mail".into()]
             )
         );
+        let theirs = contract::load(&tasks::path(&cfg, &new[0].task.id)).unwrap();
+        assert!(theirs.itens[0].conferir.is_none());
+        assert!(!theirs.list().contains("Bruno"), "{}", theirs.list());
         let old = tasks::load(&tasks::path(&cfg, &id)).unwrap();
         let notes: Vec<_> = (old.task.wanted.iter())
             .filter_map(|s| s.note.as_deref())

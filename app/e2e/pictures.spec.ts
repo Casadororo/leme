@@ -351,7 +351,7 @@ scene('o trabalho conferido: o resultado em parte, com o que ficou de fora', asy
 })
 
 scene('a proposta em três partes: a próxima etapa no botão, que começa só ela', async ({ page, take }) => {
-  await say(page, 'começa um trabalho para a proposta do prazo de entrega')
+  await say(page, 'começa um trabalho para a proposta do prazo de entrega e leva até o merge')
   const next = page.getByRole('button', { name: 'Começar a próxima: Mostrar o prazo de entrega no resumo do pedido' })
   await expect(next).toBeVisible({ timeout: 45_000 })
   await take('trabalho-proxima-etapa')

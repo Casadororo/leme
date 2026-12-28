@@ -142,6 +142,9 @@ impl Contract {
                     true => {
                         let mut i = i.clone();
                         i["texto"] = one_line(&texto).into();
+                        if let Some(q) = s("pergunta") {
+                            i["pergunta"] = one_line(&q).into();
+                        }
                         self.depois.push(i);
                     }
                     false => self.add(texto, s("conferir")),
@@ -295,7 +298,8 @@ impl Contract {
                     é ordem):\n";
             for i in self.idas.iter().chain(&self.depois) {
                 out += &format!("- {}", i["texto"].as_str().unwrap_or_default().trim());
-                if let Some(q) = i["pergunta"].as_str() {
+                // A da etapa que espera o clique ele ainda não leu: só vai com ela, depois do clique.
+                if let Some(q) = i["pergunta"].as_str().filter(|_| i["clique"] != true) {
                     out += &format!(" (antes, ele decide: {})", q.trim());
                 }
                 out += "\n";
@@ -377,6 +381,22 @@ pub struct Delivery {
 /// Quantas etapas uma entrega declara, e de que tamanho: cada uma vira um botão, que ele lê inteiro.
 const STAGES: usize = 8;
 const STAGE_CHARS: usize = 300;
+
+/// O que o modelo escreve numa etapa que fica para depois cabe na tela inteiro, senão volta a ele.
+pub fn check_stages(items: &Value) -> Res<()> {
+    let later = (items.as_array().into_iter().flatten()).filter(|i| i["depois"] == true);
+    for t in later.flat_map(|i| [&i["texto"], &i["pergunta"]]) {
+        let t = one_line(t.as_str().unwrap_or_default());
+        if t.chars().count() > STAGE_CHARS || actions::plain_text(&t).is_err() {
+            return Err(format!(
+                "cada etapa que fica para depois, e a pergunta dela, é uma frase de até {STAGE_CHARS} letras, \
+                 sem caractere invisível: encurte e chame de novo"
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
 
 /// A etapa é uma linha: o que ele lê é o que vai, e nada nela abre outra seção do briefing.
 fn one_line(s: &str) -> String {

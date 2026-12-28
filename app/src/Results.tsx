@@ -102,6 +102,7 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
               </button>
             )}
             {/* O texto da etapa vai inteiro no botão: o clique sobre o que se leu é a ordem. */}
+            {t.next_note && <span className="dim antes">{t.next_note}</span>}
             {t.next && (
               <button
                 className={t.rest ? 'etapa' : 'primary'}
