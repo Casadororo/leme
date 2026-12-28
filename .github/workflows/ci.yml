@@ -65,8 +65,8 @@ jobs:
           key: dicionarios-${{ runner.os }}-${{ hashFiles('app/e2e/dicionarios.ts') }}
       - run: npm --prefix app ci --ignore-scripts
       - run: npm --prefix app run typecheck
-      # A part takes about 6 minutes. One that hangs is stopped before the job's limit, which loses the log:
-      # Playwright stops first and names the test.
+      # A part takes about 6 minutes. A job that hits its own limit loses its log, so a hung one is stopped before:
+      # first by Playwright, then by the step. The log ends at the last test that finished.
       - run: env -u DISPLAY -u WAYLAND_DISPLAY npm --prefix app run test:e2e -- --shard=${{ matrix.part }}/4 --global-timeout=720000
         timeout-minutes: 15
 
