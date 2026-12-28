@@ -71,6 +71,12 @@ pub struct Contract {
     pub pronta: bool,
     /// Um impedimento que passa sozinho: até quando, e o que impede.
     pub espera: Option<Hold>,
+    /// O repositório do trabalho e quando ele começou: é por eles que o portão sabe qual PR é dele.
+    pub repo: String,
+    pub desde: i64,
+    /// O que o operador liberou para este trabalho, e o que o portão segurou na última vez (`outward`).
+    pub pode: Vec<crate::outward::Grant>,
+    pub seguro: Vec<crate::outward::Grant>,
 }
 
 /// Até quando o leme espera antes de acordar o agente, e por quê. Fica no disco: fechar o app não a
@@ -138,6 +144,7 @@ impl Contract {
         self.espera = None;
         if let Some(w) = words {
             self.palavras.push(w.trim().to_string());
+            crate::outward::hear(self, w);
             (self.voltas, self.esperas, self.sinal) = (0, 0, None);
         }
     }
@@ -340,9 +347,19 @@ pub fn session_args(cfg: &Config, task: &Path, off: &[String]) -> Res<Vec<String
     );
     let server = json!({"mcpServers": {SERVER: {"type": "stdio", "command": exe,
         "args": ["contrato", "servir", task]}}});
+    // As travas vêm sozinhas num arquivo, para a sessão que o trabalho abrir, e com a cobrança da entrega
+    // no dele. O CLI relê os dois quando a sessão acorda (medido no 2.1.358).
+    let gate = task.with_extension("portao.json");
+    platform::replace(&gate, &crate::outward::rule(cfg, task)?.to_string(), false)?;
+    let mut rules = crate::outward::settings(&exe, &gate)?;
+    platform::replace(
+        &task.with_extension("trava.json"),
+        &rules.to_string(),
+        false,
+    )?;
     let hook = json!({"type": "command", "timeout": 30,
         "command": platform::hook_command(&exe, "contrato cobrar", task)});
-    let mut rules = json!({"hooks": {"Stop": [{"hooks": [hook]}]}});
+    rules["hooks"]["Stop"] = json!([{"hooks": [hook]}]);
     if !off.is_empty() {
         rules["disabledMcpjsonServers"] = json!(off);
     }
@@ -563,7 +580,8 @@ fora_dos_itens, copie literalmente o trecho das palavras do operador que nenhum 
 para outro trabalho (abaixo) não conta, nem uma pergunta ou um comentário dele no meio do trabalho. Quando \
 duas falas dele se contradizem, vale a mais nova. A saída: completo (todos confirmados, ou só detalhe sem prova \
 possível), volta (o agente consegue fazer o que falta, dentro do que o operador já pediu), operador \
-(falta uma decisão, uma credencial ou uma autorização que é só dele). Em operador, escreva a pergunta \
+(falta uma decisão, uma credencial ou uma autorização que é só dele). O que o «portão do leme» recusou nos \
+comandos espera a liberação do operador: o estado é falta e a saída é operador, sem pergunta. Em operador, escreva a pergunta \
 para quem não viu o trabalho, com a sua recomendação e o efeito de cada opção. Não reprove por gosto, \
 estilo ou melhoria que ninguém pediu. Você só lê.";
 
@@ -844,6 +862,9 @@ pub fn forget(task: &Path) {
         "contrato.trava",
         "mcp.json",
         "ajustes.json",
+        "portao.json",
+        "portao.log",
+        "trava.json",
     ] {
         let _ = std::fs::remove_file(task.with_extension(ext));
     }

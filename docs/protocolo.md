@@ -132,6 +132,10 @@ o agente não tem como resolver. As saídas:
   revisor viu.
 - **você**: falta uma decisão, uma credencial ou uma autorização.
 
+O merge, o deploy, a mensagem e o que mais sai para outras pessoas só rodam com a sua autorização (`pode`, no
+pedido: a ação e o alvo, tirados das suas palavras). O que o núcleo recusou chega como `falta`, sem pergunta, e
+«Pedir o que falta» libera só aquilo (`desenho.md`, «As travas de um trabalho»).
+
 **A volta não amplia nada.** Ela sai em nome do leme, num texto fixo que repete os itens já pedidos, diz
 que não é autorização nova e não aprova nada por você. O que o revisor viu vai como citação, e não como
 ordem. As permissões da sessão são as mesmas.

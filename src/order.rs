@@ -200,8 +200,8 @@ fn stops(said: &[(String, usize)]) -> bool {
                 || said.last().is_some_and(|w| w.0 == "depois"))
 }
 
-const NO: &[&str] = &["não", "nao", "nem", "nunca"];
-const WAIT: &[&str] = &["espera", "espere", "aguarda", "aguarde"];
+pub const NO: &[&str] = &["não", "nao", "nem", "nunca"];
+pub const WAIT: &[&str] = &["espera", "espere", "aguarda", "aguarde"];
 const DROP: &[&str] = &[
     "cancela", "cancele", "esquece", "esqueça", "esqueca", "deixa", "para", "pare",
 ];

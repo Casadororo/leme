@@ -294,6 +294,19 @@ scene('o trabalho conferido: o resultado em parte, com o que ficou de fora', asy
   await take('trabalho-em-parte')
 })
 
+scene('o trabalho em parte, com o que o leme segurou e um clique libera', async ({ page, demo, take }) => {
+  await say(page, 'começa um trabalho para a conferência do fechamento')
+  const dir = path.join(demo, 'data/tarefas')
+  const log = () => fs.existsSync(dir) && fs.readdirSync(dir).find((f) => f.endsWith('.portao.log'))
+  await expect.poll(log, { timeout: 20_000 }).toBeTruthy()
+  // A recusa do portão, como ele a grava quando o trabalho tenta.
+  const held = { vez: 1, tool: 'Bash', falta: { acao: 'deploy', alvo: 'acme/loja@homologação' }, erro: '' }
+  fs.appendFileSync(path.join(dir, log() as string), JSON.stringify(held) + '\n')
+  await is(row(page, 'trabalho'), 'pronto em parte', 45_000)
+  await expect(page.getByText('Liberar o deploy de acme/loja em homologação')).toBeVisible()
+  await take('trabalho-segurado')
+})
+
 scene('a pergunta no fim de uma mensagem longa', async ({ page, demo, take }) => {
   seedLongAsk(demo)
   await expect(asks(page)).toHaveCount(1, { timeout: 20_000 })

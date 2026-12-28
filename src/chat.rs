@@ -3896,6 +3896,12 @@ impl<'a> Chat<'a> {
         for id in gone {
             self.out(Out::TaskGone { id });
         }
+        // O merge que ficou de fora de um trabalho que acabou.
+        for (id, _) in actions::from_jobs(&self.c)? {
+            if !self.pending.contains(&id) {
+                self.wait(id)?;
+            }
+        }
         self.beside();
         self.talk();
         Ok(())
