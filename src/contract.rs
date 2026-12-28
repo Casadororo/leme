@@ -214,7 +214,8 @@ impl Contract {
                     .iter()
                     .any(|w| line.starts_with(w))
         };
-        let only_asks = (new.replace(". ", ".\n").replace("! ", "!\n").lines())
+        let lines = new.replace(". ", ".\n").replace("! ", "!\n");
+        let only_asks = (lines.replace("? ", "?\n").lines())
             .filter(|l| !l.trim().is_empty())
             .all(asked_why);
         let cited = |s: &Step| {
@@ -1327,6 +1328,12 @@ mod tests {
         c.turn(Some("Consegue rodar a conferência na base agora?"));
         c.take_new();
         assert_eq!(c.list(), format!("8. {out}\n"));
+        c.close(&[step(out, "falhou")]);
+        c.turn(Some(
+            "Por que não rodou a conferência na base? Consegue rodar agora?",
+        ));
+        c.take_new();
+        assert_eq!(c.list(), format!("9. {out}\n"));
     }
 
     /// O fim é segurado duas vezes e depois solto; com um comando ainda rodando ou com a entrega feita,
