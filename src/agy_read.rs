@@ -612,6 +612,8 @@ fn names_of(dir: &str, opts: &[String], paths: &[String]) -> Res<Vec<String>> {
         dir,
         "log",
         "--follow",
+        // O commit que mudou o nome antes dos mais antigos, também com datas iguais em vários ramos.
+        "--topo-order",
         "--format=",
         "--name-only",
         "-z",
