@@ -311,6 +311,7 @@ test('três cartões: o que chega na hora do Enter não é aprovado, e cada tecl
     await say(page, 'e')
     await expect(card(3).getByLabel('texto da proposta')).toBeFocused()
     await card(3).getByRole('button', { name: 'Descartar' }).click()
+    await reads(page) // o cartão mudou: no intervalo depois disso, o «x» não decide
     await say(page, 'x')
     await expect(card(3).getByTestId('decisao')).toContainText('recusado')
   } finally {

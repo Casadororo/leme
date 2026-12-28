@@ -308,11 +308,18 @@ pub fn ask(cfg: &Config, quote: &str) -> Res<String> {
         );
     }
     let (repo, _) = improve::repo(cfg).ok_or("o repositório do leme não está entre as pastas")?;
-    if let Some(s) = going(cfg).first() {
-        return Ok(format!(
-            "A {} ainda está saindo, e outra só depois dela; a barra mostra como ela vai.",
-            s.task.title.to_lowercase()
-        ));
+    for s in going(cfg) {
+        // A que só espera o Windows já saiu: não segura o pedido.
+        let release = find(
+            cfg,
+            &format!("repos/{repo}/releases/tags/v{}", version_of(&s)),
+        )?;
+        if !out(release.as_ref()).0 {
+            return Ok(format!(
+                "A {} ainda está saindo, e outra só depois dela; a barra mostra como ela vai.",
+                s.task.title.to_lowercase()
+            ));
+        }
     }
     let news = News::read(cfg, repo)?;
     if news.changes.is_empty() {
@@ -956,12 +963,31 @@ enum Stage {
     Failed(String, Option<String>),
 }
 
+/// O número da versão que a tarefa acompanha.
+fn version_of(s: &Saved) -> &str {
+    s.task.title.rsplit(' ').next().unwrap_or_default()
+}
+
+/// O que a release já tem: o pacote do Linux (com o arquivo que a atualização lê) e o do Windows, cujo arquivo entra
+/// por último.
+fn out(release: Option<&Value>) -> (bool, bool) {
+    let all = release.and_then(|r| r["assets"].as_array());
+    let has = |end: &str| {
+        let mut all = all.into_iter().flatten();
+        all.any(|a| a["name"].as_str().is_some_and(|n| n.ends_with(end)))
+    };
+    (
+        has(".AppImage") && has("latest-linux.yml"),
+        has("latest.yml"),
+    )
+}
+
 /// Confere no GitHub como vai a versão e grava na tarefa o andamento ou o fim. O estado todo está lá: fechar o leme no
 /// meio não perde nada.
 ///
 /// Devolve se ela ainda segura a próxima: só enquanto o Linux não saiu.
 fn follow(cfg: &Config, repo: &str, s: &Saved) -> Res<bool> {
-    let version = s.task.title.rsplit(' ').next().unwrap_or_default();
+    let version = version_of(s);
     let age = time::now_ms() - s.task.started_at;
     // Sem o GitHub não se sabe de nada: a linha diz isso, e a versão continua sendo acompanhada.
     let stage = stage(cfg, repo, version, age)
@@ -998,15 +1024,8 @@ fn stage(cfg: &Config, repo: &str, version: &str, age: i64) -> Res<Stage> {
     const AGAIN: &str = "Ninguém recebeu nada. Com o problema resolvido na main, peça «publica a versão nova»: ela sai com o \
          número seguinte.";
     let release = find(cfg, &format!("repos/{repo}/releases/tags/v{version}"))?;
-    let has = |end: &str| {
-        let all = release.as_ref().and_then(|r| r["assets"].as_array());
-        all.into_iter()
-            .flatten()
-            .any(|a| a["name"].as_str().is_some_and(|n| n.ends_with(end)))
-    };
-    // O pacote e o arquivo que a atualização lê. O do Windows entra por último.
-    let linux_out = has(".AppImage") && has("latest-linux.yml");
-    if linux_out && has("latest.yml") {
+    let (linux_out, windows_out) = out(release.as_ref());
+    if linux_out && windows_out {
         return Ok(Stage::Ready(format!(
             "A versão {version} está pronta, com o pacote do Windows"
         )));
@@ -1487,14 +1506,9 @@ mod tests {
         ];
         put(&cfg, "releases/tags/v0.8.0", json!({"assets": linux}));
         run("in_progress", "", 1);
-        remember(&cfg, |s| {
-            s.pedido = Some(Ask {
-                at: time::now_ms(),
-                de: None,
-                ws: "geral".into(),
-            })
-        })
-        .unwrap();
+        say(&cfg, "publica a versão nova");
+        let answer = ask(&cfg, "publica a versão nova").unwrap();
+        assert!(answer.contains("cartão"), "{answer}");
         pass(&cfg);
         assert_eq!(
             state().as_deref(),

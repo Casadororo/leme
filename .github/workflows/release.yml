@@ -94,8 +94,9 @@ jobs:
           sha256sum -c <<<"$SUMS"
           chmod +x leme-*.AppImage
           ./leme-*.AppImage --appimage-extract > /dev/null
+      # --fully-parallel: the parts split test by test (one file at a time they ran from 2 to 4 minutes). One worker still.
       - name: The packaged app opens and talks
-        run: env -u DISPLAY -u WAYLAND_DISPLAY LEME_APP="$PWD/app/release/squashfs-root/leme-app" npm --prefix app run test:e2e -- --shard=${{ matrix.part }}/6 --global-timeout=720000
+        run: env -u DISPLAY -u WAYLAND_DISPLAY LEME_APP="$PWD/app/release/squashfs-root/leme-app" npm --prefix app run test:e2e -- --fully-parallel --shard=${{ matrix.part }}/6 --global-timeout=720000
         timeout-minutes: 15
 
   # The check a merge, the release and «Publicar a versão» look at: green only when every part is.
@@ -180,11 +181,18 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" \
             --jq '.message | split("\n\n")[1:] | join("\n\n")' > notes.md || : > notes.md
           if grep -q . notes.md; then notes=(--notes-file notes.md); else notes=(--generate-notes); fi
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "leme $GITHUB_REF_NAME" "${notes[@]}" \
-            release-assets/*
-          # The release holds, byte for byte, what was tested.
-          diff <(sort <<<"$SUMS") <(gh release view "$GITHUB_REF_NAME" --json assets \
-            --jq '.assets[] | .digest[7:] + "  " + .name' | sort)
+          # A draft, which nobody sees, until the files are checked. Running the job again finds it.
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "leme $GITHUB_REF_NAME" "${notes[@]}"
+          gh release upload "$GITHUB_REF_NAME" --clobber release-assets/*
+          # The release holds, byte for byte, what was tested. GitHub may take a moment to show a digest.
+          for _ in 1 2 3 4 5 6; do
+            diff <(sort <<<"$SUMS") <(gh release view "$GITHUB_REF_NAME" --json assets \
+              --jq '.assets[] | .digest[7:] + "  " + .name' | sort) &&
+              { gh release edit "$GITHUB_REF_NAME" --draft=false; exit; }
+            sleep 5
+          done
+          exit 1
 
   # Adds Windows to the release Linux already published. latest.yml goes last: it is what the app on
   # Windows reads, so it only sees the version once its files are there.
