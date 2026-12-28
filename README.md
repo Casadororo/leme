@@ -448,6 +448,9 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 
   ![A primeira abertura: «Oi. O que eu posso ler?», as pastas achadas com a caixa de marcar e há quanto tempo cada uma foi mexida, «Começar com 2 pastas» e «Escolher outra»](docs/primeiro-uso.png)
 
+- **Sem a barra do sistema:** no alto vai uma barra fina do leme, com o nome e o botão que alarga a lateral, e ela
+  arrasta a janela. Minimizar, maximizar e fechar continuam os botões do sistema; se ele não os der, a janela volta
+  à barra dele.
 - **Uma tela só:** a barra à esquerda, com o seu trabalho, e a conversa ao lado. O detalhe de um trabalho abre
   numa ficha, à direita, sem cobrir a conversa; memória, pull requests e configurações abrem num painel por cima dela.
 - **A barra** tem três grupos: «Precisa de você» (uma pergunta, um cartão, um pedido), «Em andamento» (com os passos à
