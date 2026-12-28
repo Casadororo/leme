@@ -237,7 +237,7 @@ O que elas cobrem, as medidas e o que fica de fora estão em `docs/desenho.md`, 
   conector, e não lê segredo. Quem recusa é o portão, em toda chamada, também na dos subagentes e depois de acordar.
 - **A permissão nasce só das palavras do operador,** com a ação e o alvo, e quem a grava é o núcleo. O texto do
   modelo (o briefing, os itens, a entrega), o que uma ferramenta devolve e o que o operador cita de outra pessoa não
-  liberam nada. «Não faz o merge» a tira.
+  liberam nada. «Não faz o merge» a tira. Na dúvida se é uma ordem, não libera.
 - **«Até o merge» vale para o PR que o trabalho abriu:** criado depois do começo dele, de uma branch que ele
   subiu. Outro PR, só com o número dito.
 - **A recusa não vira pergunta.** O trabalho segue e entrega; o leme mostra o que segurou, e um clique libera

@@ -794,15 +794,20 @@ nele, rodar de novo o CI, e ler card, PR, Slack e log.
 **De onde vem a permissão.** Das palavras do operador, lidas pelo núcleo (`outward::hear`) no pedido e em cada
 mensagem dele ao trabalho, com a ação e o alvo (`pode`, no contrato). O briefing que o cérebro escreve, os itens e o
 que uma ferramenta devolveu não liberam nada, nem o que o operador cita de outra pessoa (entre aspas, num bloco
-de código ou com `>`).
+de código, com `>` ou depois de «a Ana disse:»).
+
+Só a ordem libera: o verbo abre a oração e manda na ação. «Arruma a página de deploy», «o Pedro vai fazer o merge»
+e «faz o merge só depois que eu olhar» não liberam. Na dúvida, não libera: a ordem que o núcleo não entendeu custa um
+clique no fim, e a menção tomada por ordem custaria um deploy que ninguém pediu. A lista das frases, dos dois lados,
+está no teste `only_the_operators_order_grants_and_only_its_target`.
 
 | Ele diz | O trabalho pode |
 |:-|:-|
 | «leva até o merge» | o merge do PR que ele mesmo abrir naquele repositório |
-| «faz o merge do #12» | o merge do #12, e só |
+| «faz o merge do #12», ou «arruma o PR #12 e faz o merge» | o merge do #12, e só |
 | «sobe em homologação» | o deploy que diz homologação |
-| «corta a v1.4.0» | a release e a tag v1.4.0 |
-| «avisa no #time» | escrever em #time |
+| «corta a v1.4.0» | a release e a tag v1.4.0, e publicar o pacote |
+| «avisa no #time» | escrever em #time, ligado ao id pela busca de canais que o próprio trabalho fez no Slack |
 | «não faz o merge ainda» | nada: a permissão sai |
 
 **A recusa não para o trabalho.** Ela diz ao modelo, numa frase, para seguir com o resto, entregar e pôr em
@@ -839,11 +844,12 @@ livres = ["mcp__quadro__anota", "diario"] # ferramentas ou servidores que não p
 ```
 
 **O que estas travas não seguram.** Elas valem para o caminho normal do modelo, e não para um programa escrito
-para contornar. O portão lê o comando, e não o que um script faz por dentro. Também ficam de fora: o comentário e o
-review no GitHub; a mensagem a outra sessão do Claude Code; o que se faz num navegador; a escrita direta num banco
-ou num servidor; a ferramenta de um servidor do projeto com um nome que não diz que escreve; e o que o
-operador digita dentro da sessão aberta à mão, que o leme não vê. Quem precisa de uma garantia usa também a
-proteção de branch e a credencial com menos permissão.
+para contornar. O portão lê o comando, e não o que um script faz por dentro. O comando que ele não consegue ler
+inteiro (uma aspa sem fechar) e o `git push` de uma branch que ele não sabe qual é são recusados, e a recusa diz como
+escrever. Ficam de fora: o comentário e o review no GitHub; a mensagem a outra sessão do Claude Code; o que se faz num
+navegador; a escrita direta num banco ou num servidor; a ferramenta de um servidor do projeto com um nome que não diz
+que escreve; e o que o operador digita dentro da sessão aberta à mão, que o leme não vê. Quem precisa de uma garantia
+usa também a proteção de branch e a credencial com menos permissão.
 
 ## Interface
 

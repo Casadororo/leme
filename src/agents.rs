@@ -2222,6 +2222,10 @@ fn resume(cfg: &Config, path: &Path, text: &str, words: Option<&str>) -> Res<()>
                     if c.repo.is_empty() {
                         c.repo = s.repos.first().cloned().unwrap_or_default();
                         c.desde = s.task.started_at;
+                        // Um trabalho de antes das travas: o que ele já pediu continua valendo.
+                        for w in c.palavras.clone() {
+                            outward::hear(c, &w);
+                        }
                     }
                     c.turn(words);
                     c.pode.iter().any(|g| g.acao == outward::MERGE)
@@ -4412,6 +4416,15 @@ mod tests {
         assert!(run("git push origin v1.0.0").is_err());
         // Quem faz o merge agora é o trabalho.
         assert!(crate::actions::from_jobs(&c).unwrap().is_empty());
+        // Um trabalho de antes das travas acorda com o que ele já tinha pedido, e só isso.
+        contract::edit(&path, |c| {
+            (c.repo, c.pode) = (String::new(), vec![]);
+            c.palavras = vec!["revisa o export e leva até o merge".into()];
+        })
+        .unwrap();
+        resume(&cfg, &path, "segue", Some("segue")).unwrap();
+        let pode = contract::load(&path).unwrap().pode;
+        assert_eq!(pode, outward::granted("faz o merge", "acme/loja"));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
