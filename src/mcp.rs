@@ -124,7 +124,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
                 "briefing": {"type": "string", "description": "o que fazer: o pedido, o que entregar e em que formato, o que é proibido, o critério de parada. O trabalho não tem a memória nem a conversa: ponha aqui o que a memória e a conversa trouxeram."},
                 "itens": {"type": "array", "description": "tudo o que o operador pediu a este trabalho, um item por pedido, sem juntar nem deixar de fora: o leme confere cada um antes de a resposta chegar a ele. Só o que ele pediu, nunca ideia sua", "items": {"type": "object", "properties": {
                     "texto": {"type": "string", "description": "o pedido, curto, como ele entenderia"},
-                    "conferir": {"type": "string", "description": "como se vê que foi feito"}}, "required": ["texto"]}},
+                    "conferir": {"type": "string", "description": "como se vê o resultado pronto (o que passa a existir ou a valer). Nunca «ou o que falta»: um relatório do que ficou por fazer não é o trabalho feito"}}, "required": ["texto"]}},
                 "ordem": {"type": "string", "description": "as palavras do operador neste turno, literais, que pediram o trabalho ou aceitaram a sua oferta"},
                 "tipo": {"type": "string", "enum": ["entender", "planejar", "implementar", "revisar"], "description": "o tipo do trabalho, que escolhe o modelo e o esforço (padrão: implementar)"},
                 "complexo": {"type": "boolean", "description": COMPLEX},

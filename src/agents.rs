@@ -2163,10 +2163,11 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
             _ => None,
         };
         wait.unwrap_or_else(|| {
-            let r = checked.map(|(r, _)| r).unwrap_or_else(|e| {
+            let mut r = checked.map(|(r, _)| r).unwrap_or_else(|e| {
                 eprintln!("leme: não conferi o trabalho {}: {e}", s.task.id);
                 contract::unreviewed(&c, d, &e)
             });
+            r.lower(d);
             // O que só espera a liberação do operador vai a ele com o que liberar, e não como pergunta.
             let next = match !held.is_empty()
                 && r.saida == "operador"
@@ -4749,6 +4750,75 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// O agente diz que fez só uma parte e tem uma pergunta: ela chega ao operador, com as opções de um
+    /// clique, e o item não aparece como feito, dê o revisor tudo por confirmado ou ache que ele mesmo faz
+    /// o resto.
+    #[test]
+    fn a_job_half_done_with_a_decision_needs_the_operator() {
+        for reviewer in ["REVISOR_COMPLETO", "REVISOR_VOLTA"] {
+            let (cfg, repo, path) = contract_job("parte-com-decisao");
+            contract::edit(&path, |c| c.palavras.push(reviewer.into())).unwrap();
+            let options = ["Importar o resto", "Publicar assim", "Outro PR", "Parar"]
+                .map(|r| json!({"rotulo": r, "efeito": "muda o que entra na loja"}));
+            let mut two = half();
+            two["decisao"] = json!({"pergunta": "Sigo com as outras etapas?", "recomendacao": "Sim",
+                "opcoes": options});
+            hand_in(&path, two);
+            let s = finish_turn(&cfg, &path, ended(&repo, "Importei só a primeira parte."));
+            assert_eq!(s.task.state, ASKS, "{reviewer}");
+            assert_eq!(s.task.options.len(), 4, "{:?}", s.task.options);
+            let two = &s.task.wanted[1];
+            assert_eq!(two.state, "falhou");
+            assert_eq!(two.note.as_deref(), Some("faltam as outras etapas"));
+            let _ = std::fs::remove_dir_all(&cfg.data_dir);
+        }
+    }
+
+    /// Sem pergunta nenhuma, o que ele diz que falta volta a ele, e, se continuar faltando, termina em
+    /// parte: nunca «pronto».
+    #[test]
+    fn a_job_half_done_goes_back_and_never_ends_as_done() {
+        let (cfg, repo, path) = half_job("parte-sem-decisao");
+        hand_in(&path, half());
+        finish_turn(&cfg, &path, ended(&repo, "Importei só a primeira parte."));
+        let bg = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+        assert!(
+            bg.contains("--resume") && bg.contains("faltam as outras etapas"),
+            "{bg}"
+        );
+        hand_in(&path, half());
+        let s = finish_turn(&cfg, &path, ended(&repo, "Continua só a primeira parte."));
+        assert_eq!(s.task.state, tasks::OPEN);
+        assert_eq!(s.task.wanted[1].state, "falhou");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Com tudo feito dos dois lados, a pergunta de cortesia fica no texto e não segura o trabalho.
+    #[test]
+    fn a_courtesy_question_does_not_hold_a_finished_job() {
+        let (cfg, repo, path) = half_job("cortesia");
+        hand_in(
+            &path,
+            json!({"id": 2, "estado": "feito", "prova": "a saída", "falta": "",
+                "decisao": {"pergunta": "Quer um resumo também?", "recomendacao": "Não"}}),
+        );
+        let s = finish_turn(&cfg, &path, ended(&repo, "Fiz as duas."));
+        assert_eq!(s.task.state, "pronto");
+        assert!(s.task.text.unwrap().contains("Quer um resumo também?"));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Um trabalho cujo revisor confirma tudo, seja o que for que o agente diga.
+    fn half_job(name: &str) -> (Config, PathBuf, PathBuf) {
+        let job = contract_job(name);
+        contract::edit(&job.2, |c| c.palavras.push("REVISOR_COMPLETO".into())).unwrap();
+        job
+    }
+
+    fn half() -> Value {
+        json!({"id": 2, "estado": "em_parte", "falta": "faltam as outras etapas"})
+    }
+
     /// A vez do trabalho acaba, com a última mensagem, e o leme faz o que tiver de fazer com ela.
     fn finish_turn(cfg: &Config, path: &Path, a: Agent) -> Saved {
         for end in follow(cfg, &[a], &mut Last::default(), time::now_ms() + 1) {
@@ -4757,9 +4827,11 @@ mod tests {
         tasks::load(path).unwrap()
     }
 
-    fn hand_in(path: &Path, two: Value) {
+    fn hand_in(path: &Path, mut two: Value) {
         let turn = contract::load(path).unwrap().vez;
-        let d = json!({"itens": [{"id": 1, "estado": "feito", "prova": "src/export.rs"}, two]});
+        let asks = two.as_object_mut().and_then(|o| o.remove("decisao"));
+        let d = json!({"itens": [{"id": 1, "estado": "feito", "prova": "src/export.rs"}, two],
+            "decisao": asks});
         contract::deliver(path, turn, &d).unwrap();
     }
 
