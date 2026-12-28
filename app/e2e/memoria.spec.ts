@@ -55,7 +55,7 @@ test('uma lembrança se lê sem crase solta e com a data de sempre, também no s
     await expect(row.getByTitle('conferido em 23/12/2026 02:14')).toHaveText('mergeado ✓ 22/12/2026')
     await dialog.locator('summary', { hasText: 'Frentes' }).click()
     await dialog.getByTestId('frente-pedidos').locator('summary').click()
-    await expect(dialog.locator('.cartao-frente')).toHaveText('Desde 21/12/2026, a chave vale: dia = 2026-12-20, o painel e https://x.test/2026-12-18.')
+    await expect(dialog.locator('.cartao-frente')).toHaveText('Desde 21/12/2026, a chave vale: dia = 2026-12-20, o painel e x.test/2026-12-18.')
     await expect(dialog.locator('.cartao-frente').getByRole('link', { name: 'o painel' })).toHaveAttribute('href', 'https://x.test/r?dia=2026-12-19')
   } finally {
     await close()

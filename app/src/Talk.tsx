@@ -2,7 +2,7 @@
 // fazer com cada mensagem.
 import { memo, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import { ActionCard } from './ActionCard'
-import { age, front, layout, nextAge, ofTask, replyId, spot, type Chat, type Item, type Proposal, type Row, type Turn } from './chat'
+import { age, front, layout, nextAge, ofTask, replyId, spot, work, type Chat, type Item, type Proposal, type Row, type Turn } from './chat'
 import { Icon } from './icons'
 import { Fold, Helm } from './Mark'
 import { calm } from './Mover'
@@ -250,12 +250,12 @@ function Foot({ turn, recall, fresh }: { turn: Turn; recall: (refs: Memo[]) => v
   const [on, setOn] = useState(false)
   // Uma conversa gravada por uma versão antiga só tem a linha com o tempo e o custo.
   // Que dela nasceu um trabalho ou uma pesquisa, quem diz é o recibo da mensagem.
-  const work = (turn.work || turn.line).split(' · ').filter((x) => x && !/^(\d+(,\d+)? s|US\$ .*|(subiu|iniciou) \d.*)$/.test(x))
+  const parts = work(turn.work || turn.line)
   const steps = turn.tools.length > 0
   return (
     <>
-      <div className={`rodape ${work.length ? '' : 'so'} ${fresh ? 'entra' : ''}`} data-testid="rodape">
-        {work.map((x) =>
+      <div className={`rodape ${parts.length ? '' : 'so'} ${fresh ? 'entra' : ''}`} data-testid="rodape">
+        {parts.map((x) =>
           x.startsWith('lembrou') && turn.memory.length ? (
             <button key={x} data-testid="lembrou" title="O que a memória trouxe para esta resposta" onClick={() => recall(turn.memory)}>
               {x}
