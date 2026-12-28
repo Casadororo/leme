@@ -49,7 +49,7 @@ test('a conversa com o trabalho: direta, em qualquer estado, e inteira ao reabri
     await expect(page.locator('[data-testid^="dito-"]')).toHaveCount(0)
     await is(job, 'pronto')
     await expect(page.getByTestId('escrevendo')).toHaveCount(0)
-    await expect(side.getByRole('button', { name: /^Como foi/ })).toHaveText('Como foi: 4 de 4 passos')
+    await expect(side.getByRole('button', { name: /^Como foi/ })).toHaveCount(0)
 
     // Acabado, ele ainda responde, e o resultado continua no lugar.
     await tell(page, 'qual modelo foi usado?')

@@ -1308,7 +1308,9 @@ mod tests {
         c.take_new();
         assert_eq!(c.list(), "6. Por que não deu para rodar a conferência?\n");
         c.close(&[step("Por que não deu para rodar a conferência?", "feito")]);
-        c.turn(Some("Por que não deu para rodar a conferência na base? Roda agora."));
+        c.turn(Some(
+            "Por que não deu para rodar a conferência na base? Roda agora.",
+        ));
         c.take_new();
         assert_eq!(c.list(), format!("7. {out}\n"));
     }

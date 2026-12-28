@@ -275,7 +275,8 @@ scene('o merge: o Enter sozinho avisa, e o nome digitado liga o botão', async (
 // Os trabalhos e as pesquisas.
 scene('o trabalho: rodando na barra, a pergunta, a resposta e o fim com o PR', async ({ page, take }) => {
   await say(page, 'começa um trabalho na loja para corrigir a importação')
-  await expect(row(page, 'trabalho').locator('.passos .p-agora')).toHaveCount(1, { timeout: 30_000 })
+  await expect(row(page, 'trabalho').locator('.agora')).toContainText('conferir a chave', { timeout: 30_000 })
+  await expect(page.locator('main')).toContainText('na barra ao lado.')
   await take('trabalho', 'agora')
   const ask = page.locator('[data-testid^="pergunta-"]')
   await expect(ask.getByRole('button', { name: 'Ficar com o primeiro' })).toBeVisible({ timeout: 30_000 })

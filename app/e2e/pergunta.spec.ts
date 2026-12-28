@@ -102,10 +102,8 @@ test('a pergunta no fim de uma mensagem longa aparece inteira, e o que a branch 
     await expect(side.locator('.resposta .text').first()).toContainText('P.S. O teste do frete também falha')
     await expect(side.getByTestId('responda').locator('.q')).toHaveCount(0)
     await expect(side.getByTestId('responda').locator('.acoes').getByRole('button')).toHaveText(['Criar o índice já', 'Limpar antes'])
-    // Ele só leu: nenhum arquivo. O plano diz o que já foi.
+    // Ele só leu: nenhum arquivo.
     await expect(side.getByTestId('arquivos')).toHaveCount(0)
-    await expect(side.getByTestId('passos').locator('li')).toHaveCount(4)
-    await expect(side.getByTestId('passos').locator('.p-feito')).toHaveCount(3)
     // Respondida, a linha recolhida mostra o texto sem as marcas do markdown.
     await side.getByRole('button', { name: 'Fechar' }).click()
     await page.locator('[data-testid^="pergunta-"]').getByRole('button', { name: 'Criar o índice já' }).click()
