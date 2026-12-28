@@ -4347,7 +4347,8 @@ impl Chat<'_> {
             return Ok(String::new());
         }
         Ok(format!(
-            "[leme · cartões que esperam a decisão do operador, já propostos: {}.{}]\n",
+            "[leme · cartões que esperam a decisão do operador: {}. Já estão propostos: o que um deles pede \
+             não precisa de outro cartão.{}]\n",
             list.join("; "),
             order::reminder(&self.c, ws)?
         ))
