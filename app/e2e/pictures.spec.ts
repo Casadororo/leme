@@ -245,13 +245,18 @@ for (const [what, file, name] of [
   }, { before: (demo) => fs.writeFileSync(path.join(demo, file), '') })
 
 scene('melhorar o leme: a reclamação com a foto vira o cartão', async ({ page, take }) => {
-  await picture(page, 'paste')
+  // A foto é a janela do próprio leme, com o que já acabou.
+  await say(page, 'começa um trabalho na loja para contar os arquivos da raiz')
+  await is(row(page, 'trabalho'), 'pronto', 30_000)
+  const buffer = await page.screenshot()
+  await page.getByTestId('anexar').setInputFiles({ name: 'janela.png', mimeType: 'image/png', buffer })
   await expect(page.getByTestId('na-caixa').locator('img')).toHaveCount(1)
   await say(page, 'isso aqui poderia recolher')
-  await expect(page.getByTestId('proposta-1').getByTestId('miniatura').locator('img')).toBeVisible()
+  const card = page.locator('[data-testid^="proposta-"]', { hasText: 'Melhorar o leme' })
+  await expect(card.getByTestId('miniatura').locator('img')).toBeVisible()
   await take('melhorar-o-leme')
-  await page.getByTestId('proposta-1').getByTestId('ver-tudo').click()
-  await page.getByTestId('proposta-1').getByText('o que vai junto').click()
+  await card.getByTestId('ver-tudo').click()
+  await card.getByText('o que vai junto').click()
   await take('melhorar-o-leme-tudo')
 }, { env: { LEME_DEMO_LEME: '1' } })
 

@@ -228,6 +228,28 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
   começa o que está no cartão. Depois que o CLI começou, nenhuma falha do leme vira erro: ele diz que
   começou e o que não conseguiu gravar.
 
+## Melhorar o leme (`src/improve.rs`)
+
+Todo trabalho no repositório do próprio leme (o do `repos.toml` cujo pacote se chama `leme`) é «Melhorar o
+leme». O repositório é público, e a conversa que explica o pedido não é.
+
+- **Sempre cartão com Enter,** também com a ordem clara e a conversa limpa (`order::improves`). Basta a
+  reclamação ser do operador, neste turno: o que outra pessoa escreveu nem cartão vira, e numa conversa
+  marcada ele sai com o aviso.
+- **O modelo escreve só a frase do cartão.** A cena, a foto e o «até o merge» (`pode`) são do núcleo, e o que
+  o modelo mandar no lugar deles não vale. A cena fica à vista em «ver tudo», e o trabalho a lê num arquivo
+  0600 ao lado do briefing. A memória da frente não vai.
+- **A trava não é o briefing.** Nada sai com um termo do `proibidos.txt`, com um nome da cena, do briefing ou
+  do `repos.toml` que a principal do repositório nunca teve, nem com a foto do operador. São dois pontos:
+  - **o `pre-push` do git** (`improve::push`), ligado por `core.hooksPath` no ambiente da sessão: vê os commits
+    exatos (mensagens, nomes, linhas novas, também as que um commit seguinte apaga) e o nome da branch, e não
+    manda tag;
+  - **um hook `PreToolUse`** (`improve::check`): o que sai pelo `gh`, por um endereço do GitHub ou por um
+    conector dele, com o conteúdo dos arquivos que o comando cita. Ele também recusa pular o `pre-push`.
+  - Na dúvida (o registro sumiu, o arquivo citado não se lê, o prazo estourou, o leme saiu do lugar), nada sai.
+- **O que ela não vê:** o que está escrito dentro de uma imagem nova, o nome comum em minúsculas que não está no
+  `proibidos.txt`, e o que um programa que chama o `gh` por dentro escreve sozinho.
+
 ## Liberar uma pasta (`src/trust.rs`)
 
 - O CLI não abre trabalho numa pasta sem a confiança respondida. O leme mostra um cartão que diz o

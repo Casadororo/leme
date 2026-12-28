@@ -30,7 +30,7 @@ const SCENE: usize = 3;
 /// O tamanho de cada fala na cena.
 const SAID: usize = 1_200;
 /// O pedido que o cartão mostra é uma frase, não um briefing.
-pub const ONE_LINE: usize = 280;
+pub const ONE_LINE: usize = 200;
 /// Um arquivo maior que isto não é o corpo de um PR.
 const MAX_FILE: u64 = 1_000_000;
 
@@ -66,7 +66,9 @@ pub fn guide(cfg: &Config) -> String {
          meia frase e muitas vezes com um print: «isso aqui poderia recolher», «tá pequeno demais». Se é \
          sobre este aplicativo (a conversa, a barra, os cartões, o painel, a resposta que você deu), chame \
          `comecar_trabalho` com o repo «{name}», sem investigar nem perguntar como fazer: em `briefing`, uma \
-         frase só, com as palavras dele e sem termo técnico, do que vai mudar; em `ordem`, as palavras dele. \
+         frase curta do que vai mudar, com as palavras dele, sem termo técnico e sem nome de nada que \
+         apareça na tela («O resultado de um trabalho passa a recolher.»); em `nome`, o assunto em \
+         poucas palavras («recolher o resultado»); em `ordem`, as palavras dele. \
          Aparece o cartão «{TITLE}», e o Enter dele leva até o fim.\n\
          - **De quem é a tela?** Olhe o print e do que a conversa falava. A tela do produto em que ele \
          trabalha (um portal, um formulário, um relatório, um site) não é o leme: siga o pedido como \
@@ -245,7 +247,7 @@ pub fn settle(exe: &Path, task: &Path, settings: &mut Value) {
     let hooks = hooks.replace('\'', r"'\''");
     settings["env"] = json!({"GIT_CONFIG_PARAMETERS": format!("'core.hooksPath={hooks}'")});
     let cmd = crate::worker::or_refuse(&platform::hook_command(exe, "contrato conferir", &rule));
-    settings["hooks"]["PreToolUse"] = json!([{"matcher": "Bash|PowerShell|mcp__.*",
+    settings["hooks"]["PreToolUse"] = json!([{"matcher": "Bash|PowerShell|Monitor|mcp__.*",
         "hooks": [{"type": "command", "command": cmd, "timeout": 60}]}]);
 }
 
@@ -299,7 +301,7 @@ pub fn check(rule: &Value, call: &Value) -> Result<(), String> {
     let said: HashSet<&str> = words(&low).collect();
     if low.contains("hookspath")
         || low.contains("git_config_parameters")
-        || said.contains("push") && low.contains("--no-verify")
+        || said.contains("push") && (low.contains("--no-verify") || low.contains("env -i"))
     {
         return Err(
             "o push deste trabalho passa pela conferência do leme, e este comando a pularia. \
@@ -307,7 +309,7 @@ pub fn check(rule: &Value, call: &Value) -> Result<(), String> {
                 .into(),
         );
     }
-    if !said.contains("gh") {
+    if !said.contains("gh") && !low.contains("github.com") {
         return Ok(());
     }
     let cwd = Path::new(call["cwd"].as_str().unwrap_or("."));
@@ -315,31 +317,34 @@ pub fn check(rule: &Value, call: &Value) -> Result<(), String> {
 }
 
 /// O que o comando manda para fora: o que está escrito nele e o conteúdo dos arquivos de texto que ele cita (o
-/// corpo de um PR quase sempre vai num). O caminho inteiro de um lugar desta máquina não sai, e tem o nome de
-/// quem a usa.
+/// corpo de um PR quase sempre vai num). O caminho de onde ele lê, grava ou roda não sai, e tem o nome de quem
+/// usa a máquina; o mesmo caminho no meio de um texto sai.
 fn sent(cmd: &str, cwd: &Path) -> Result<String, String> {
     const BODY: [&str; 4] = ["--body-file", "-F", "--input", "--notes-file"];
+    const HERE: [&str; 7] = ["cd", "-C", "cat", ">", "<", "--manifest-path", "--prefix"];
+    let cmd = cmd.replace('>', " > ").replace('<', " < ");
+    let cuts = |c: char| c.is_whitespace() || "\"'`=();|&".contains(c);
     let mut out = String::new();
-    let mut want = false;
-    let cuts = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '=' | '(' | ')' | ';' | '|');
+    let mut before = "";
     for piece in cmd.split(cuts).filter(|p| !p.is_empty()) {
         let name = piece.trim_start_matches('@');
-        want |= ["@/", "@~", "@$"].iter().any(|s| piece.starts_with(s));
+        let body =
+            BODY.contains(&before) || ["@/", "@~", "@$"].iter().any(|s| piece.starts_with(s));
         let path = cwd.join(name);
-        if !(Path::new(name).is_absolute() && path.exists()) {
+        let text = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= MAX_FILE);
+        if !(body || HERE.contains(&before)) || !Path::new(name).is_absolute() {
             out += &format!("{piece} ");
         }
-        let text = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= MAX_FILE);
         if text {
             out += &String::from_utf8_lossy(&std::fs::read(&path).unwrap_or_default());
             out.push('\n');
-        } else if want && name != "-" && (name.contains(['/', '$', '~']) || name.contains('.')) {
+        } else if body && name != "-" && name.contains(['/', '$', '~', '.']) {
             return Err(format!(
                 "não li «{name}», que este comando manda para fora. Grave o arquivo antes, num comando à \
                  parte, e passe o caminho inteiro dele, sem variável."
             ));
         }
-        want = BODY.contains(&piece);
+        before = piece;
     }
     Ok(out)
 }
@@ -382,31 +387,23 @@ pub fn push(rule: &Value, refs: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Nenhuma imagem nova é uma das que o operador mandou.
+/// Nenhum arquivo novo é uma das fotos que o operador mandou, com o nome que tiver: o git dá ao mesmo conteúdo
+/// o mesmo id.
 fn photos(rule: &Value, diff: &[&str]) -> Result<(), String> {
     let dir = Path::new(rule["imagens"].as_str().unwrap_or_default());
-    let theirs: Vec<(u64, PathBuf)> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| Some((e.metadata().ok()?.len(), e.path())))
-        .collect();
-    let raw = diff.iter().filter(|l| l.starts_with(':'));
-    for line in raw {
-        let Some((info, name)) = line.split_once('\t') else {
-            continue;
-        };
-        let pic = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
-        let low = name.to_lowercase();
-        let sha = info.split_whitespace().nth(3).unwrap_or_default();
-        if !pic.iter().any(|e| low.ends_with(e)) || sha.chars().all(|c| c == '0') {
-            continue;
-        }
-        let new = git(rule, &["cat-file", "blob", sha]).ok_or("não li uma imagem que ia sair")?;
-        let same = |(len, path): &(u64, PathBuf)| {
-            *len == new.len() as u64 && std::fs::read(path).is_ok_and(|b| b == new)
-        };
-        if theirs.iter().any(same) {
+    let list = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let theirs: Vec<String> = list.map(|e| e.path().display().to_string()).collect();
+    if theirs.is_empty() {
+        return Ok(());
+    }
+    let mut args = vec!["hash-object", "--no-filters", "--"];
+    args.extend(theirs.iter().map(String::as_str));
+    let ids = git(rule, &args).ok_or("não li as fotos do operador para comparar")?;
+    let ids = String::from_utf8_lossy(&ids);
+    let ids: HashSet<&str> = ids.lines().collect();
+    for line in diff.iter().filter(|l| l.starts_with(':')) {
+        let (info, name) = line.split_once('\t').unwrap_or((line, ""));
+        if info.split_whitespace().any(|w| ids.contains(w)) {
             return Err(format!(
                 "nada saiu: «{name}» é a foto que o operador mandou, e este repositório é público. Tire-a \
                  do commit e use um print do demo."
@@ -514,7 +511,7 @@ fn git(rule: &Value, args: &[&str]) -> Option<Vec<u8>> {
         cmd.env_remove(k);
     }
     let out = cmd
-        .args(["-C", rule["clone"].as_str()?])
+        .args(["-C", rule["clone"].as_str()?, "-c", "core.quotePath=false"])
         .args(args)
         .stdin(std::process::Stdio::null())
         .output()
@@ -633,6 +630,10 @@ mod tests {
                 "lista",
                 sent("b.rs", b"// tabelasegredosa_x\n", "feat: x", to),
             ),
+            (
+                "arquivo com acento",
+                sent("ação doralice.rs", b"x\n", "feat: x", to),
+            ),
             ("arquivo", sent("quimbaya.rs", b"x\n", "feat: x", to)),
             (
                 "commit",
@@ -647,7 +648,10 @@ mod tests {
                     "refs/heads/feat/quimbaya-recolhe",
                 ),
             ),
-            ("foto", sent("c.png", b"\x89PNG a foto", "docs: x", to)),
+            (
+                "foto",
+                sent("promoção.png", b"\x89PNG a foto", "docs: x", to),
+            ),
             (
                 "versão",
                 sent("b.rs", b"x\n", "feat: x", "refs/tags/v9.9.9"),
@@ -693,6 +697,7 @@ mod tests {
             create(&format!("--body-file {}", good.display())),
             create(&format!("--body-file='{}'", good.display())),
             "echo oi | gh pr comment 12 --body-file -".into(),
+            format!("printf oi > {0} && gh pr comment 12 -F {0}", good.display()),
         ] {
             assert_eq!(call(&fine), Ok(()), "{fine}");
         }
@@ -704,6 +709,14 @@ mod tests {
             create("--body-file /tmp/ainda-nao-existe.md"),
             format!("gh api repos/dona/remo/issues -F body=@{}", bad.display()),
             format!("cat {} | gh pr comment 12 --body-file -", bad.display()),
+            format!("gh pr comment 12 --body \"`cat {}`\"", bad.display()),
+            format!("gh pr comment 12 --body-file - <{}", bad.display()),
+            format!(
+                "gh pr comment 12 --body 'rodei em {} e passou'",
+                good.display()
+            ),
+            "curl -d 'da Quimbaya' https://api.github.com/repos/dona/remo/issues".into(),
+            "env -i git push".into(),
             "git push --no-verify".into(),
             "git -c core.hooksPath=/dev/null push".into(),
             "env -u GIT_CONFIG_PARAMETERS git push".into(),
