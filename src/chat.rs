@@ -4561,6 +4561,7 @@ impl Chat<'_> {
                         Ok(actions::Done::new(said, None))
                     }
                     "card" => cards::create(&c, &cfg, p, Some(&watch)),
+                    cards::CHANGE => cards::change(&c, &cfg, p),
                     "merge" => merge::run(&cfg, &p.args),
                     release::KIND => release::publish(&cfg, p),
                     "regra" => crate::rules::run(&cfg, &p.args),
@@ -5039,6 +5040,11 @@ fn card_out(p: &actions::Proposal) -> Res<Out> {
         true if p.kind == "trabalho" => ("Começar", "Começando…", "Começou"),
         _ => actions::verbs(&p.kind),
     };
+    // O feito de um card já diz o que foi: é a linha que fica na conversa.
+    let done = match p.kind.as_str() {
+        cards::CHANGE => cards::said(&p.args),
+        _ => done.into(),
+    };
     Ok(Out::Proposal {
         id,
         from: p.from.clone(),
@@ -5064,7 +5070,7 @@ fn card_out(p: &actions::Proposal) -> Res<Out> {
         detail: actions::detail(p),
         verb: verb.into(),
         doing: doing.into(),
-        done: done.into(),
+        done,
         summary,
         whole,
         warn: actions::warning(p),
@@ -5105,6 +5111,7 @@ fn action_task(cfg: &Config, p: &actions::Proposal) -> Res<Option<std::path::Pat
     let kind = match p.kind.as_str() {
         "envio" => "mensagem",
         "card" | "merge" => p.kind.as_str(),
+        cards::CHANGE => "card",
         "conferencia" => "conferência",
         _ => return Ok(None),
     };
@@ -5113,6 +5120,7 @@ fn action_task(cfg: &Config, p: &actions::Proposal) -> Res<Option<std::path::Pat
     let title = match kind {
         "merge" => p.args["alvo"].as_str().unwrap_or("?").to_string(),
         "conferência" => actions::target(p),
+        _ if p.kind == cards::CHANGE => actions::headline(p),
         // Sem as marcas do texto («*negrito*»), que num título aparecem cruas.
         _ => context::cut(first.unwrap_or("?").replace('*', "").trim(), 80),
     };
@@ -5274,6 +5282,7 @@ pub fn said(name: &str, input: &Value) -> String {
         "ler_cards" => "leu os cards".into(),
         "propor_envio" => "propôs uma mensagem".into(),
         "propor_card" => "propôs um card".into(),
+        "mexer_no_card" => "propôs mexer num card".into(),
         "propor_merge" => "propôs um merge".into(),
         "propor_versao" => "pediu a versão nova".into(),
         "comecar_trabalho" => "subiu um trabalho".into(),
@@ -5380,6 +5389,7 @@ fn words(tool: &str) -> (&'static str, &'static str, &'static str) {
         "ler_cards" => ("leu", "card", "cards"),
         "propor_envio" => ("propôs", "mensagem", "mensagens"),
         "propor_card" => ("propôs", "card", "cards"),
+        "mexer_no_card" => ("propôs mexer em", "card", "cards"),
         "propor_merge" => ("propôs", "merge", "merges"),
         "propor_versao" => ("pediu", "versão nova", "versões novas"),
         "comecar_trabalho" => ("subiu", "trabalho", "trabalhos"),

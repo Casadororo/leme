@@ -143,6 +143,29 @@ pub struct Cards {
     pub text_field: String,
     /// O nome do lugar dos cards, para o botão «Abrir no …» (`rotulo`); vazio, o host do link.
     pub link_label: String,
+    /// As ferramentas que mexem num card que existe (`mover`, `comentar`, `decidir`). Sem nenhuma, a ação
+    /// não aparece para o modelo.
+    pub move_to: String,
+    pub comment: String,
+    pub decide: String,
+    /// Os argumentos delas (`campo_card`, `campo_coluna`, `campo_comentario`, `campo_decisao`) e o que a
+    /// decisão leva (`valor_aprovar`, `valor_recusar`).
+    pub card_field: String,
+    pub column_field: String,
+    pub comment_field: String,
+    pub decision_field: String,
+    pub approve: String,
+    pub reject: String,
+    pub move_value: String,
+    pub note_field: String,
+    /// Onde o `ler` diz que o card espera uma pessoa, e para onde vão o aprovar e o recusar (JSON pointer).
+    pub waits: String,
+    pub approve_to: String,
+    pub send_back_to: String,
+    /// Os campos que o `ler` devolve: o título, a coluna e a decisão (`le_titulo`, `le_coluna`, `le_decisao`).
+    pub read_title: String,
+    pub read_column: String,
+    pub read_decision: String,
 }
 
 /// O modelo, o esforço e o teto de custo por chamada do trabalhador de pesquisa (`modelo_fundo`,
@@ -418,6 +441,23 @@ impl Config {
                         .collect(),
                     text_field: s("campo_texto", "body"),
                     link_label: s("rotulo", ""),
+                    move_to: s("mover", ""),
+                    comment: s("comentar", ""),
+                    decide: s("decidir", ""),
+                    card_field: s("campo_card", "card_id"),
+                    column_field: s("campo_coluna", "column"),
+                    comment_field: s("campo_comentario", "body"),
+                    decision_field: s("campo_decisao", "decision"),
+                    approve: s("valor_aprovar", "approve"),
+                    reject: s("valor_recusar", "send_back"),
+                    move_value: s("valor_mover", "move"),
+                    note_field: s("campo_nota", "note"),
+                    waits: s("le_espera", "/decision_request"),
+                    approve_to: s("le_aprova", "/decision_request/decisions/approve_to"),
+                    send_back_to: s("le_recusa", "/decision_request/decisions/send_back_to"),
+                    read_title: s("le_titulo", "title"),
+                    read_column: s("le_coluna", "column"),
+                    read_decision: s("le_decisao", "decision"),
                 }
             },
         })

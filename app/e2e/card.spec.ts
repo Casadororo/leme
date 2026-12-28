@@ -1,6 +1,33 @@
 import { expect, test } from '@playwright/test'
 import { launch } from './app'
 
+test('card que já existe: o cartão diz de onde para onde, a resposta se edita, e uma linha diz o que foi', async () => {
+  const { page, close } = await launch()
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    const box = page.getByLabel('mensagem')
+    await box.fill('dispensa isso e move o card lá')
+    await box.press('Enter')
+    const card = page.getByTestId('proposta-1')
+    await expect(card.locator('header')).toContainText('Card 12 · Rodada extra do modelo novo')
+    await expect(card.locator('.to')).toHaveText('Em revisão → Pronto para merge')
+    await expect(card.getByTestId('texto-do-cartao')).toHaveText('Pode dispensar a rodada extra e seguir.')
+    await expect(card.getByRole('button', { name: /^Editar/ })).toBeVisible()
+    await card.getByRole('button', { name: /^Confirmar/ }).click()
+    await expect(card.getByTestId('decisao')).toContainText('Card 12 respondido e foi para Pronto para merge')
+    await expect(card.getByTestId('abrir-link')).toHaveText('Abrir no quadro')
+    // Sem resposta, o cartão é só o destino: nada a editar e nenhum quadro de texto vazio.
+    await box.fill('move o card lá')
+    await box.press('Enter')
+    const move = page.getByTestId('proposta-2')
+    await expect(move.getByRole('button', { name: /^Confirmar/ })).toBeVisible()
+    await expect(move.getByTestId('texto-do-cartao')).toHaveCount(0)
+    await expect(move.getByRole('button', { name: /^Editar/ })).toHaveCount(0)
+  } finally {
+    await close()
+  }
+})
+
 test('card novo: o cartão traz o texto, o quadro e o raciocínio, troca de quadro e só cria com o Enter', async () => {
   const { page, close } = await launch()
   try {
