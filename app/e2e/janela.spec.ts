@@ -3,7 +3,6 @@
 // o último caso só roda num display virtual (`LEME_TELA`, no CI com o `xvfb-run`; nunca o de quem trabalha).
 // `LEME_FOTOS=<pasta>`: as fotos das quatro telas nos dois temas; com `LEME_APP_DIR`, as do app de antes.
 import { expect, test, type Page } from '@playwright/test'
-import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { demoDir, launch, picture, removeDir, say } from './app'
@@ -165,8 +164,18 @@ test('fotos da janela', async () => {
         // No display virtual, a foto é da tela: a da página não tem os botões.
         if (!screen) await page.screenshot({ path: file })
         else {
-          const b = JSON.parse((await main(`JSON.stringify(${win}.getContentBounds())`)) as string) as { x: number; y: number; width: number; height: number }
-          execFileSync('import', ['-window', 'root', '-crop', `${b.width}x${b.height}+${b.x}+${b.y}`, '+repage', file], { env: { ...process.env, DISPLAY: screen } })
+          await main(`(() => {
+            const { desktopCapturer, screen } = require('electron')
+            const win = ${win}
+            globalThis.foto = ''
+            desktopCapturer.getSources({ types: ['screen'], thumbnailSize: screen.getPrimaryDisplay().size })
+              .then(([s]) => (globalThis.foto = s.thumbnail.crop(win.getContentBounds()).toPNG().toString('base64')))
+              .catch((e) => (globalThis.foto = 'erro: ' + e.message))
+          })()`)
+          await expect.poll(() => main('globalThis.foto')).not.toBe('')
+          const shot = (await main('globalThis.foto')) as string
+          expect(shot).not.toMatch(/^erro/)
+          fs.writeFileSync(file, Buffer.from(shot, 'base64'))
         }
       }
     }
