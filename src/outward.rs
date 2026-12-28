@@ -2599,7 +2599,7 @@ mod tests {
         let mut c = contract(&[]);
         c.seguro = vec![held.clone()];
         hear(&mut c, said);
-        assert_eq!(c.pode, [held.clone()]);
+        assert_eq!(c.pode, std::slice::from_ref(&held));
         hear(&mut c, "não faz o merge");
         assert!(c.pode.is_empty(), "{:?}", c.pode);
         // Um check com nome de ordem não libera nada além do bypass do botão, nem no botão velho.
@@ -2792,6 +2792,14 @@ mod tests {
                 assert!(r.why.starts_with(BLOCKED), "{}", r.why);
             }
         }
+        // O bypass tem liberação própria, a um clique.
+        let r = bash(&dir, &c, "gh pr merge 12 --admin").expect_err("--admin");
+        assert_eq!(
+            r.needs.map(|g| g.acao).as_deref(),
+            Some(BYPASS),
+            "{}",
+            r.why
+        );
         // Estes têm outro jeito, e a recusa o diz.
         for cmd in [
             "git push origin \"$BRANCH\"",
@@ -2806,7 +2814,6 @@ mod tests {
             "B=$(git branch --show-current); git checkout -b fix/novo; git push origin $B",
             "git checkout -b fix/x && cd /sem/repositorio && git push",
             "git commit -m \"$(cat a && git push origin main",
-            "gh pr merge 12 --admin",
             "gh api -X PUT repos/acme/loja/pulls/12/merge",
             "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
             "gh repo delete acme/loja --yes",
