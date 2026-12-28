@@ -110,8 +110,7 @@ pub fn unseen(
     let oldest = turns.first().map(|t| t.0);
     let mut out = String::from(
         "[leme · trocas recentes da conversa que você não viu (o que o operador escreveu e o que o \
-         leme respondeu). A mensagem dele, abaixo, continua delas: siga como quem estava lá, sem \
-         falar deste bloco.]\n",
+         leme respondeu). A mensagem dele, abaixo, continua delas.]\n",
     );
     let mut from = Vec::new();
     for (at, text, session) in turns {
