@@ -40,7 +40,9 @@
   "build": {
     "appId": "dev.leme.app",
     "productName": "leme",
+    "icon": "icon.png",
     "files": [
+      "icon.png",
       "main.cjs",
       "preload.cjs",
       "update.cjs",

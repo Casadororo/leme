@@ -403,6 +403,7 @@ function createWindow() {
     width: 1280,
     height: 800,
     title: 'leme',
+    icon: path.join(__dirname, 'icon.png'),
     ...(look.bg && { backgroundColor: look.bg }),
     show: false, // só aparece depois da primeira pintura, já nas cores de quem usa
     ...(headless && { skipTaskbar: true, focusable: false, paintWhenInitiallyHidden: true }),
