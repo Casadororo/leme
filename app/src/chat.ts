@@ -31,7 +31,7 @@ export type Fate = Of<'fate'>
 export type Item =
   /** `images`: os ids das imagens da mensagem, que a tela pede ao núcleo para mostrar. `told`: a
    * mensagem é para um trabalho, com o pé em que ela está. `id`: o do pedido, quando ela é um (`Asking`). */
-  | { k: 'mine'; text: string; images: string[]; told?: Told; id?: string | null; /** O turno que a leu e ainda responde. */ by?: string; /** Um turno que a leu já acabou. */ over?: true }
+  | { k: 'mine'; text: string; images: string[]; told?: Told; /** Chegou com a ficha aberta. */ fresh?: boolean; id?: string | null; /** O turno que a leu e ainda responde. */ by?: string; /** Um turno que a leu já acabou. */ over?: true }
   /** `back`: a frente de onde a conversa saiu sem o operador pedir; a linha oferece voltar. */
   | { k: 'route'; ws: string; why: string; line: string; back?: string | null }
   /** `brief`: só uma frase de andamento antes de uma ferramenta. */
@@ -365,7 +365,7 @@ function apply(c: Chat, o: Action): Chat {
         const was = had.get(m.n)
         return was && JSON.stringify(was) === JSON.stringify(m) ? was : m
       })
-      const said = c.talked === o.id ? items.filter((m) => m.from && !m.from.startsWith('leme:') && !had.has(m.n)) : []
+      const said = c.talked === o.id ? items.filter((m) => !m.from?.startsWith('leme:') && !had.has(m.n)) : []
       return { ...c, talks: { ...c.talks, [o.id]: items }, talked: c.side?.id === o.id ? o.id : c.talked, fresh: said.length ? [...c.fresh, ...said.map((m) => m.n)] : c.fresh }
     }
     case 'taskgone': {
@@ -592,14 +592,25 @@ export function layout(items: Item[]): Row[] {
 
 /** O que um aviso diz, sem a hora nem a frente que o núcleo põe na frente da linha: elas ficam no `title`. */
 export function plain(e: Event): string {
-  const said = e.line.replace(/^(\d{4}-\d\d-\d\d )?\d\d:\d\d · /, '')
+  const said = e.line
+    .replace(/^(\d{4}-\d\d-\d\d )?\d\d:\d\d · /, '')
+    // O endereço inteiro de um PR enche a linha do aviso: fica o nome curto, como nas outras.
+    .replace(/https:\/\/github\.com\/[\w.-]+\/([\w.-]+)\/(?:pull|issues)\/(\d+)/g, '$1#$2')
   const text = e.ws && said.startsWith(`${e.ws} · `) ? said.slice(e.ws.length + 3) : said
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
+/** Os passos do rodapé de um turno, sem o tempo e o custo: nem como passo, nem entre parênteses («pesquisei (48 s ·
+ * US$ 0,41)», que o corte no «·» partiria ao meio). */
+export const work = (line: string): string[] =>
+  line
+    .replace(/ \(\d+(?:,\d+)? s · US\$ [\d.,]+(\)| · )/g, (_, end) => (end === ')' ? '' : ' ('))
+    .split(/ · (?![^()]*\))/)
+    .filter((x) => x && !/^(\d+(,\d+)? s|US\$ .*|(subiu|iniciou) \d.*)$/.test(x))
+
 /** Uma linha da conversa com um trabalho, como item da principal. */
 const talkItem = (id: string, m: Told, fresh: boolean): Item => {
-  if (m.from === null) return { k: 'mine', text: m.text, images: [], told: m }
+  if (m.from === null) return { k: 'mine', text: m.text, images: [], told: m, fresh }
   // O que o próprio leme fez pelo operador: conferiu e devolveu, ou esperou e pediu de novo.
   if (m.from.startsWith('leme:')) return { k: 'note', level: 'dim', text: m.text }
   return { k: 'text', id: `${id}-${m.n}`, text: m.text, fresh }
@@ -609,6 +620,6 @@ const made = new WeakMap<Told, Item>()
 export const talkItems = (id: string, talk: Told[], fresh: number[]): Item[] =>
   talk.map((m) => {
     let it = made.get(m)
-    if (!it || (it.k === 'text' && it.fresh !== fresh.includes(m.n))) made.set(m, (it = talkItem(id, m, fresh.includes(m.n))))
+    if (!it || ((it.k === 'text' || it.k === 'mine') && it.fresh !== fresh.includes(m.n))) made.set(m, (it = talkItem(id, m, fresh.includes(m.n))))
     return it
   })

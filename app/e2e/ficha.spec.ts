@@ -19,12 +19,6 @@ test('ao abrir nada se anima; a resposta que chega depois aparece aos poucos, e 
     // O núcleo não conhece este trabalho e diz isso: a resposta dele passa, e só então chega a do teste.
     await page.waitForTimeout(1000)
     const old = [told(1, null, 'e o webhook?'), told(2, 'a1', long)]
-    await emit(side, { t: 'talk', id: job.id, items: old })
-    const ficha = page.getByTestId('ficha')
-    await expect(ficha.locator('.resposta')).toHaveCount(1)
-    await expect(ficha.locator('.escreve')).toHaveCount(0)
-    await page.waitForTimeout(700)
-
     // Onde cada voo começa, na horizontal.
     await page.evaluate(() => {
       const animate = Element.prototype.animate
@@ -36,6 +30,15 @@ test('ao abrir nada se anima; a resposta que chega depois aparece aos poucos, e 
         return animate.call(this, frames, timing)
       }
     })
+    // A ficha chega antes da conversa dela: nem assim o que já se disse voa.
+    await emit(side)
+    await emit({ t: 'talk', id: job.id, items: old })
+    const ficha = page.getByTestId('ficha')
+    await expect(ficha.locator('.resposta')).toHaveCount(1)
+    await expect(ficha.locator('.escreve')).toHaveCount(0)
+    await page.waitForTimeout(700)
+    expect(await page.evaluate(() => (window as unknown as { starts: number[] }).starts)).toEqual([])
+
     const button = (await page.getByLabel('Enviar sobre isto').boundingBox())!
     const mine = [...old, told(3, null, 'confere de novo')]
     await emit({ t: 'talk', id: job.id, items: mine })
@@ -50,13 +53,19 @@ test('ao abrir nada se anima; a resposta que chega depois aparece aos poucos, e 
     await expect(written).toHaveCount(0, { timeout: 10_000 })
     await expect(ficha.locator('.resposta').last()).toContainText(long.trim())
 
+    // Com menos movimento, a que chega aparece inteira.
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await emit({ t: 'talk', id: job.id, items: [...mine, told(4, 'a2', long), told(5, 'a3', long)] })
+    await expect(ficha.locator('.resposta')).toHaveCount(3)
+    await expect(ficha.locator('.escreve')).toHaveCount(0, { timeout: 500 })
+
     // Fechada e reaberta, o que já se leu volta inteiro.
     await page.keyboard.press('Escape')
     await expect(ficha).toHaveCount(0)
     await page.getByTestId('tarefa-trabalho:f1').locator('.cobre').click()
     await page.waitForTimeout(1000)
     await emit(side)
-    await expect(ficha.locator('.resposta')).toHaveCount(2)
+    await expect(ficha.locator('.resposta')).toHaveCount(3)
     await expect(ficha.locator('.escreve')).toHaveCount(0)
   } finally {
     await close()

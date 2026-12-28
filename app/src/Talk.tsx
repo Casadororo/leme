@@ -2,7 +2,7 @@
 // fazer com cada mensagem.
 import { memo, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import { ActionCard } from './ActionCard'
-import { age, front, layout, nextAge, ofTask, replyId, spot, type Chat, type Item, type Proposal, type Row, type Turn } from './chat'
+import { age, front, layout, nextAge, ofTask, replyId, spot, work, type Chat, type Item, type Proposal, type Row, type Turn } from './chat'
 import { Icon } from './icons'
 import { Fold, Helm } from './Mark'
 import { calm } from './Mover'
@@ -235,7 +235,8 @@ function Paced({ text, from = 0, ws, testId, still, full }: { text: string; from
  * trouxe. */
 function Reply({ id, ws, text, brief, cut, fresh: arrived, still, turn, does, live = true }: { id: string; /** A frente que a escreveu. */ ws?: string; text: string; brief?: boolean; cut?: boolean; /** Chegou inteira agora: aparece no ritmo de leitura. */ fresh?: boolean; still?: boolean; turn?: Turn; does: Does; live?: boolean }) {
   // Lido uma vez, quando ela nasce: o que outra escreve depois não a muda.
-  const [from] = useState(() => (arrived ? 0 : resume(ws ?? '', text)))
+  // Com menos movimento, ou com a janela escondida, a que chegou aparece inteira.
+  const [from] = useState(() => (arrived ? (calm.matches || document.hidden ? null : 0) : resume(ws ?? '', text)))
   const [whole, full] = useReducer(() => true, from === null)
   const growing = !brief && !cut && !whole
   const [fresh] = useState(() => live && wrote.has(ws ?? ''))
@@ -255,12 +256,12 @@ function Foot({ turn, recall, fresh }: { turn: Turn; recall: (refs: Memo[]) => v
   const [on, setOn] = useState(false)
   // Uma conversa gravada por uma versão antiga só tem a linha com o tempo e o custo.
   // Que dela nasceu um trabalho ou uma pesquisa, quem diz é o recibo da mensagem.
-  const work = (turn.work || turn.line).split(' · ').filter((x) => x && !/^(\d+(,\d+)? s|US\$ .*|(subiu|iniciou) \d.*)$/.test(x))
+  const parts = work(turn.work || turn.line)
   const steps = turn.tools.length > 0
   return (
     <>
-      <div className={`rodape ${work.length ? '' : 'so'} ${fresh ? 'entra' : ''}`} data-testid="rodape">
-        {work.map((x) =>
+      <div className={`rodape ${parts.length ? '' : 'so'} ${fresh ? 'entra' : ''}`} data-testid="rodape">
+        {parts.map((x) =>
           x.startsWith('lembrou') && turn.memory.length ? (
             <button key={x} data-testid="lembrou" title="O que a memória trouxe para esta resposta" onClick={() => recall(turn.memory)}>
               {x}
@@ -390,11 +391,11 @@ export const Markdown = memo(function Markdown({ text, className = 'text', testI
 })
 
 /** O que o operador disse, à direita. Embaixo, o que o leme fez com isso ou precisa saber. */
-export function Mine({ id, images = [], text, held, children }: { id?: string | null; images?: string[]; text: string; /** Espera o núcleo que sobe. */ held?: boolean; children?: ReactNode }) {
+export function Mine({ id, images = [], text, held, old, children }: { id?: string | null; images?: string[]; text: string; /** Espera o núcleo que sobe. */ held?: boolean; /** Já estava na ficha quando ela abriu: não sai da caixa. */ old?: boolean; children?: ReactNode }) {
   // «@fretes …»: a frente a que a mensagem foi.
   const at = text.match(/^@[\p{L}\w-]+/u)?.[0] ?? ''
   return (
-    <div className="minha" data-m={id ?? undefined} data-home="conversa" data-from="caixa">
+    <div className="minha" data-m={id ?? undefined} data-home="conversa" data-from={old ? undefined : 'caixa'}>
       <div className={`mine balao ${held ? 'held' : ''}`}>
         {images.length > 0 && (
           <div className="fotos">
@@ -420,7 +421,7 @@ export const Entry = memo(function Entry({ it, turn, still, keys, age, asked, re
   switch (it.k) {
     case 'mine':
       return (
-        <Mine id={it.id ?? (it.told ? `dito:${it.told.n}` : replyId(it))} images={it.images} text={it.text}>
+        <Mine id={it.id ?? (it.told ? `dito:${it.told.n}` : replyId(it))} images={it.images} text={it.text} old={!!it.told && !it.fresh}>
           {it.told && <ToldTools m={it.told} retell={does.retell} />}
           {asked ? <Asked a={asked} replied dismiss={does.dismiss} /> : receipt && <Stub r={receipt} open={does.send} go={does.go} again={does.again} />}
         </Mine>

@@ -311,12 +311,18 @@ const notices = new Map()
 let lastNotice = null
 // Os servidores de notificação do Linux leem o texto como marcação (<b>, &amp;): no Linux o texto vai escapado.
 const plain = (s) => (win32 ? s : s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'))
+// O operador voltou à janela ou agiu: o que o chamava já foi visto e sai da área de notificações do sistema.
+function seen() {
+  for (const note of notices.values()) note.close()
+  notices.clear()
+}
 function notify(n) {
+  if (n === null) return seen()
   if (!['precisa', 'terminou'].includes(n?.group) || typeof n.title !== 'string' || typeof n.body !== 'string') return
   if (!demo && !Notification.isSupported()) return
   notices.get(n.group)?.close()
   const note = demo
-    ? Object.assign(new EventEmitter(), { close() {} })
+    ? Object.assign(new EventEmitter(), { close: () => fs.appendFileSync(path.join(demo, 'notificacoes-fechadas.txt'), `${n.group}\n`) })
     : new Notification({ title: n.title.slice(0, 200), body: plain(n.body.slice(0, 400)), silent: true })
   note.on('click', () => {
     show()
@@ -557,6 +563,7 @@ ipcMain.on('leme:in', (e, i) => {
   if (!fromWindow(e)) return
   if (i.t === 'pick') return pick()
   if (i.t === 'line' && i.id) unsent.set(i.id, i)
+  if (['line', 'decide', 'answer'].includes(i.t)) seen()
   if (up) toCore(i)
 })
 ipcMain.on('leme:notify', (e, n) => fromWindow(e) && notify(n))

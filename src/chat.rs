@@ -84,14 +84,6 @@ const HALF_DONE: &str = "a rede caiu no meio, e o leme já tinha começado uma a
 /// O recibo dela.
 const CUT_OFF: &str = "a rede caiu no meio";
 
-/// No fim de cada mensagem ao cérebro: o formato do leme, perto da pergunta, vence o estilo de
-/// resposta que a conta do operador força no Claude Code (medido em `docs/medidas.md`, seção 8).
-const FORMATO: &str = "[leme · formato do texto da resposta: 1 a 3 frases, sem títulos nem listas \
-                       (só com pedido de análise ou relatório, ou do que você lembra) e sem contar o \
-                       que leu ou procurou; ele vence qualquer outro estilo de resposta. Vale para o \
-                       texto, não para o trabalho: antes de responder, leia, investigue e abra a \
-                       análise que o pedido pedir]";
-
 /// Na mensagem seguinte a um turno que pensou a fundo (`brain::THINK`): o turno começa no modelo da
 /// frente, e o cérebro decide se o fio continua difícil.
 const THOUGHT: &str = "[leme · o turno anterior desta frente pensou a fundo. Se esta mensagem segue \
@@ -867,6 +859,8 @@ pub struct Chat<'a> {
     talked: HashMap<String, Vec<tasks::Told>>,
     /// Até onde se leu o transcript dos trabalhos abertos (`agents::listen`).
     ears: agents::Last,
+    /// Uma conversa aberta espera resposta: vale olhar o registro dela a cada `LISTEN_EVERY`.
+    hearing: bool,
     /// A tarefa aberta numa conversa própria (`/abrir`), e a frente para onde se volta.
     opened: Option<Opened>,
     /// A ficha aberta ao lado (`In::Open`), como a tela já a tem.
@@ -1247,7 +1241,7 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
                     Err(e) => chat.note(Level::Warn, format!("erro: {e}")),
                 },
                 Err(RecvTimeoutError::Timeout) => {
-                    if listened.elapsed() >= LISTEN_EVERY {
+                    if chat.hearing && listened.elapsed() >= LISTEN_EVERY {
                         listened = Instant::now();
                         chat.talk();
                     }
@@ -1387,6 +1381,7 @@ impl<'a> Chat<'a> {
             held: Vec::new(),
             talked: HashMap::new(),
             ears: agents::Last::default(),
+            hearing: false,
             side: None,
             about: String::new(),
             opened: None,
@@ -2579,6 +2574,7 @@ impl<'a> Chat<'a> {
             .collect();
         ids.dedup();
         self.talked.retain(|id, _| ids.contains(id));
+        self.hearing = false;
         for id in ids {
             let Ok((path, s)) = tasks::by_id(self.cfg, &id) else {
                 continue;
@@ -2586,8 +2582,13 @@ impl<'a> Chat<'a> {
             if s.task.kind != "trabalho" {
                 continue;
             }
-            agents::listen(self.cfg, &mut self.ears, &path, &s);
-            let items = tasks::talk(&path, &s);
+            let mut items = tasks::talk(&path, &s);
+            // O registro só se relê enquanto há o que esperar: ele roda, ou o operador falou por último.
+            if s.task.state == "rodando" || agents::awaits(&items, time::now_ms()) {
+                self.hearing = true;
+                agents::listen(self.cfg, &mut self.ears, &path, &s);
+                items = tasks::talk(&path, &s);
+            }
             if self.talked.get(&id) != Some(&items) {
                 self.talked.insert(id.clone(), items.clone());
                 self.out(Out::Talk { id, items });
@@ -2949,13 +2950,11 @@ impl<'a> Chat<'a> {
         // As marcas entram aqui, diferentes para a sessão que continua e para a nova.
         let at = prompt.len();
         let web = web || task.is_some_and(|t| t.web);
-        prompt += "\n";
         let after_thought = warm.as_ref().is_some_and(|b| b.thought);
         if after_thought {
-            prompt += THOUGHT;
             prompt += "\n";
+            prompt += THOUGHT;
         }
-        prompt += FORMATO;
         // Por último, o que mais pesa na resposta. A volta de uma análise não é mensagem nova: não se junta a nada.
         let asks = if back.is_some() { 0 } else { n };
         prompt += &requests::beside(&self.c, &others, &ahead, asks, sorting, cfg.tz_hours)?;
@@ -3863,6 +3862,10 @@ impl<'a> Chat<'a> {
                 continue;
             }
             t.since = fronts::ago(now - t.started_at);
+            let mine = told
+                .iter()
+                .filter(|m| m.from.is_none() && m.error.is_none());
+            t.asked_at = mine.map(|m| m.at).max();
             t.detail = tasks::told_detail(&t);
             // A pesquisa e o trabalho também se abrem rodando: a conversa deles leva o que o operador
             // tem a dizer, na próxima pausa.
@@ -4369,9 +4372,8 @@ impl Chat<'_> {
             return Ok(String::new());
         }
         Ok(format!(
-            "[leme · cartões que esperam a decisão do operador: {}. Eles continuam esperando: não \
-             proponha de novo o mesmo. Se ele corrigir ou desistir de um, tire-o com retirar_cartao \
-             antes de propor o novo.{}]\n",
+            "[leme · cartões que esperam a decisão do operador: {}. Já estão propostos: o que um deles pede \
+             não precisa de outro cartão.{}]\n",
             list.join("; "),
             order::reminder(&self.c, ws)?
         ))
@@ -5956,7 +5958,6 @@ pub mod tests {
         ));
         r.say("e agora?").unwrap();
         assert!(!r.last_prompt.contains(FUNDO), "{}", r.last_prompt);
-        assert!(r.last_prompt.ends_with(FORMATO), "{}", r.last_prompt);
         // Um evento gravado por outro (o vigia) vira uma linha, uma vez.
         let mut seen = 0;
         r.c.execute(
@@ -6134,7 +6135,7 @@ pub mod tests {
         );
         let made = call("acme/loja#12", "pode mergear o acme/loja#12");
         assert!(
-            made.starts_with("Proposta 1 criada. O operador digita acme/loja#12"),
+            made.starts_with("Proposta 1 criada.") && made.contains("digita acme/loja#12"),
             "{made}"
         );
         actions::close_turn(&cfg);

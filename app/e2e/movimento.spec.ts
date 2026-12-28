@@ -1,7 +1,7 @@
 // O movimento: uma peça que muda de lugar vai da casa antiga à nova, em vez de sumir de uma e aparecer na outra. O que se
 // move se conta pelas animações que a tela cria, com a identidade da peça (`data-m`).
 import { expect, test, type Page } from '@playwright/test'
-import { is, launch, row, say } from './app'
+import { is, launch, row, say, sender } from './app'
 
 type Move = { m: string; way: 'voa' | 'anda' | 'aparece'; dx: number; dy: number; ms: number }
 
@@ -26,9 +26,6 @@ const watch = (page: Page) =>
   })
 const moves = (page: Page, m: RegExp, way: Move['way']) => page.evaluate(() => (window as unknown as { moves: Move[] }).moves).then((all) => all.filter((x) => m.test(x.m) && x.way === way))
 
-/** Manda à janela o que o teste quiser, como o processo principal manda o que vem do núcleo. */
-const sender = (main: (expression: string) => Promise<unknown>) => (...outs: unknown[]) =>
-  main(`(() => { const w = require('electron').BrowserWindow.getAllWindows()[0].webContents; for (const o of ${JSON.stringify(outs)}) w.send('leme:out', o) })()`)
 const asked = { t: 'mine', text: 'a tabela_pedidos voltou a duplicar?', id: 'a0000000-0000-4000-8000-000000000001', images: [], ws: '' }
 const answered = [
   { t: 'text', ws: 'geral', text: 'Não voltou.', brief: false },
