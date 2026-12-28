@@ -92,6 +92,8 @@ pub enum Answer {
 pub struct Seen {
     pub cost: f64,
     pub answer: Answer,
+    /// O conector que ficou de fora de uma olhada que leu pelos outros: o nome e o estado.
+    pub left: Option<(String, String)>,
 }
 
 /// Uma olhada, com o teto de custo desta vez. Bloqueia: o motor a chama numa thread.
@@ -102,6 +104,7 @@ pub fn check(cfg: &Config, o: &Order, cap: f64) -> Seen {
         return Seen {
             cost: 0.0,
             answer: Answer::Failed(why),
+            left: None,
         };
     }
     let path = crate::agenda::path(cfg, &o.id);
@@ -154,14 +157,18 @@ pub fn check(cfg: &Config, o: &Order, cap: f64) -> Seen {
         if tools.is_empty() {
             let (name, status) = left.unwrap_or_default();
             let answer = Answer::Offline(name, status);
-            return Seen { cost, answer };
+            return Seen {
+                cost,
+                answer,
+                left: None,
+            };
         }
         rule["ferramentas"] = json!(tools);
         let out = match worker::run(cfg, &kind, &prompt, &rule) {
             Ok(out) => out,
             Err(e) => {
                 let answer = Answer::Failed(e.to_string());
-                return Seen { cost, answer };
+                return Seen { cost, answer, left };
             }
         };
         cost += out.cost;
@@ -174,15 +181,12 @@ pub fn check(cfg: &Config, o: &Order, cap: f64) -> Seen {
                 continue;
             }
         }
-        let answer = match answer(o.own_link.then_some(o.target.as_str()), out) {
+        let answer = match (answer(o.own_link.then_some(o.target.as_str()), out), &left) {
             // Não achou, e um ficou de fora: pode ser o que mostra a coisa.
-            Answer::Blind if left.is_some() => {
-                let (name, status) = left.unwrap_or_default();
-                Answer::Offline(name, status)
-            }
-            answer => answer,
+            (Answer::Blind, Some((name, status))) => Answer::Offline(name.clone(), status.clone()),
+            (answer, _) => answer,
         };
-        return Seen { cost, answer };
+        return Seen { cost, answer, left };
     }
 }
 
@@ -270,7 +274,8 @@ fn say(cfg: &Config, c: &Connection, o: &Order, mark: &str, now: i64, p: Value) 
 }
 
 /// O que a olhada muda na ordem, e o que ela diz na conversa.
-pub fn settle(cfg: &Config, c: &Connection, o: &mut Order, answer: Answer, now: i64) -> Res<()> {
+pub fn settle(cfg: &Config, c: &Connection, o: &mut Order, seen: Seen, now: i64) -> Res<()> {
+    let Seen { answer, left, .. } = seen;
     let title = o.title.clone();
     let stop = |o: &mut Order, why: &str| {
         o.state = "parou".into();
@@ -278,8 +283,46 @@ pub fn settle(cfg: &Config, c: &Connection, o: &mut Order, answer: Answer, now: 
         o.next = None;
         o.ended_at = Some(now);
     };
-    // Passou da conexão: a falta dela recomeça do zero.
-    if !matches!(answer, Answer::Offline(..)) {
+    // Um conector fora se diz uma vez, também quando a resposta veio dos outros.
+    let missing = match (&answer, &left) {
+        (Answer::Offline(name, status), _) => Some((name, status, false)),
+        (Answer::NotYet, Some((name, status))) => Some((name, status, true)),
+        _ => None,
+    };
+    if let Some((name, status, others)) = missing {
+        o.down += 1;
+        let login = status == "needs-auth";
+        // Segue na agenda: a olhada sem conector não chama o modelo e não custa nada.
+        let sure = login || status == "disabled" || status == connectors::ABSENT;
+        // Nunca olhou: diz na hora, e não daqui a três vezes.
+        if !o.warned && (sure || o.last.is_none() || o.down >= FAILS) {
+            o.warned = true;
+            let todo = if login {
+                format!(
+                    "o login do conector {name} venceu. Entre de novo (no claude.ai, em Conectores, \
+                     ou com /mcp no Claude Code)"
+                )
+            } else {
+                format!("o conector {name} não está conectando: confira se ele está ligado")
+            };
+            let line = if others {
+                format!("{todo}. Enquanto isso, olho «{title}» só pelos outros conectores.")
+            } else {
+                format!(
+                    "não estou conseguindo olhar «{title}»: {todo}. Depois volto a olhar sozinho."
+                )
+            };
+            say(
+                cfg,
+                c,
+                o,
+                &format!("fora:{now}"),
+                now,
+                json!({"linha": line}),
+            )?;
+        }
+    } else if left.is_none() {
+        // Passou da conexão: a falta dela recomeça do zero.
         (o.down, o.warned) = (0, false);
     }
     match answer {
@@ -312,42 +355,15 @@ pub fn settle(cfg: &Config, c: &Connection, o: &mut Order, answer: Answer, now: 
             o.fails += 1;
             o.last_said = Some("não achei".into());
         }
-        Answer::Offline(name, status) => {
-            o.down += 1;
-            let login = status == "needs-auth";
+        Answer::Offline(_, status) => {
             o.last_said = Some(
-                if login {
+                if status == "needs-auth" {
                     "sem login no conector"
                 } else {
                     "conector fora"
                 }
                 .into(),
             );
-            // Segue na agenda: a olhada sem conector não chama o modelo e não custa nada.
-            let sure = login || status == "disabled" || status == connectors::ABSENT;
-            // Nunca olhou: diz na hora, e não daqui a três vezes.
-            if !o.warned && (sure || o.last.is_none() || o.down >= FAILS) {
-                o.warned = true;
-                let todo = if login {
-                    format!(
-                        "o login do conector {name} venceu. Entre de novo (no claude.ai, em \
-                         Conectores, ou com /mcp no Claude Code)"
-                    )
-                } else {
-                    format!("o conector {name} não está conectando: confira se ele está ligado")
-                };
-                let line = format!(
-                    "não estou conseguindo olhar «{title}»: {todo}. Depois volto a olhar sozinho."
-                );
-                say(
-                    cfg,
-                    c,
-                    o,
-                    &format!("fora:{now}"),
-                    now,
-                    json!({"linha": line}),
-                )?;
-            }
         }
         Answer::Limit(limit) => {
             worker::say_limit(cfg, c, limit)?;
@@ -615,17 +631,26 @@ mod tests {
         .unwrap();
         answers(&cfg, r#"{"viu":true,"aconteceu":false}"#, "{}");
         let id = ask(&cfg, json!({})).unwrap().id;
+        // A resposta veio pelo que sobrou: o que ficou de fora é dito, uma vez só.
+        look(&cfg, &db, &id);
         let o = look(&cfg, &db, &id);
         assert_eq!(o.last_said.as_deref(), Some("ainda não"));
-        assert!(said(&db).is_empty());
+        assert_eq!(said(&db).len(), 1);
+        let line = said(&db)[0]["linha"].as_str().unwrap().to_string();
+        assert!(
+            line.contains("conector sumido não está conectando"),
+            "{line}"
+        );
+        assert!(line.contains("só pelos outros"), "{line}");
 
+        std::fs::remove_file(cfg.conf_dir.join("esperas.toml")).unwrap();
         answers(&cfg, "sem formato", "{}");
         let id = ask(&cfg, json!({"alvo": "card 13"})).unwrap().id;
         look(&cfg, &db, &id);
         let o = look(&cfg, &db, &id);
         assert_eq!(o.state, agenda::ACTIVE);
-        assert_eq!(said(&db).len(), 1);
-        let line = said(&db)[0]["linha"].as_str().unwrap().to_string();
+        assert_eq!(said(&db).len(), 2);
+        let line = said_last(&db)["linha"].as_str().unwrap().to_string();
         assert!(line.contains("ainda não consegui olhar"), "{line}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }

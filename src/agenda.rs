@@ -897,7 +897,7 @@ pub fn finish(cfg: &Config, c: &Connection, r: Ran) -> Res<()> {
         None,
     );
     // Cancelada enquanto olhava: só o gasto conta.
-    let seen = r.seen.map(|s| (o.state == ACTIVE).then_some(s.answer));
+    let seen = r.seen.map(|s| (o.state == ACTIVE).then_some(s));
     let out = match seen {
         None => Some(r.out),
         Some(answer) => {
