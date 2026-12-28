@@ -1364,6 +1364,9 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
             contract.ordem = s("ordem").into();
             (contract.repo, contract.desde) = (s("repo").into(), now);
             contract.pode = serde_json::from_value(args["pode"].clone()).unwrap_or_default();
+            if !contract.depois.is_empty() {
+                contract.seguir = args.clone();
+            }
             contract::save(&path, &contract)?;
             Some(contract::load(&path)?)
         }
@@ -1473,7 +1476,7 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
                 format!("pasta {}", s("pasta")),
                 format!("modelo {} · esforço {}", s("modelo"), s("esforco")),
             ],
-            wanted: contract.map_or(vec![], |c| contract::steps(&c, None)),
+            wanted: contract.map_or(vec![], |c| [contract::steps(&c, None), c.later()].concat()),
             ..Task::default()
         },
         pergunta: Some(s("texto").into()),
@@ -2197,7 +2200,7 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
             same
         })
     };
-    let mut wanted = contract::steps(&c, review.as_ref());
+    let mut wanted = [contract::steps(&c, review.as_ref()), c.later()].concat();
     // O que entra na conversa fica no lugar da última fala dele nesta vez.
     let source = (a.heard.end.as_ref())
         .and_then(|(m, _)| m.from.clone())
@@ -2252,7 +2255,7 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
             eprintln!("leme: o trabalho {} não voltou: {e}", s.task.id);
             lost = true;
             let r = review.unwrap_or_else(|| contract::unreviewed(&c, d, "ele não voltou"));
-            wanted = contract::steps(&c, Some(&r));
+            wanted = [contract::steps(&c, Some(&r)), c.later()].concat();
             match contract::settled(&c, &r) {
                 Next::Done {
                     falta,
@@ -2330,11 +2333,50 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         );
     }
     // A lista guarda o que já chegou a ele; a frase dele que virou item só aparece se ficou sem fazer.
-    let fresh: Vec<Step> = (wanted.iter())
+    wanted.retain(|w| w.state != "depois");
+    let mut fresh: Vec<Step> = (wanted.iter())
         .filter(|w| c.antes.is_empty() || w.state == "falhou" || !c.palavras.contains(&w.label))
         .cloned()
         .collect();
+    // A etapa seguinte do pedido só começa com tudo o que veio antes dela feito. Sem pergunta, o leme a
+    // começa; com uma, ela fica como o que falta, à vista, com a pergunta.
+    let done = missing.is_empty() && c.antes.iter().chain(&fresh).all(|i| i.state != "falhou");
+    let mut following = None;
+    if done && !c.depois.is_empty() {
+        let asks = (c.depois[0]["pergunta"].as_str())
+            .or(d
+                .and_then(|d| d.decisao.as_ref())
+                .map(|q| q.pergunta.as_str()))
+            .map(str::to_string);
+        // Um «não» dele no meio do caminho pode ser sobre as etapas de depois.
+        let back = c
+            .palavras
+            .iter()
+            .skip(1)
+            .any(|w| crate::order::holds_back(w));
+        if asks.is_none() && !back && held.is_empty() && !crate::improve::is(&c.seguir) {
+            following = Some((next_stage(&c), c.later()));
+        } else {
+            let waits = c.later().into_iter().map(|w| Step {
+                state: "falhou".into(),
+                note: Some("fica para a próxima etapa".into()),
+                ..w
+            });
+            fresh.extend(waits);
+            if let Some(w) = c.later().first() {
+                text += &format!(
+                    "\n\n**Falta a próxima etapa:** {}.",
+                    w.label.trim_end_matches('.')
+                );
+                if let Some(q) = c.depois[0]["pergunta"].as_str() {
+                    text += &format!(" Antes, preciso de você: {}", q.trim());
+                }
+            }
+        }
+        c.depois.clear();
+    }
     let mut shown: Vec<Step> = c.antes.iter().chain(&fresh).cloned().collect();
+    shown.extend(c.later());
     let state = if missing.is_empty() && shown.iter().all(|i| i.state != "falhou") {
         "pronto"
     } else {
@@ -2358,7 +2400,7 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         text += &format!("\n\n{line}");
         summary += &format!(" · {line}");
     }
-    tell(source, text.clone())?;
+    tell(source.clone(), text.clone())?;
     finish(cfg, path, seen, &s, state, summary, |t| {
         t.done_at = a.heard.end.as_ref().map(|(m, _)| m.at);
         t.text = Some(text);
@@ -2366,7 +2408,29 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     })?;
     let merge = held.iter().find(|g| outward::merges(g)).cloned();
     (c.fechada, c.pronta, c.seguro) = (turn, true, held);
-    keep(&c)?;
+    // Gravado antes de abrir o seguinte: o leme que fecha no meio não abre dois.
+    if keep(&c)?
+        && let Some((args, left)) = following
+    {
+        let name = args["nome"].as_str().unwrap_or_default().to_string();
+        let said = match launch(cfg, &args) {
+            Ok(_) => format!("Comecei a próxima etapa: «{name}»."),
+            Err(e) => {
+                tasks::edit(path, |s| {
+                    s.task.state = tasks::OPEN.into();
+                    let left = left.iter().map(|w| Step {
+                        state: "falhou".into(),
+                        note: Some("não começou".into()),
+                        ..w.clone()
+                    });
+                    s.task.wanted.extend(left);
+                    Ok(())
+                })?;
+                format!("Não consegui começar a próxima etapa, «{name}»: {e}")
+            }
+        };
+        tell(format!("{source}-seguinte"), said)?;
+    }
     if let Some(g) = merge {
         failed(&s.task.id, offer_merge(cfg, path, &g));
     }
@@ -2385,6 +2449,48 @@ fn skipped(cfg: &Config, path: &Path, c: &Contract) -> Vec<String> {
         }
     }
     out
+}
+
+const STAGE: &str = "\n\n## A etapa deste trabalho\n\n";
+
+/// Com o que abrir o trabalho da próxima etapa: o mesmo pedido, só com o que ainda falta dele.
+fn next_stage(c: &Contract) -> Value {
+    let mut a = c.seguir.clone();
+    let mut items = c.depois.clone();
+    let now = items[0]["texto"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if let Some(i) = items[0].as_object_mut() {
+        i.remove("depois");
+        i.remove("pergunta");
+    }
+    a["itens"] = items.into();
+    a["nome"] = now.chars().take(60).collect::<String>().into();
+    let asked = a["texto"].as_str().unwrap_or_default();
+    let mut text = format!(
+        "{}{STAGE}Este pedido tem várias etapas, e outro trabalho já entregou as de antes: veja os PRs e \
+         as branches do repositório antes de começar. A sua é só esta: {now}. Onde o texto acima falar em \
+         fazer outra etapa, ou em parar antes desta, vale o que está aqui.",
+        asked.split(STAGE).next().unwrap_or_default()
+    );
+    // O que ele disse depois do pedido, na conversa do trabalho, continua valendo.
+    let since = c.palavras.get(1..).unwrap_or_default().join("\n\n");
+    if !since.is_empty() {
+        text += &format!("\n\nDepois do pedido, ele disse:\n\n{since}");
+        a["junto"] = since.into();
+    }
+    a["texto"] = text.into();
+    // O que ele tirou no caminho não volta.
+    let mut may: Vec<outward::Grant> =
+        serde_json::from_value(a["pode"].clone()).unwrap_or_default();
+    may.retain(|g| c.pode.contains(g));
+    a["pode"] = json!(may);
+    if let Some(o) = a.as_object_mut() {
+        o.remove("liberou");
+    }
+    a
 }
 
 /// Os outros trabalhos que a mesma mensagem do operador abriu, com os itens deles: o que foi para um não
@@ -4575,6 +4681,80 @@ mod tests {
         let id = tasks::all(&cfg).pop().unwrap().task.id;
         let path = tasks::path(&cfg, &id);
         (cfg, repo, path)
+    }
+
+    /// Um pedido de duas etapas, a segunda num trabalho seguinte: ela começa sozinha quando a primeira
+    /// fica pronta; com uma decisão no meio, mostra a pergunta; e não passa na frente de uma etapa incompleta.
+    #[test]
+    fn the_next_stage_starts_only_after_a_whole_one_that_needs_no_decision() {
+        let run = |name: &str, more: Value, state: &str, then: &str| {
+            crate::brain::tests::use_fake_claude();
+            let mut cfg = config(name);
+            let repo = cfg.data_dir.join("loja");
+            std::fs::create_dir_all(&repo).unwrap();
+            cfg.repos = vec![("acme/loja".into(), repo.clone())];
+            cfg.claude_dir = cfg.data_dir.join("claude");
+            cfg.ensure_data_dir().unwrap();
+            let mut later = json!({"texto": "Publicar a vitrine", "depois": true});
+            later
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().cloned().unwrap_or_default());
+            let args = json!({"repo": "loja", "nome": "catálogo", "briefing": "Importe.",
+                "palavras": "importa o catálogo e publica a vitrine",
+                "itens": [{"texto": "Importar o catálogo"}, later]});
+            launch(&cfg, &launch_args(&cfg, &args, "pedidos").unwrap()).unwrap();
+            let first = tasks::all(&cfg).pop().unwrap();
+            assert_eq!(
+                first.task.wanted[1].state, "depois",
+                "à vista desde o começo"
+            );
+            let path = tasks::path(&cfg, &first.task.id);
+            contract::edit(&path, |c| {
+                c.voltas = 99;
+                c.palavras
+                    .extend([then.to_string()].into_iter().filter(|w| !w.is_empty()));
+            })
+            .unwrap();
+            let one = json!({"id": 1, "estado": state, "prova": "a branch", "falta": "metade"});
+            let turn = contract::load(&path).unwrap().vez;
+            contract::deliver(&path, turn, &json!({"itens": [one]})).unwrap();
+            let done = finish_turn(&cfg, &path, ended(&repo, "Importei."));
+            let next: Vec<Saved> = (tasks::all(&cfg).into_iter())
+                .filter(|t| t.task.id != done.task.id)
+                .collect();
+            let said: Vec<String> = tasks::told(&path).into_iter().map(|t| t.text).collect();
+            (cfg, path, done, next, said.join("\n"))
+        };
+
+        let (cfg, _, done, next, said) = run("etapa-segue", Value::Null, "feito", "");
+        assert_eq!(done.task.state, "pronto", "{said}");
+        assert!(
+            said.contains("Comecei a próxima etapa: «Publicar a vitrine»."),
+            "{said}"
+        );
+        let theirs = contract::load(&tasks::path(&cfg, &next[0].task.id)).unwrap();
+        assert_eq!(theirs.list(), "1. Publicar a vitrine\n");
+        assert!(theirs.depois.is_empty());
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+
+        let asks = json!({"pergunta": "Publico em qual loja?"});
+        let (cfg, _, done, next, said) = run("etapa-pergunta", asks, "feito", "");
+        assert_eq!((done.task.state.as_str(), next.len()), (tasks::OPEN, 0));
+        assert!(said.contains("Publico em qual loja?"), "{said}");
+        assert_eq!(done.task.wanted[1].state, "falhou");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+
+        let (cfg, path, done, next, _) = run("etapa-espera", Value::Null, "em_parte", "");
+        assert_eq!((done.task.state.as_str(), next.len()), (tasks::OPEN, 0));
+        assert_eq!(done.task.wanted[1].state, "depois");
+        assert_eq!(contract::load(&path).unwrap().depois.len(), 1);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+
+        let not = "a vitrine não precisa mais";
+        let (cfg, _, done, next, _) = run("etapa-dispensada", Value::Null, "feito", not);
+        assert_eq!((done.task.state.as_str(), next.len()), (tasks::OPEN, 0));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
     /// O trabalho como o CLI o lista quando a vez dele acaba, com a última mensagem.

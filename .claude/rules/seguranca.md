@@ -199,6 +199,11 @@ núcleo, com teste.
 - **Pré-condições** de uma proposta são conferidas de novo na hora de executar.
 - **Log de ações** só de acréscimo, com o que foi pedido, aprovado e feito.
 
+  - **A etapa seguinte de um pedido** (`agents::next_stage`) é a única abertura sem turno: os itens dela foram
+    gravados quando o primeiro trabalho começou, o briefing leva o pedido dele e nada que o trabalho anterior
+    escreveu, a permissão é a que o pedido deu e ele não tirou depois, e a pasta se confere de novo. Com uma
+    pergunta, um «não» ou um «espera» dele, ou numa melhoria do leme, não começa.
+
 ## Quando a palavra do operador basta (`src/order.rs`)
 
 Vale para o que roda sem cartão: começar um trabalho e abrir ou seguir uma análise. Quem entende a

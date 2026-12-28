@@ -66,6 +66,10 @@ pub struct Contract {
     /// O trecho da mensagem que pediu o trabalho: por ele a mesma ordem não começa duas vezes (`order::twins`).
     pub ordem: String,
     pub itens: Vec<Item>,
+    /// As etapas do pedido que ficam para o trabalho seguinte, como o cérebro as escreveu, e com o que este
+    /// foi aberto: acabado este, o leme abre o da próxima (`agents::next_stage`).
+    pub depois: Vec<Value>,
+    pub seguir: Value,
     /// A vez de agora: sobe a cada vez que o leme acorda o agente. A entrega de uma vez que já fechou
     /// fica no registro e não conta.
     pub vez: u32,
@@ -129,7 +133,11 @@ impl Contract {
                     .map(String::from)
             };
             if let Some(texto) = s("texto") {
-                self.add(texto, s("conferir"));
+                // A primeira é sempre deste trabalho.
+                match i["depois"] == true && !self.itens.is_empty() {
+                    true => self.depois.push(i.clone()),
+                    false => self.add(texto, s("conferir")),
+                }
             }
         }
     }
@@ -241,13 +249,36 @@ impl Contract {
         self.lidas = self.palavras.len();
     }
 
-    /// Os itens numerados, como o agente e o revisor os leem.
+    /// Os itens numerados, como o agente e o revisor os leem, e o operador no cartão.
     pub fn list(&self) -> String {
-        self.itens
+        let mut out: String = self
+            .itens
             .iter()
             .map(|i| match &i.conferir {
                 Some(how) => format!("{}. {} (como se confere: {how})\n", i.id, i.texto),
                 None => format!("{}. {}\n", i.id, i.texto),
+            })
+            .collect();
+        if !self.depois.is_empty() {
+            out += "\nFicam para o trabalho seguinte (não são deste, e não faltam aqui):\n";
+            for i in &self.depois {
+                out += &format!("- {}", i["texto"].as_str().unwrap_or_default().trim());
+                if let Some(q) = i["pergunta"].as_str() {
+                    out += &format!(" (antes, ele decide: {})", q.trim());
+                }
+                out += "\n";
+            }
+        }
+        out
+    }
+
+    /// As etapas que ficam para depois, como a tela as mostra enquanto ninguém as começa.
+    pub fn later(&self) -> Vec<Step> {
+        (self.depois.iter())
+            .map(|i| Step {
+                label: i["texto"].as_str().unwrap_or_default().trim().into(),
+                state: "depois".into(),
+                note: None,
             })
             .collect()
     }
