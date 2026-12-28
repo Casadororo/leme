@@ -399,6 +399,9 @@ volta ao modelo:
   - **No diff** (`log -p`, `show`, `diff`, `gh pr diff`), o trecho do arquivo some, do cabeçalho até a
     última linha que o `@@` conta. Ficam recusados `--relative`, `--word-diff`, `--graph` junto com o
     diff e o `--color` do `gh`.
+  - **Na busca de conteúdo** (`log -S`, `-G`), os arquivos de segredo ficam de fora, com um caminho no
+    comando ou sem ele, e o resultado diz isso: saber que um texto existe neles já conta o que há lá. O
+    `--full-diff` com ela é recusado, e no lugar do `--follow` vão os nomes que o arquivo já teve.
   - **O nome de um objeto tem de dizer o arquivo:** `revisão:caminho`, com um commit, uma branch ou uma
     tag antes do `:` e o caminho contado da raiz (`./x` conta da pasta do `-C`). O id de um conteúdo ou
     de uma pasta é recusado (a lista de uma pasta vem do `ls-tree`), e o `diff` não compara duas pastas.
@@ -430,6 +433,14 @@ volta ao modelo:
   `--upload-pack`; nenhum argumento absoluto, com `..` ou com nome de arquivo de segredo; `branch` e
   `tag` só listam; `ls-remote` só com o nome de um remoto do repositório do operador. Nada de `fetch`, `checkout`, `reset` nem
   `push`: o estado remoto vem do `gh`.
+  - **O portão lê as opções como o `git` as lê** (`history::takes_value`): o valor que começa por `-` só
+    passa colado na opção (`--sort=-committerdate`), a opção que ficou sem valor é recusada, e o nome
+    depois de um `--` conta como nome. Opção nova que toma a palavra seguinte entra também ali.
+  - **O teste `what_the_gate_accepts_only_reads`** roda no `git` instalado as combinações que o portão
+    aceita, num repositório cujo config chama programas, e confere que nenhuma muda um arquivo, roda um
+    programa ou mostra a isca. O CI roda uma amostra; `LEME_TUDO=1` roda todas.
+  - **O campo que confere a assinatura** (`%G?`, `%(signature)`) é recusado, porque quem confere é outro
+    programa.
 - **O repositório que veio dentro de outro** (num PR, numa dependência) tem um config que manda no `git`:
   roda programa, fala com um servidor, grava arquivo. As duas camadas são uma função só para os dois backends (`src/git.rs`):
   - **`git::check`, no portão e na busca do `agy`:** o repositório de uma pasta da regra, com os worktrees
