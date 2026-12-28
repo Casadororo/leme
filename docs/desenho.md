@@ -869,6 +869,17 @@ o que se pula (a aprovação, o check que falhou, o CI rodando), e a linha final
 obrigatória». Um «não faz bypass» na mensagem vence qualquer outra frase dela, e uma frase com «disse», «falou» ou
 parecido não libera bypass.
 
+**O que o leme não sabe conferir** (a configuração ou uma variável do repositório, a existência dele, uma escrita
+desconhecida pela API, o Slack por `curl`) não tem frase que libere: vira o botão «Libero: rodar uma vez, em
+acme/loja, o comando `…`». O clique vale para aquele comando, escrito igual, naquele repositório, uma vez, e o
+portão o gasta antes de rodar. O que ele não leria inteiro (variável, `$(…)`, `|`, arquivo, segredo, caractere
+invisível) continua recusado, com a instrução de escrever os valores na linha.
+
+Medido em 28/12 sobre 387 chamadas de 24 conversas de trabalhos de verdade, passadas pela trava sem executar:
+34 recusas, 31 a um clique, 3 de forma de escrever (dois `git push` sem o nome da branch e um script que o
+portão não lê), e nenhuma de configuração ou de API. O único bloqueio à toa era a busca
+`slack_search_public_and_private`, lida como «busca e depois outra ação»; agora passa.
+
 **A recusa não para o trabalho.** Ela diz ao modelo, numa frase, para seguir com o resto, entregar e pôr em
 `falta` o que espera o operador. O portão guarda o que recusou, com o alvo. No fim, se algo do pedido ficou
 faltando, o leme mostra o que segurou, e «Pedir o que falta» leva a frase do próprio leme («Libero: o merge de

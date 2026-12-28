@@ -5,7 +5,7 @@ import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
 import { double } from './atualizador'
-import { asks, BYPASS, closed, demoDir, gateLog, github, holdBypass, is, killCore, launch, openRow, order, picture, reads, removeDir, row, say, stuck, tell } from './app'
+import { asks, BYPASS, closed, demoDir, gateLog, github, holdBypass, holdCommand, is, killCore, launch, openRow, order, picture, reads, removeDir, row, say, stuck, tell } from './app'
 import { dictionaries } from './dicionarios'
 import { seedLongAsk } from './longo'
 
@@ -329,6 +329,14 @@ scene('o trabalho que só espera a aprovação: um clique faz o merge com bypass
   await is(row(page, 'trabalho'), 'pronto em parte', 45_000)
   await expect(page.getByRole('button', { name: BYPASS })).toBeVisible()
   await take('trabalho-bypass')
+})
+
+scene('o trabalho que o leme não sabe conferir: o botão mostra o comando inteiro', async ({ page, demo, take }) => {
+  await say(page, 'começa um trabalho para a conferência do fechamento')
+  holdCommand(demo, await gateLog(demo))
+  await is(row(page, 'trabalho'), 'pronto em parte', 45_000)
+  await expect(page.getByRole('button', { name: /gh variable set AMBIENTE/ })).toBeVisible()
+  await take('trabalho-comando')
 })
 
 scene('a pergunta no fim de uma mensagem longa', async ({ page, demo, take }) => {
