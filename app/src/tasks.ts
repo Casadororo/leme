@@ -25,8 +25,9 @@ export function elapsed(ms: number): string {
 
 /** De quando se conta o tempo: o último pedido do operador a ela ou, sem outro, o começo. */
 export const since = (t: Task) => t.asked_at ?? t.started_at
-/** Quanto durou o pedido, ou há quanto tempo roda. Com o leme fechado, `ended_at` é a hora em que ele abriu e viu. */
-export const took = (t: Task) => elapsed((ended(t) ? (t.done_at ?? t.ended_at ?? Date.now()) : Date.now()) - since(t))
+/** Quanto a tarefa durou, ou há quanto tempo o pedido roda. Com o leme fechado, `ended_at` é a hora em que ele abriu e
+ * viu. */
+export const took = (t: Task) => elapsed(ended(t) ? (t.done_at ?? t.ended_at ?? Date.now()) - t.started_at : Date.now() - since(t))
 
 /** «Hoje», na lateral: o que terminou nas últimas 16 h. */
 export const DAY = 16 * 3_600_000

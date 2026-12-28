@@ -205,6 +205,8 @@ impl Heard {
     fn line(&mut self, line: &[u8]) {
         let raw = String::from_utf8_lossy(line);
         let his = raw.contains(r#""type":"assistant""#);
+        // Uma mensagem a ele (o aviso de um comando que acabou, a cobrança) o põe a andar de novo.
+        self.closed &= his || !raw.contains(r#""type":"user""#);
         if his && raw.contains(r#""type":"tool_use""#) {
             self.worked = true;
             self.step(line);
@@ -382,31 +384,27 @@ fn step_line(block: &Value) -> Option<String> {
 }
 
 /// Uma frase que se lê na tela: em português, sem comando nem caminho.
-// ponytail: lista curta de palavras; uma frase em inglês que escape aparece como veio.
+// ponytail: português é ter acento ou uma destas palavras; a frase sem nenhum dos dois cai no texto do tipo do passo.
 fn plain(said: &str) -> bool {
     const CODE: [&str; 6] = ["/", "\\", "`", "$", "_", "--"];
     const COMMAND: [&str; 16] = [
         "cargo", "npm", "npx", "git", "grep", "rg", "sed", "awk", "curl", "jq", "docker", "bash",
         "python", "node", "pytest", "rspec",
     ];
-    const VERBS: [&str; 32] = [
-        "run", "runs", "check", "checks", "list", "show", "read", "find", "search", "get",
-        "create", "update", "delete", "install", "build", "fetch", "wait", "commit", "push",
-        "view", "print", "count", "open", "write", "add", "remove", "start", "stop", "verify",
-        "inspect", "look", "watch",
+    const PORTUGUESE: [&str; 17] = [
+        "de", "do", "da", "dos", "das", "para", "com", "em", "que", "um", "uma", "na", "no", "os",
+        "pela", "pelo", "onde",
     ];
-    const ENGLISH: [&str; 7] = ["the", "and", "of", "with", "from", "in", "to"];
-    if said.is_empty() || said.contains('\n') || CODE.iter().any(|c| said.contains(c)) {
+    if said.contains('\n') || CODE.iter().any(|c| said.contains(c)) {
         return false;
     }
     let low = said.to_lowercase();
-    let first = low.split_whitespace().next().unwrap_or_default();
     let file = |w: &str| w.trim_end_matches('.').contains('.');
+    let words = || low.split(|c: char| !c.is_alphanumeric());
     !low.split_whitespace().any(file)
-        && !low
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|w| COMMAND.contains(&w) || ENGLISH.contains(&w))
-        && !VERBS.contains(&first)
+        && !words().any(|w| COMMAND.contains(&w))
+        && (low.chars().any(|c| "áàâãéêíóôõúç".contains(c))
+            || words().any(|w| PORTUGUESE.contains(&w)))
 }
 
 /// O que o trabalho mudou na pasta dele desde que começou (`since`): os arquivos dos commits de depois
@@ -1728,24 +1726,41 @@ pub fn follow(
         }
         // Quem entrega voltou ao trabalho, ainda que não diga em que passo está.
         let back = delivered || a.heard.planned >= since;
-        let ours_done = ours.as_ref().is_none_or(|c| c.pronta);
+        // Ele fechou a vez e continua no ar, à espera de algo: a resposta já vai à conversa, se a cobrança da entrega
+        // não o trouxe de volta depois dela. Entregue, a resposta é a da entrega, e não o «entreguei» que vem depois.
+        let waits = (a.heard.end.as_ref()).filter(|(m, _)| {
+            running
+                && a.heard.closed
+                && m.at >= since
+                && now - m.at >= SETTLED_MS
+                && !contract::asked_since(&path, m.at)
+        });
+        let answer = waits.map(|(m, _)| {
+            let delivery = ours
+                .as_ref()
+                .and_then(|c| contract::delivered(&path, c.vez));
+            let text = delivery.map_or_else(|| m.text.clone(), |d| d.resposta);
+            Told { text, ..m.clone() }
+        });
+        let waits = answer.is_some();
         let closes = ours.filter(|c| {
             !running
                 && (a.state == "pronto" || delivered)
                 && !(c.pronta && only_answered(&s, a.heard.worked, back))
         });
-        // Ele fechou a vez e continua no ar, à espera de algo: a resposta já vai à conversa. Sem a entrega que o
-        // contrato cobra, a cobrança ainda o segura, e o que ele disse não é o fim.
-        let waits = running
-            && a.heard.closed
-            && (delivered || ours_done)
-            && (a.heard.end.as_ref()).is_some_and(|(m, _)| now - m.at >= SETTLED_MS);
         let mut said = a.heard.said.clone();
         // Com contrato, quem leva o fim da vez à conversa é a conferência (`close`).
-        if waits || (!running && closes.is_none()) {
+        if !running && closes.is_none() {
             said.extend(a.heard.end.iter().map(|(m, _)| m.clone()));
         }
+        // O «entreguei» de uma vez com entrega não entra ao lado da resposta.
+        if let Some(r) = &answer {
+            said.retain(|m| m.from != r.from);
+        }
         failed(&id, tasks::heard(&path, &said));
+        if let Some(r) = answer.filter(|r| !shown(&path, r)) {
+            failed(&id, tasks::heard_as(&path, r));
+        }
         let done = update(&path, &s, |s| {
             // A conferência acabou de gravar a pergunta: esta leitura é de antes, e a esconderia.
             if closes.is_some() && s.task.state == ASKS {
@@ -1811,6 +1826,11 @@ pub fn follow(
         }
     }
     ends
+}
+
+/// A conversa já traz essa fala com esse texto.
+fn shown(path: &Path, reply: &Told) -> bool {
+    (tasks::told(path).iter()).any(|m| m.from == reply.from && m.text == reply.text)
 }
 
 fn failed(id: &str, done: Res<()>) {
@@ -2119,6 +2139,10 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     let (missing, unseen) = match next {
         Next::Wait => {
             if keep(&c)? {
+                // O que espera é de fora: a resposta que ele entregou já vai à conversa.
+                if d.is_some() && !answer.is_empty() {
+                    tell(source, answer.into())?;
+                }
                 update(path, seen, |s| {
                     (s.task.progress, s.task.waiting) =
                         (Some(c.line(cfg.tz_hours)), c.espera.is_some());
@@ -2135,7 +2159,9 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
                 None => format!("O leme conferiu e devolveu o que falta:\n{}", open(&wanted)),
             };
             // Sem entrega nesta vez, o que ele escreveu é a resposta, e fica na conversa ao lado da nota.
-            let from = match d.is_some() || waited.is_some() {
+            let read = (tasks::told(path).iter())
+                .any(|m| m.from.as_ref() == Some(&source) && m.text == answer);
+            let from = match (d.is_some() || waited.is_some()) && !read {
                 true => source.clone(),
                 false => format!("vez-{turn}"),
             };
@@ -3828,6 +3854,12 @@ mod tests {
             ),
             (7_000, "Read", json!({}), "lendo arquivos"),
             (8_000, "TaskUpdate", json!({}), "lendo arquivos"),
+            (
+                8_500,
+                "Bash",
+                json!({"command": "x", "description": "Confirm branch state"}),
+                "rodando um comando",
+            ),
             (9_000, "Edit", json!({}), "mexendo nos arquivos"),
             (
                 9_500,
@@ -4581,6 +4613,79 @@ mod tests {
         let _held = tasks::try_lock(&path, "fim").unwrap().unwrap();
         let s = stop(&cfg, &path, ended(&repo, "Entreguei."));
         assert_eq!(s.task.state, ASKS);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// Todo trabalho nasce com a entrega combinada. A vez que fecha à espera de um comando leva a resposta à
+    /// conversa, a não ser que a cobrança o tenha chamado de volta; a entregue que espera algo de fora também, e a
+    /// nota do leme depois dela não a apaga.
+    #[test]
+    fn a_contract_job_that_waits_shows_its_answer() {
+        let (cfg, repo, path) = contract_job("espera-a-vista");
+        let waiting = |repo: &Path, id: &str, said: &str| {
+            let mut a = Agent {
+                state: "rodando".into(),
+                alive: true,
+                ..ended(repo, said)
+            };
+            a.heard.closed = true;
+            let at = time::now_ms() - SETTLED_MS;
+            let told = Told {
+                text: said.into(),
+                at,
+                from: Some(id.into()),
+                ..Told::default()
+            };
+            a.heard.end = Some((told, true));
+            a
+        };
+        let pass = |cfg: &Config, path: &Path, a: Agent| {
+            for end in follow(cfg, &[a], &mut Last::default(), time::now_ms() + 1) {
+                end.join().unwrap();
+            }
+            tasks::load(path).unwrap().task
+        };
+        let talk = |path: &Path| -> Vec<String> {
+            tasks::told(path).into_iter().map(|m| m.text).collect()
+        };
+        let t = pass(
+            &cfg,
+            &path,
+            waiting(&repo, "a1", "Refiz o PR, agora espero o CI."),
+        );
+        assert!(t.waiting);
+        assert_eq!(talk(&path), ["Refiz o PR, agora espero o CI."]);
+        let asked = json!({"v": 1, "vez": 1, "at": time::now_ms(), "cobrada": true});
+        std::fs::write(path.with_extension("entregas.jsonl"), format!("{asked}\n")).unwrap();
+        let t = pass(&cfg, &path, waiting(&repo, "a2", "Ainda não entreguei."));
+        assert!(!t.waiting);
+        assert_eq!(talk(&path).len(), 1);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+
+        let (cfg, repo, path) = contract_job("entrega-a-vista");
+        let block = json!({"o_que": "recusa do CI", "tentei": ["rodei de novo"],
+            "passa_sozinho": true, "tentar_em_min": 30});
+        let d = json!({"resposta": "Esperando o CI.", "impedimento": block,
+            "itens": [{"id": 1, "estado": "feito", "prova": "x"},
+                {"id": 2, "estado": "nao_feito", "falta": "o CI"}]});
+        contract::deliver(&path, contract::load(&path).unwrap().vez, &d).unwrap();
+        pass(&cfg, &path, waiting(&repo, "e1", "Entreguei."));
+        assert_eq!(talk(&path), ["Esperando o CI."]);
+        let over = || Agent {
+            state: "pronto".into(),
+            alive: false,
+            ..waiting(&repo, "e1", "Entreguei.")
+        };
+        let t = pass(&cfg, &path, over());
+        assert!(t.waiting);
+        contract::edit(&path, |c| c.espera.as_mut().unwrap().ate = 0).unwrap();
+        pass(&cfg, &path, over());
+        let talk = talk(&path);
+        // O que ele leu continua lá, agora com o que ficou de fora.
+        assert!(
+            talk.iter().any(|m| m.starts_with("Esperando o CI.")),
+            "{talk:?}"
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

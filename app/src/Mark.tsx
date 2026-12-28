@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from 'react'
 import { Icon } from './icons'
 import { away, useTick } from './pieces'
-import type { Look } from './tasks'
+import { elapsed, type Look } from './tasks'
 
 const SIGN: Partial<Record<Look, string>> = {
   espera: 'M10 5.6v5.2M10 14h.01',
@@ -19,8 +19,8 @@ const LAP = 15 * 60_000
 const LAPS = 3
 
 /** `since`: quando o operador pediu a última coisa a ela. `waiting`: ela espera algo de fora. */
-export function Mark({ look, since, waiting, title, size = 18 }: { look: Look; since?: number; waiting?: boolean; title?: string; size?: number }) {
-  if (look === 'rodando') return <Clock since={since} waiting={waiting} title={title} size={size} />
+export function Mark({ look, since, waiting, size = 18 }: { look: Look; since?: number; waiting?: boolean; size?: number }) {
+  if (look === 'rodando') return <Clock since={since} waiting={waiting} size={size} />
   if (look === 'esperando') {
     return (
       <svg className="marca m-esperando" width={size} height={size} viewBox="0 0 20 20" aria-hidden>
@@ -38,7 +38,7 @@ export function Mark({ look, since, waiting, title, size = 18 }: { look: Look; s
 
 /** O relógio: o disco enche com o tempo desde o pedido, e o brilho corre pela borda enquanto o trabalho anda. Esperando
  * algo de fora, o brilho para e a borda fica tracejada. O brilho gira só com `transform`, que o compositor faz sozinho. */
-function Clock({ since, waiting, title, size }: { since?: number; waiting?: boolean; title?: string; size: number }) {
+function Clock({ since, waiting, size }: { since?: number; waiting?: boolean; size: number }) {
   useTick(since !== undefined, 10_000)
   const t = since === undefined ? 0 : Math.max(0, Date.now() - since)
   const done = Math.floor(t / LAP)
@@ -47,6 +47,7 @@ function Clock({ since, waiting, title, size }: { since?: number; waiting?: bool
   // O disco é a fatia: um traço da largura do raio inteiro.
   const r = 2.8
   const c = 2 * Math.PI * r
+  const title = since === undefined ? undefined : `há ${elapsed(t)} neste pedido`
   return (
     <span className={`marca relogio volta-${lap} ${waiting ? 'm-esperando' : ''}`} style={{ width: size, height: size }} title={title} data-testid="relogio" data-volta={lap} data-cheio={part.toFixed(2)} aria-hidden>
       <svg width={size} height={size} viewBox="0 0 20 20">

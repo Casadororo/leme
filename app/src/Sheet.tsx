@@ -48,7 +48,7 @@ export default function Sheet({ t, opened, note, ask, talk, talked, box, close, 
         <Icon n="x" size={16} />
       </button>
       <header className="topo-detalhe">
-        <Mark look={look(t)} since={since(t)} waiting={t.waiting} title={over ? undefined : `há ${took(t)} neste pedido`} size={22} />
+        <Mark look={look(t)} since={since(t)} waiting={t.waiting} size={22} />
         <div>
           <h2>{t.title}</h2>
           <p className="dim">

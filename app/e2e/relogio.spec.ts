@@ -36,9 +36,17 @@ test('o relógio enche com o tempo desde o pedido, uma volta a cada 15 min, e n�
     await expect(clock(6).locator('.brilho')).toHaveCount(0)
     await expect(clock(6).locator('.aro')).toHaveCSS('stroke-dasharray', '2.6px, 2.4px')
     await expect(row(page, 'trabalho').filter({ hasText: 'trabalho 6' }).locator('.cobre')).toHaveAttribute('title', /há 12 min neste pedido/)
+    // Terminado, o que se diz é quanto a tarefa levou, e não a resposta à última mensagem.
+    await emit(job(7, 40, { state: 'pronto', asked_at: ago(0), ended_at: Date.now(), done_at: Date.now(), progress: null }))
+    await row(page, 'trabalho').filter({ hasText: 'trabalho 7' }).locator('.cobre').click()
+    await expect(page.getByTestId('ficha').locator('header p')).toContainText('levou 40 min')
+    // O clique em cima do relógio é da linha.
+    const box = (await clock(2).boundingBox())!
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+    await expect(page.getByTestId('ficha').locator('header')).toContainText('trabalho 2')
     // Com o movimento reduzido, fica a cor e o enchimento.
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    await expect(clock(2).locator('.brilho')).toHaveCSS('animation-name', 'none')
+    await expect(clock(2).locator('.brilho')).toBeHidden()
     await expect(clock(3)).toHaveAttribute('data-volta', '1')
   } finally {
     await close()
