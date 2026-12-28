@@ -442,11 +442,11 @@ function apply(c: Chat, o: Action): Chat {
     }
     case 'proposal': {
       // Editada ou cancelada, a proposta volta com o mesmo id: o cartão que espera muda no lugar e pede
-      // a decisão de novo. Um decidido (ou expirado) com o mesmo id fica como está. O novo entra na
-      // conversa da frente que o propôs.
+      // a decisão de novo, como a que o operador trouxe de volta. Um decidido (ou expirado) com o mesmo id
+      // fica como está. O novo entra na conversa da frente que o propôs.
       const at = card(o.id)
-      return at && at.it.decided === null
-        ? at.put({ ...at.it, p: o, edited: at.it.edited || at.it.p.text !== o.text, tap: null, run: null })
+      return at && (at.it.decided === null || at.it.decided.status === 'tirada')
+        ? at.put({ ...at.it, p: o, decided: null, edited: at.it.edited || at.it.p.text !== o.text, tap: null, run: null })
         : // O cartão de uma ficha fechada nasce na principal: na conversa fechada, nada diria que ele espera.
           add({ k: 'card', p: o, decided: null, edited: false, tap: null, run: null, checked: null }, c.side?.id === o.ws ? o.ws : null)
     }
@@ -584,7 +584,7 @@ export function layout(items: Item[]): Row[] {
       if (last?.k === 'ends') last.es.push(e)
       else rows.push({ k: 'ends', es: [e] })
       // O lembrete, o resumo do dia e o que houve com o PR de um trabalho dizem algo na própria linha: ficam sozinhos.
-    } else if (last?.k === 'events' && ![e, ...last.es].some((x) => ['lembrete', 'resumo', 'pr'].includes(x.kind))) last.es.push(e)
+    } else if (last?.k === 'events' && ![e, ...last.es].some((x) => ['lembrete', 'espera', 'resumo', 'pr'].includes(x.kind))) last.es.push(e)
     else rows.push({ k: 'events', es: [e] })
   }
   return rows

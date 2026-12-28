@@ -15,6 +15,7 @@ mod contract;
 mod db;
 mod demo;
 mod entities;
+mod espera;
 mod eval;
 #[cfg(test)]
 mod fake_cli;

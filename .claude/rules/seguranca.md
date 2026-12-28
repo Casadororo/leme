@@ -203,7 +203,7 @@ núcleo, com teste.
     frase, sem negação, dois-pontos nem aspas antes dela. Um pedaço da mensagem não conta, porque quem escolhe o trecho é o cérebro. O núcleo não distingue o
     que ele digitou do que colou numa linha só. Não vale para o trabalho, a conferência nem
     a análise, porque ali o texto é do cérebro.
-  - O aviso da tela e o «retirar» de um cartão continuam olhando só o que o próprio turno leu.
+  - O aviso da tela continua olhando só o que o próprio turno leu.
 - **Pré-condições** de uma proposta são conferidas de novo na hora de executar.
 - **Log de ações** só de acréscimo, com o que foi pedido, aprovado e feito.
 
@@ -404,9 +404,9 @@ Enter.
 - «Comecei» só se diz depois do primeiro passo da sessão. Parada antes dele, a linha diz o que falta
   e oferece tentar de novo ou cancelar: nos botões, ou com quaisquer palavras do operador, e o modelo diz
   qual das duas elas pedem. Pela conversa, o núcleo confere como num começo (`order::way_out`): numa
-  conversa marcada, tentar de novo é só no clique, e cancelar também, no turno que leu. Desistir, daqui
-  ou de um cartão, aceita uma palavra só («esquece»), se ela é a mensagem inteira: nada roda, e a tela diz
-  quem tirou e por quais palavras.
+  conversa marcada, tentar de novo é só no clique, e cancelar também, no turno que leu. Desistir daqui
+  aceita uma palavra só («esquece»), se ela é a mensagem inteira: nada roda, e a tela diz quem tirou e por
+  quais palavras. O cartão que espera sai com `retirar_cartao` (abaixo).
 
 ## Executar uma ação aprovada
 
@@ -420,10 +420,15 @@ Enter.
   que o Enter é a regra, que o texto usa mensagens de outras pessoas. A regra de segurança é a mesma.
 - **O cartão espera até o operador decidir.** Mensagem nova, outro cartão, `/clear` e fechar o leme não o
   expiram. Quem segura a aprovação é o núcleo: ela só vale para os argumentos que a tela mostrou (o
-  `args_hash` vai no próprio `UPDATE`, e a aprovação guardada com o banco ocupado leva o dela), as
+  `args_hash` vai no próprio `UPDATE`, e a aprovação guardada com o banco ocupado leva o dela), e as
   pré-condições se conferem na hora de executar (o merge também para se apareceu um aviso ruim que o
-  cartão não mostrava), e o cérebro só tira um cartão (`retirar_cartao`) com as palavras do operador, num
-  turno que não leu texto de terceiros; o cartão diz que foi o leme e cita as palavras.
+  cartão não mostrava).
+- **O cérebro tira e troca cartão que espera** (`retirar_cartao`; `substitui` nas ferramentas que propõem), sem as
+  palavras do operador e também num turno que leu texto de terceiros: nada é executado, a linha diz o motivo, e
+  «trazer de volta» devolve o cartão como estava (`actions::restore`, só do operador e só para o que o leme tirou).
+  O novo de uma troca nasce pendente, com o Enter e o aviso de sempre, e a tecla apertada na hora da troca, ou o
+  nome de um T3 digitado ali, não vale para ele. O cartão de versão tirado não volta se já há outro esperando, nem o de um trabalho que já começou. Continuam fechados: aprovar, editar por ele e tirar o que já se decidiu ou está rodando. Um
+  trabalho não tem turno, e não alcança nenhum dos dois.
 - **Uma tecla nunca aprova o que não foi lido:**
   - As teclas são de um cartão só, o que as mostra. O que chega ou muda ao lado não as toma: ele fica com
     elas até se decidir.
@@ -655,6 +660,28 @@ volta ao modelo:
 - Um teto de custo por chamada (`--max-budget-usd`) e um prazo; `/parar` e Ctrl+C o param.
 - Usou a web ou leu texto de outras pessoas no GitHub, o turno que recebe o resultado fica
   contaminado.
+
+## A espera (`src/espera.rs`, o `agendar` de tipo `espera`)
+
+- Um trabalhador sem arquivo, sem web, sem memória e sem conversa guardada, só com as ferramentas de
+  leitura que a conta declarou (`leitura` do `cards.toml` e do `esperas.toml`), negadas as demais. Só
+  entra nome inteiro (`mcp__<conector>__<ferramenta>`), nunca o conector, um `*` nem as de escrever do
+  `cards.toml`. Que as declaradas só leiam, quem garante é o operador.
+- O «sim» e o «ainda não» só valem depois de uma leitura de conector que voltou sem erro (a resposta em
+  formato fechado não conta). No `agy` a espera não é oferecida.
+- O que ele lê é texto de outras pessoas, e **ela só avisa**: do que o modelo responde saem o sim ou não
+  e um link que veio num campo de link do resultado de uma ferramenta. O endereço do `alvo` só vira link
+  quando o operador o escreveu na mensagem que pediu a espera (`espera::own_link`, conferido no `agendar`):
+  quem preenche o campo é o modelo. A linha
+  da conversa leva o nome da ordem e nada do que foi lido, então não marca a conversa.
+- Vale em qualquer conversa, sem cartão: ela não manda nada para fora. A ordem nasce das palavras do
+  operador, como as outras.
+- O `--restricted` só carrega os conectores do claude.ai. Para um servidor da própria conta, a espera
+  passa ao CLI o `.claude.json` dela em `--mcp-config` (só confere que ele tem `mcpServers`; nada dele vai
+  na linha de comando), e os servidores que a regra não
+  usa seguem em `deniedMcpServers` e não sobem (medido por `mcp_status`). Só a espera faz isso. Um
+  servidor local recém-criado, ainda fora da lista de conectores do leme, sobe na primeira olhada, sem
+  ferramenta liberada: aceito, porque o operador o instalou e ele já sobe em toda sessão dele.
 
 ## Análise na pasta (`abrir_analise`, `seguir_analise`)
 

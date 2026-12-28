@@ -16,7 +16,7 @@
 use crate::config::Config;
 use crate::settings::Settings;
 use crate::tasks::{self, Saved, Task};
-use crate::{Res, actions, research, time, worker};
+use crate::{Res, actions, espera, research, time, worker};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -46,8 +46,15 @@ pub const ACTIVE: &str = "ativa";
 pub struct Order {
     /// `agenda:mj9x2k1f`
     pub id: String,
-    /// `lembrete` ou `pesquisa`.
+    /// `lembrete`, `pesquisa` ou `espera` (`espera.rs`).
     pub kind: String,
+    /// Na espera: a coisa vigiada (o card, o protótipo), como o operador a chamou.
+    pub target: String,
+    /// Na espera: o `target` é um endereço que o operador escreveu (`espera::own_link`).
+    pub own_link: bool,
+    /// Na espera: já avisou que o conector está fora, e há quantas olhadas seguidas ele está.
+    pub warned: bool,
+    pub down: u32,
     /// O nome curto, como o painel o mostra e o operador o chama («a do deploy»).
     pub title: String,
     /// O texto do lembrete, ou o que a pesquisa confere e quando é novidade.
@@ -263,6 +270,10 @@ pub fn after(o: &Order, after: i64, tz: i64) -> Option<i64> {
     } else {
         return None;
     };
+    let next = match o.kind.as_str() {
+        espera::KIND => espera::working(next, tz),
+        _ => next,
+    };
     o.until.is_none_or(|u| next <= u).then_some(next)
 }
 
@@ -283,9 +294,10 @@ pub fn create(cfg: &Config, args: &Value, ws: Option<String>, now: i64) -> Res<O
             .map(String::from)
     };
     let kind = s("tipo").unwrap_or_else(|| "pesquisa".into());
-    if !matches!(kind.as_str(), "lembrete" | "pesquisa") {
-        return Err(format!("tipo inválido: «{kind}» (lembrete ou pesquisa)").into());
+    if !matches!(kind.as_str(), "lembrete" | "pesquisa" | espera::KIND) {
+        return Err(format!("tipo inválido: «{kind}» (lembrete, pesquisa ou espera)").into());
     }
+    let waits = kind == espera::KIND;
     let text = s("texto").ok_or("falta o texto")?;
     let title = crate::context::cut(&s("nome").unwrap_or_else(|| text.clone()), 60);
     let mut days = Vec::new();
@@ -304,7 +316,37 @@ pub fn create(cfg: &Config, args: &Value, ws: Option<String>, now: i64) -> Res<O
     }
     days.sort_unstable();
     days.dedup();
-    let every = args["cada_min"].as_i64();
+    let mut every = args["cada_min"].as_i64();
+    let target = s("alvo").unwrap_or_default();
+    if waits {
+        if espera::tools(cfg).is_empty() {
+            return Err(
+                "a conta não declara conector de leitura, então não dá para ficar de olho \
+                        nisso: diga ao operador e ofereça um lembrete com hora"
+                    .into(),
+            );
+        }
+        if target.is_empty() {
+            return Err(
+                "diga em alvo o que vigiar (o número ou o link do card, do protótipo)".into(),
+            );
+        }
+        let same = |o: &&Order| {
+            o.state == ACTIVE && o.kind == kind && o.target.to_lowercase() == target.to_lowercase()
+        };
+        if args["outra"] != true
+            && let Some(o) = all(cfg).iter().find(same)
+        {
+            return Err(format!(
+                "já estou de olho em «{}», para avisar quando: {}. Se é o mesmo pedido, só diga isso \
+                 ao operador; se é outra coisa a avisar, chame de novo com outra true.",
+                o.target, o.text
+            )
+            .into());
+        }
+        every = Some(every.unwrap_or(espera::EVERY).max(espera::MIN_EVERY));
+        days.clear();
+    }
     if every.is_some() && !days.is_empty() {
         return Err("use cada_min ou dias, não os dois".into());
     }
@@ -342,12 +384,14 @@ pub fn create(cfg: &Config, args: &Value, ws: Option<String>, now: i64) -> Res<O
         title,
         text: crate::context::cut(&text, 2000),
         ws,
-        hour: s("hora"),
-        date: s("data"),
+        target,
+        own_link: args["link_dele"] == true,
+        hour: s("hora").filter(|_| !waits),
+        date: s("data").filter(|_| !waits),
         days,
         every,
-        until_found: args["ate_achar"] == true,
-        web: args["web"] == true,
+        until_found: waits || args["ate_achar"] == true,
+        web: args["web"] == true && !waits,
         limpa: args["limpa"] == true,
         repos,
         ordem: s("ordem").unwrap_or_default(),
@@ -376,6 +420,7 @@ pub fn create(cfg: &Config, args: &Value, ws: Option<String>, now: i64) -> Res<O
             }
             Some(t)
         }
+        None if waits => Some(o.start + espera::DAYS_AHEAD * time::DAY_MS),
         // A que se repete a cada tanto, sem «até», acaba no fim do dia em que começa.
         None if o.every.is_some() => Some(end_of_day(o.start, tz)),
         None => None,
@@ -436,6 +481,9 @@ pub fn when(o: &Order, now: i64, tz: i64) -> String {
     } else {
         moment(o.next.unwrap_or(o.start), now, tz)
     };
+    if o.kind == espera::KIND {
+        s += " no horário de trabalho";
+    }
     let until = o.until.map(
         |u| match time::local_day(u, tz) - time::local_day(now, tz) {
             0 => time::minute(u, tz)[11..].to_string(),
@@ -563,7 +611,11 @@ pub fn tick(cfg: &Config, c: &Connection, now: i64, since: i64, busy: bool) -> R
         // Um minuto de folga: o leme que reabre logo (a atualização, o núcleo que reinicia) ainda roda
         // a vez que acabou de vencer.
         // A que o limite da conta segurou não se perde: roda ao abrir.
-        if next < since - CLOSED_GRACE_MS && o.last_said.as_deref() != Some(LIMITED) {
+        // A espera também não: quem espera quer saber se aconteceu.
+        if next < since - CLOSED_GRACE_MS
+            && o.kind != espera::KIND
+            && o.last_said.as_deref() != Some(LIMITED)
+        {
             // Passou com o leme fechado: conta as vezes e segue da próxima depois de agora.
             let mut n = 0;
             let mut t = Some(next);
@@ -682,7 +734,7 @@ fn day_ceiling(cfg: &Config, c: &Connection, now: i64, per_day: f64) -> Res<()> 
     Ok(())
 }
 
-fn end(o: &mut Order, why: &str, now: i64) {
+pub(crate) fn end(o: &mut Order, why: &str, now: i64) {
     o.state = "acabou".into();
     o.why = Some(why.into());
     o.next = None;
@@ -739,6 +791,8 @@ pub struct Ran {
     /// O `cap` era o que sobrava do dia, menor que o teto por vez.
     pub day: bool,
     pub out: Result<research::Asked, String>,
+    /// O que a olhada de uma espera viu; com ele, `out` não vale.
+    pub seen: Option<espera::Seen>,
 }
 
 /// A pergunta que vai à pesquisa: o que o operador pediu, a última resposta para comparar e a
@@ -769,6 +823,17 @@ pub fn run(cfg: &Config, o: &Order, settings: &Settings) -> Ran {
     let now = time::now_ms();
     let left = settings.agenda.per_day_usd - spent_today(cfg, now);
     let cap = settings.agenda.per_run_usd.min(left).max(0.01);
+    let day = left < settings.agenda.per_run_usd;
+    if o.kind == espera::KIND {
+        return Ran {
+            id: o.id.clone(),
+            started: now,
+            cap,
+            day,
+            out: Err(String::new()),
+            seen: Some(espera::check(cfg, o, cap)),
+        };
+    }
     let mut cfg = cfg.clone();
     cfg.deep.cap_usd = cap;
     let repos: Vec<&str> = o.repos.iter().map(String::as_str).collect();
@@ -779,8 +844,9 @@ pub fn run(cfg: &Config, o: &Order, settings: &Settings) -> Ran {
         id: o.id.clone(),
         started: now,
         cap,
-        day: left < settings.agenda.per_run_usd,
+        day,
         out,
+        seen: None,
     }
 }
 
@@ -822,12 +888,25 @@ pub fn finish(cfg: &Config, c: &Connection, r: Ran) -> Res<()> {
     let mut o = load(cfg, &r.id)?;
     let _ = std::fs::remove_file(path(cfg, &r.id).with_extension("parar"));
     let _ = std::fs::remove_file(path(cfg, &r.id).with_extension("andamento.json"));
+    let asked = r.out.as_ref().ok();
     let (cost, mut line) = (
-        r.out
-            .as_ref()
-            .map_or(0.0, |a| a.1["cost"].as_f64().unwrap_or(0.0)),
+        r.seen.as_ref().map_or_else(
+            || asked.map_or(0.0, |a| a.1["cost"].as_f64().unwrap_or(0.0)),
+            |s| s.cost,
+        ),
         None,
     );
+    // Cancelada enquanto olhava: só o gasto conta.
+    let seen = r.seen.map(|s| (o.state == ACTIVE).then_some(s));
+    let out = match seen {
+        None => Some(r.out),
+        Some(answer) => {
+            if let Some(a) = answer {
+                espera::settle(cfg, c, &mut o, a, now)?;
+            }
+            None
+        }
+    };
     if o.day != today {
         o.day = today;
         o.spent = 0.0;
@@ -837,9 +916,10 @@ pub fn finish(cfg: &Config, c: &Connection, r: Ran) -> Res<()> {
     o.last_at = Some(now);
     let repeats = o.every.is_some() || !o.days.is_empty();
     let per_day = crate::settings::load(&cfg.conf_dir).agenda.per_day_usd;
-    let failed = match r.out {
-        Err(e) => Some(e),
-        Ok((text, mut step, mut plan, sources)) => {
+    let failed = match out {
+        None => None,
+        Some(Err(e)) => Some(e),
+        Some(Ok((text, mut step, mut plan, sources))) => {
             step["at"] = now.into();
             step["ws"] = o.ws.clone().into();
             step["agenda"] = o.id.clone().into();
@@ -994,7 +1074,7 @@ pub fn finish(cfg: &Config, c: &Connection, r: Ran) -> Res<()> {
 /// O que a ordem cortada no limite de gasto diz no painel.
 const CUT: &str = "parou no limite de gasto";
 /// O que a ordem diz da vez que o limite de uso da conta cortou.
-const LIMITED: &str = "parou no limite da conta";
+pub(crate) const LIMITED: &str = "parou no limite da conta";
 
 /// A novidade vira uma tarefa pronta do painel; com `cut` (a causa do corte, a frase da conversa),
 /// o que ela achou vira uma «sem conclusão»: a linha da conversa e o resultado no L3 da frente
@@ -1360,6 +1440,7 @@ mod tests {
             cap,
             day,
             out: Ok(("achei metade".into(), step, Vec::new(), Vec::new())),
+            seen: None,
         }
     }
 

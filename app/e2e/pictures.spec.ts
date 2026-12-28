@@ -90,6 +90,15 @@ scene('pensando: o passo e a palavra à toa', async ({ page, take }) => {
   await take('app-pensando', 'agora')
 }, { env: { LEME_DEMO_LENTO_PENSAR: '5' } })
 
+scene('pensando ao lado: a conversa com o trabalho que roda', async ({ page, take }) => {
+  await say(page, 'começa um trabalho na loja para corrigir a importação')
+  const job = row(page, 'trabalho')
+  await expect(job.locator('.agora')).toContainText('conferir a chave', { timeout: 30_000 })
+  await openRow(job)
+  await expect(page.getByTestId('escrevendo')).toContainText('conferir a chave')
+  await take('app-pensando-ficha', 'agora')
+})
+
 scene('a resposta sendo escrita', async ({ page, take }) => {
   await say(page, ASK)
   await expect(page.getByTestId('partial')).toHaveText(/acme\/loja#12/)
@@ -209,6 +218,20 @@ scene('o cartão de uma mensagem, e a linha em que ele vira', async ({ page, tak
   await button(page, 1, /^Enviar/).click()
   await expect(page.getByTestId('proposta-1').getByTestId('conferencia')).toHaveText(/^conferido/)
   await take('cartao-enviado')
+})
+
+scene('um cartão corrigido entra no lugar do antigo, e o que perdeu o sentido sai', async ({ page, take }) => {
+  await say(page, ASK)
+  await answered(page, 1)
+  await say(page, THREAD)
+  await expect(button(page, 1, /^Enviar/)).toBeVisible()
+  await take('troca-antes')
+  await say(page, 'na verdade, manda assim: foi a importação, o PR corrige')
+  await expect(button(page, 2, /^Enviar/)).toBeVisible()
+  await take('troca-depois')
+  await say(page, 'já avisei por fora')
+  await expect(page.getByTestId('proposta-2').getByRole('button', { name: 'trazer de volta' })).toBeVisible()
+  await take('cartao-tirado')
 })
 
 scene('o envio com o nome de um canal e o id de outro: o cartão mostra o do id e avisa', async ({ page, take }) => {
@@ -477,6 +500,9 @@ scene('a agenda na conversa: o que passou com o leme fechado, e o lembrete na ho
   order(demo, { id: 'agenda:agora', kind: 'lembrete', title: 'conferir a versão no ar', next: Date.now() + 1000 })
   await expect(page.locator('.event.lembrete')).toBeVisible({ timeout: 10_000 })
   await take('agenda-conversa')
+  order(demo, { id: 'agenda:espera', kind: 'espera', title: 'protótipo do card 12', target: 'card 12', next: Date.now() + 1000 })
+  await expect(page.locator('.event.espera')).toBeVisible({ timeout: 15_000 })
+  await take('agenda-espera')
 }, { before: (demo) => order(demo, { id: 'agenda:passou', kind: 'lembrete', title: 'revisar o PR do frete', next: Date.now() - 10 * 60_000 }) })
 
 // A memória, aberta pelo «lembrou 5» da resposta.

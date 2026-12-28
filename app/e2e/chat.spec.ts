@@ -321,7 +321,7 @@ test('três cartões: o que chega na hora do Enter não é aprovado, e cada tecl
   }
 })
 
-test('uma correção termina com um cartão só, e o antigo diz que foi o leme que o tirou', async () => {
+test('uma correção troca o cartão: o antigo vira linha, o Enter espera a leitura do novo, e o tirado volta', async () => {
   const { page, close } = await launch()
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
@@ -329,11 +329,20 @@ test('uma correção termina com um cartão só, e o antigo diz que foi o leme q
     const send = page.locator('[data-testid^="proposta-"] .acoes').getByRole('button', { name: /^Enviar/ })
     await expect(send).toHaveCount(1)
     await say(page, 'na verdade, manda assim: foi a importação, o PR corrige')
-    await expect(page.getByTestId('proposta-1').getByTestId('decisao')).toContainText('o leme tirou, porque você disse «na verdade, manda assim»')
     await expect(page.getByTestId('proposta-2')).toContainText('Foi a importação em lote')
+    // O Enter de quem ia mandar o antigo não aprova o que entrou no lugar antes de ele ser lido.
+    const box = page.getByLabel('mensagem', { exact: true })
+    await box.press('Enter')
+    await expect(page.getByText('o cartão acabou de aparecer: leia e tecle de novo')).toBeVisible()
+    await expect(page.getByTestId('proposta-1').getByTestId('decisao')).toContainText('trocado pelo de baixo')
+    await expect(send).toHaveCount(1)
+    await say(page, 'já avisei por fora')
+    await expect(page.getByTestId('proposta-2').getByTestId('decisao')).toContainText('o leme tirou: o aviso já saiu por fora')
+    await expect(send).toHaveCount(0)
+    await page.getByTestId('proposta-2').getByRole('button', { name: 'trazer de volta' }).click()
     await expect(send).toHaveCount(1)
     await reads(page)
-    await page.getByLabel('mensagem', { exact: true }).press('Enter')
+    await box.press('Enter')
     await expect(page.getByTestId('proposta-2').getByTestId('decisao')).toContainText('Enviado em #loja-suporte')
   } finally {
     await close()

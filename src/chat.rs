@@ -352,8 +352,9 @@ pub enum Out {
         cancel: bool,
     },
     /// Como a proposta terminou: `feita`, `falhou`, `incerta` (parou onde não se sabe se a escrita
-    /// saiu), `recusada`, `retirada` (o leme a tirou, com as palavras do operador) ou `expirada`. Uma
-    /// cancelada antes da escrita volta como `Proposal`.
+    /// saiu), `recusada`, `retirada` (deixou de valer: o pedido seguiu por outro caminho), `tirada` (o leme
+    /// a tirou ou trocou, e o operador pode trazê-la de volta) ou `expirada`. Uma cancelada antes da escrita, ou
+    /// que ele trouxe de volta, volta como `Proposal`.
     Decided {
         #[cfg_attr(test, ts(type = "number"))]
         id: i64,
@@ -604,6 +605,8 @@ pub enum Choice {
     Cancel,
     /// Tenta de novo a ação que falhou antes de escrever.
     Retry,
+    /// Traz de volta o cartão que o leme tirou ou trocou.
+    Restore,
 }
 
 /// A tarefa aberta numa conversa própria (`/abrir`): o cartão dela, e a frente para onde se volta.
@@ -1715,6 +1718,14 @@ impl<'a> Chat<'a> {
                 }
                 // T3: o nome do alvo digitado é o Enter dele.
                 typed if actions::confirm(&actions::get(&self.c, id)?) == Some(typed.trim()) => {
+                    // A espera vale para o nome também: o cartão que trocou este tem o mesmo nome de alvo.
+                    if self.early() {
+                        self.note(
+                            Level::Dim,
+                            "o cartão acabou de aparecer: leia e tecle de novo",
+                        );
+                        return Ok(false);
+                    }
                     return self
                         .decide(id, Choice::Approve, Some(typed.into()))
                         .map(|_| false);
@@ -3661,8 +3672,8 @@ impl<'a> Chat<'a> {
         early
     }
 
-    /// Os que se decidiram fora daqui deixam de esperar: o que o cérebro tirou a pedido do operador
-    /// (`actions::withdraw`) e o que ele decidiu em outra janela do leme (o app e a TUI juntos). O desta
+    /// Os que se decidiram fora daqui deixam de esperar: o que o cérebro tirou ou trocou
+    /// (`actions::withdraw`, `actions::propose_over`) e o que ele decidiu em outra janela do leme (o app e a TUI juntos). O desta
     /// não se grava na conversa: quem decidiu já gravou o fim de verdade.
     fn settled(&mut self) -> Res<()> {
         for id in self.pending.clone() {
@@ -3671,14 +3682,15 @@ impl<'a> Chat<'a> {
             };
             match p.status.as_str() {
                 "pendente" => {}
-                // Sem motivo, foi o operador em outra janela; com ele, o leme a pedido dele.
+                // Sem motivo, foi o operador em outra janela; com ele, o leme.
                 "recusada" if p.result.is_empty() => {
                     self.gone(id);
                     self.decided(id, "recusada", format!("proposta {id} recusada"));
                 }
                 "recusada" => {
                     self.gone(id);
-                    self.decided(id, "retirada", p.result);
+                    let status = if p.pulled { "tirada" } else { "retirada" };
+                    self.decided(id, status, p.result);
                 }
                 _ => {
                     self.gone(id);
@@ -4389,7 +4401,8 @@ impl Chat<'_> {
         }
         Ok(format!(
             "[leme · cartões que esperam a decisão do operador: {}. Já estão propostos: o que um deles pede \
-             não precisa de outro cartão.{}]\n",
+             não precisa de outro cartão. Para corrigir um, proponha o certo com substitui; o que perdeu o \
+             sentido sai com retirar_cartao.{}]\n",
             list.join("; "),
             order::reminder(&self.c, ws)?
         ))
@@ -4404,6 +4417,16 @@ impl Chat<'_> {
                 return Ok(());
             }
             Choice::Retry => return self.retry_run(id),
+            Choice::Restore => {
+                self.settled()?;
+                return match actions::restore(&self.c, self.cfg, id) {
+                    Ok(()) => self.wait(id),
+                    Err(e) => {
+                        self.note(Level::Warn, e.to_string());
+                        Ok(())
+                    }
+                };
+            }
             _ => {}
         }
         self.settled()?;
@@ -4467,7 +4490,7 @@ impl Chat<'_> {
                     Err(e) => self.note(Level::Warn, e.to_string()),
                 }
             }
-            (Choice::Cancel | Choice::Retry, _) => {}
+            (Choice::Cancel | Choice::Retry | Choice::Restore, _) => {}
         }
         Ok(())
     }
@@ -4798,6 +4821,10 @@ fn scan_events(cfg: &Config, c: &Connection, seen: i64) -> Res<(Vec<Out>, i64)> 
             });
         let link = match &made {
             Some(s) => s.task.link.clone(),
+            None if kind == crate::espera::KIND => p["link"]["url"].as_str().map(|url| Link {
+                url: url.into(),
+                label: p["link"]["label"].as_str().unwrap_or_default().into(),
+            }),
             None if kind == "pr" => Some(Link {
                 url: reference.clone(),
                 label: "GitHub".into(),
@@ -6228,6 +6255,8 @@ pub mod tests {
         );
         assert!(!cfg.data_dir.join("run/gh-merge.txt").exists());
 
+        // A recusa redesenhou o cartão: ele o lê antes de digitar.
+        r.guard = None;
         r.say("acme/loja#12").unwrap();
         assert!(r.pending.is_empty());
         assert_eq!(actions::get(&r.c, 1).unwrap().status, "feita");
@@ -9385,6 +9414,59 @@ pub mod tests {
         // Sem cartão, é uma mensagem como outra.
         r.say("x").unwrap();
         assert_eq!(tasks::told(&path).last().unwrap().text, "x");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O Enter que ia para o cartão antigo não aprova o que entrou no lugar, nem pela tecla nem pelo app, e
+    /// o trazido de volta espera a decisão de novo.
+    #[test]
+    fn the_card_that_took_the_place_is_not_approved_unread() {
+        let cfg = config("troca-sem-ler");
+        cfg.ensure_data_dir().unwrap();
+        let (tx, rx) = channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        r.keys = true;
+        actions::open_turn(&cfg, "geral", "avisa o time").unwrap();
+        let args = json!({"canal": "C1", "texto": "a importação voltou"});
+        let old = actions::propose(&r.c, &cfg, "envio", &args, "avisar", true).unwrap();
+        read(&mut r, old);
+        let new =
+            actions::propose_over(&r.c, &cfg, "envio", &args, "avisar", true, Some(old)).unwrap();
+        actions::close_turn(&cfg);
+        r.take_cards(old, "geral", "").unwrap();
+        r.handle("").unwrap();
+        r.input(In::Decide {
+            id: new,
+            choice: Choice::Approve,
+            text: None,
+            enter: Some(true),
+        })
+        .unwrap();
+        assert_eq!(actions::get(&r.c, new).unwrap().status, "pendente");
+        r.decide(old, Choice::Restore, None).unwrap();
+        assert_eq!(actions::get(&r.c, old).unwrap().status, "pendente");
+        assert_eq!(r.pending, [new, old]);
+        let seen: Vec<String> = rx
+            .try_iter()
+            .filter_map(|o| match o {
+                Out::Decided { id, status, .. } => Some(format!("{status} {id}")),
+                Out::Proposal { id, .. } => Some(format!("cartão {id}")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(seen.last(), Some(&format!("cartão {old}")), "{seen:?}");
+        assert!(seen.contains(&format!("tirada {old}")), "{seen:?}");
+
+        // O merge do mesmo PR tem o mesmo nome: quem o digitava para o antigo não aprova o novo.
+        actions::open_turn(&cfg, "geral", "faz o merge").unwrap();
+        let args = json!({"alvo": "acme/loja#12"});
+        let old = actions::propose(&r.c, &cfg, "merge", &args, "", true).unwrap();
+        read(&mut r, old);
+        let new = actions::propose_over(&r.c, &cfg, "merge", &args, "", true, Some(old)).unwrap();
+        actions::close_turn(&cfg);
+        r.take_cards(old, "geral", "").unwrap();
+        r.handle("acme/loja#12").unwrap();
+        assert_eq!(actions::get(&r.c, new).unwrap().status, "pendente");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

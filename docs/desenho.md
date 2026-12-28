@@ -959,8 +959,9 @@ não é o prazo, são estas quatro coisas:
   tecla não vale, a tecla presa nunca passa, e com o texto em edição nenhuma tecla decide. Toda tecla que
   não valeu diz por quê, no rodapé da caixa (na TUI, numa nota).
 - **Uma correção não deixa dois:** cada mensagem diz ao cérebro quais cartões esperam (o número e o
-  tipo), e `retirar_cartao` tira o antigo, só com as palavras do operador naquele turno, que o cartão
-  cita. Num turno que leu texto de outras pessoas nenhum sai: o cérebro diz qual o operador pode recusar.
+  tipo). O cartão corrigido entra com `substitui` no lugar do antigo, na mesma gravação, e o antigo vira a
+  linha «trocado pelo de baixo»; o que perdeu o sentido sai com `retirar_cartao`, com o motivo na linha. Nos
+  dois casos a linha tem «trazer de volta», e o que já se decidiu não sai.
 
 **No app (fase 3):** uma tela só. À esquerda, a barra com o trabalho; ao lado, a folha da conversa; a ficha de uma
 tarefa abre à direita dela (numa janela estreita, por cima), e a memória, os PRs e as configurações abrem num painel por cima. O visual é
@@ -1123,8 +1124,12 @@ na hora marcada ou a cada intervalo. O cérebro a grava pela ferramenta `agendar
 operador em `ordem` (como o T1, o núcleo confere que estão na mensagem do turno); `agenda` lista e
 `cancelar_agendada` tira uma, com as palavras dele também.
 
-- **Em arquivo:** `agenda/<id>.json` (0600, trocado por renomeação), com o tipo (`lembrete` ou
-  `pesquisa`), o texto, a frente, quando (a hora e a data, os dias da semana ou o intervalo em
+- **A espera** (`src/espera.rs`) é o terceiro tipo, para o que só um conector mostra: um trabalhador
+  barato (o modelo leve, esforço baixo, só as ferramentas de leitura declaradas, uma leitura e «aconteceu:
+  sim ou não») a cada 30 min no horário de trabalho, sem pesquisa. Achou, grava o evento `espera` com o
+  link; as regras estão em `.claude/rules/seguranca.md`, «A espera».
+- **Em arquivo:** `agenda/<id>.json` (0600, trocado por renomeação), com o tipo (`lembrete`,
+  `pesquisa` ou `espera`), o texto, a frente, quando (a hora e a data, os dias da semana ou o intervalo em
   minutos), até quando (`ate`, `ate_achar`), a próxima vez, a última resposta e o gasto do dia. O
   intervalo começa agora e, sem `ate`, acaba no fim do dia; o mínimo é de 5 min, e cabem 20 ativas.
 - **O agendador** é o mesmo laço que lê os eventos (a cada segundo, `Chat::agenda`). O lembrete

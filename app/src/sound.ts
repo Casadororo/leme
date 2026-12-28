@@ -4,7 +4,7 @@
 // tarefa, o cartão que pede o Enter, o lembrete que chegou na hora); nunca pela conversa de antes, que
 // volta ao abrir ou recarregar. A notificação do sistema (`notify.ts`) ouve os mesmos acontecimentos,
 // um por um.
-import { ofTask, type Proposal } from './chat'
+import { ofTask, plain, type Proposal } from './chat'
 import { ASKS } from './pieces'
 import type { Out } from './protocol/Out'
 import type { Settings } from './protocol/Settings'
@@ -111,6 +111,7 @@ export function listener(settings: () => Settings | null, tell: (h: Happened) =>
         cards.add(`${o.id} ${o.title}`)
         if (o.needs_enter) ring('asks', { k: 'card', p: o })
       } else if (o.t === 'event' && o.kind === 'lembrete') ring('asks', { k: 'agenda', id: o.reference, title: `Lembrete · ${o.line.replace(/^.*?lembrete: /, '')}`, text: '' })
+      else if (o.t === 'event' && o.kind === 'espera') ring('asks', { k: 'agenda', id: o.reference, title: plain(o), text: '' })
       else if (o.t === 'task') {
         const was = states.get(o.task.id)
         states.set(o.task.id, o.task.state)
