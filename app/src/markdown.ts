@@ -54,6 +54,14 @@ export function message(sent: string): string | null {
   return read(seen) === read(sent) ? html : null
 }
 
+/** As notas de uma versão (o cartão «Publicar a versão»), formatadas como a janela de atualização as mostra. `null` se a
+ * formatação esconderia alguma palavra, como o endereço de um link: aí o cartão mostra o texto cru. */
+export function notes(text: string): string | null {
+  const html = render(text)
+  const seen = new DOMParser().parseFromString(html, 'text/html').body.textContent ?? ''
+  return read(seen) === read(text) ? html : null
+}
+
 /** O HTML de `text`. Uma cerca de código aberta é código até o fim; o resto do que ainda chega passa antes por `tidy`.
  * `words` muda só as palavras: nem o código nem o endereço de um link. */
 export function render(text: string, words?: (s: string) => string): string {

@@ -106,7 +106,8 @@ jobs:
   publish:
     timeout-minutes: 10
     needs: [package-linux, package-windows]
-    if: github.ref_type == 'tag'
+    # O Windows não segura: só com o Linux pronto, a versão sai.
+    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.package-linux.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -121,6 +122,12 @@ jobs:
           path: release-assets
           merge-multiple: true
       - name: Publish
+        # As notas são as do cartão «Publicar a versão», dentro da mensagem da tag (depois do título). Sem
+        # elas (tag feita à mão), o GitHub gera.
         run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "leme $GITHUB_REF_NAME" --generate-notes \
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)
+          gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" \
+            --jq '.message | split("\n\n")[1:] | join("\n\n")' > notes.md || : > notes.md
+          if grep -q . notes.md; then notes=(--notes-file notes.md); else notes=(--generate-notes); fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "leme $GITHUB_REF_NAME" "${notes[@]}" \
             release-assets/*

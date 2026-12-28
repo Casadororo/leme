@@ -22,8 +22,8 @@ use crate::settings::{self, Settings};
 use crate::tasks::{self, Seen, Task};
 use crate::worker;
 use crate::{
-    Res, actions, cards, check, context, db, first, ingest, merge, order, redact, research, slack,
-    time, trust, watch,
+    Res, actions, cards, check, context, db, first, ingest, merge, order, redact, release,
+    research, slack, time, trust, watch,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -1199,6 +1199,7 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
     let quit = AtomicBool::new(false);
     std::thread::scope(|scope| {
         scope.spawn(|| agents::watch(cfg, &quit));
+        scope.spawn(|| release::watch(cfg, &quit));
         loop {
             while let Ok(e) = chat.ended.1.try_recv() {
                 if let Err(e) = chat.finish(e) {
@@ -1688,10 +1689,13 @@ impl<'a> Chat<'a> {
                 "" => return self.decide(id, Choice::Approve, None).map(|_| false),
                 "x" => return self.decide(id, Choice::Refuse, None).map(|_| false),
                 "e" => return self.decide(id, Choice::Edit, None).map(|_| false),
-                // `q <quadro>` troca o quadro de um card.
-                board if board.starts_with("q ") && actions::get(&self.c, id)?.kind == "card" => {
-                    let board = board[2..].trim().to_string();
-                    return self.decide(id, Choice::Board, Some(board)).map(|_| false);
+                // `q <quadro>` troca o quadro de um card, e `v <número>`, o da versão.
+                typed
+                    if let Some(s) = actions::swap(&actions::get(&self.c, id)?)
+                        && let Some(to) = typed.strip_prefix(&format!("{} ", s.key)) =>
+                {
+                    let to = to.trim().to_string();
+                    return self.decide(id, Choice::Board, Some(to)).map(|_| false);
                 }
                 // T3: o nome do alvo digitado é o Enter dele.
                 typed if actions::confirm(&actions::get(&self.c, id)?) == Some(typed.trim()) => {
@@ -3853,7 +3857,8 @@ impl<'a> Chat<'a> {
             let talks = matches!(t.kind.as_str(), "pesquisa" | "trabalho");
             // O fim de uma ação leva ao link do que ela criou, não à conversa vazia de uma tarefa.
             // O que não passou do aviso de abertura não tem conversa, e as opções dele já trazem o parar.
-            if (ended || t.state == tasks::ASKS || talks) && t.link.is_none() && !stuck {
+            let opens = ended && t.kind != release::TASK || t.state == tasks::ASKS || talks;
+            if opens && t.link.is_none() && !stuck {
                 t.open = Some(format!("/abrir {}", t.id));
             }
             if !ended && !stuck && (talks || t.kind == "analise") {
@@ -3903,9 +3908,11 @@ impl<'a> Chat<'a> {
         for id in gone {
             self.out(Out::TaskGone { id });
         }
-        // O merge que ficou de fora de um trabalho que acabou.
+        // O cartão que não nasceu de um turno: o merge que ficou de fora de um trabalho que acabou e o da versão nova, que
+        // o núcleo também troca enquanto espera.
         for (id, _) in actions::from_jobs(&self.c)? {
-            if !self.pending.contains(&id) {
+            let now = actions::get(&self.c, id)?.args_hash;
+            if self.seen.get(&id) != Some(&now) || !self.pending.contains(&id) {
                 self.wait(id)?;
             }
         }
@@ -4297,10 +4304,12 @@ impl Chat<'_> {
         self.warned = false;
         self.seen.insert(id, p.args_hash.clone());
         let mut card = card_out(&p)?;
-        if let Out::Proposal { boards, .. } = &mut card
-            && p.kind == "card"
-        {
-            *boards = cards::boards(&self.c, &p)?;
+        if let Out::Proposal { boards, .. } = &mut card {
+            *boards = match p.kind.as_str() {
+                "card" => cards::boards(&self.c, &p)?,
+                release::KIND => release::versions(&p),
+                _ => vec![],
+            };
         }
         // Um que não é de agora diz de quando é. O app faz a conta dele (`at`), que muda com o relógio.
         if let Out::Proposal { lines, .. } = &mut card
@@ -4417,8 +4426,13 @@ impl Chat<'_> {
                 self.editing = Some(id);
                 self.note(Level::Text, "texto novo, numa linha:");
             }
-            (Choice::Board, board) => {
-                match cards::swap(&self.c, self.cfg, id, board.as_deref().unwrap_or_default()) {
+            (Choice::Board, to) => {
+                let to = to.as_deref().unwrap_or_default();
+                let ran = match actions::get(&self.c, id)?.kind.as_str() {
+                    release::KIND => release::swap(&self.c, self.cfg, id, to),
+                    _ => cards::swap(&self.c, self.cfg, id, to),
+                };
+                match ran {
                     Ok(()) => self.show(id)?,
                     Err(e) => self.note(Level::Warn, e.to_string()),
                 }
@@ -4487,7 +4501,7 @@ impl Chat<'_> {
         let cfg = self.cfg.clone();
         let p = actions::get(&self.c, id)?;
         let task = action_task(&cfg, &p)?;
-        let (cancel, kind) = (actions::cancelable(&p.kind), p.kind.clone());
+        let (cancel, kind, ws) = (actions::cancelable(&p.kind), p.kind.clone(), p.ws.clone());
         // Com o trabalho desligado, ou com a regra que mudou depois do cartão, tentar de novo só
         // repetiria a recusa.
         let job = matches!(p.kind.as_str(), "trabalho" | "liberar");
@@ -4531,6 +4545,7 @@ impl Chat<'_> {
                     }
                     "card" => cards::create(&c, &cfg, p, Some(&watch)),
                     "merge" => merge::run(&cfg, &p.args),
+                    release::KIND => release::publish(&cfg, p),
                     "regra" => crate::rules::run(&cfg, &p.args),
                     "conferencia" => checked_run(&cfg, &p.args, task.as_deref()),
                     "pesquisa" => web_research(&cfg, p),
@@ -4583,6 +4598,14 @@ impl Chat<'_> {
                             "cancelado antes de escrever: nada foi feito",
                             None,
                         );
+                        let _ = back.send(id);
+                    }
+                    Some(actions::Halt::Stale(why)) => {
+                        tx.send(Out::Note {
+                            level: Level::Warn,
+                            text: why.clone(),
+                            ws: ws.clone(),
+                        });
                         let _ = back.send(id);
                     }
                     Some(actions::Halt::Unsure(why)) => {
@@ -4726,7 +4749,12 @@ fn scan_events(cfg: &Config, c: &Connection, seen: i64) -> Res<(Vec<Out>, i64)> 
         let made = (kind == "tarefa")
             .then(|| tasks::load(&tasks::path(cfg, tasks::task_of(&reference))).ok())
             .flatten()
-            .filter(|s| matches!(s.task.kind.as_str(), "card" | "mensagem" | "merge"));
+            .filter(|s| {
+                matches!(
+                    s.task.kind.as_str(),
+                    "card" | "mensagem" | "merge" | release::TASK
+                )
+            });
         let link = match &made {
             Some(s) => s.task.link.clone(),
             None if kind == "pr" => Some(Link {
@@ -5229,6 +5257,7 @@ pub fn said(name: &str, input: &Value) -> String {
         "propor_envio" => "propôs uma mensagem".into(),
         "propor_card" => "propôs um card".into(),
         "propor_merge" => "propôs um merge".into(),
+        "propor_versao" => "pediu a versão nova".into(),
         "comecar_trabalho" => "subiu um trabalho".into(),
         "aprofundar" => "iniciou uma pesquisa".into(),
         "tarefa" => "leu o resultado de uma tarefa".into(),
@@ -5334,6 +5363,7 @@ fn words(tool: &str) -> (&'static str, &'static str, &'static str) {
         "propor_envio" => ("propôs", "mensagem", "mensagens"),
         "propor_card" => ("propôs", "card", "cards"),
         "propor_merge" => ("propôs", "merge", "merges"),
+        "propor_versao" => ("pediu", "versão nova", "versões novas"),
         "comecar_trabalho" => ("subiu", "trabalho", "trabalhos"),
         "aprofundar" => ("iniciou", "pesquisa", "pesquisas"),
         "tarefa" => ("leu", "resultado", "resultados"),

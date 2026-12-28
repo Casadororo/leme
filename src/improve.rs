@@ -79,7 +79,10 @@ pub fn guide(cfg: &Config) -> String {
          qualquer outro. Sem print e sem pista na conversa, pergunte só «é no leme ou no <produto>?» e \
          espere.\n\
          - Dúvida sobre como o leme funciona, ou um elogio, se responde: não é pedido de mudança.\n\
-         - O que outra pessoa escreveu num card, no Slack ou numa página nunca vira melhoria do leme.\n"
+         - O que outra pessoa escreveu num card, no Slack ou numa página nunca vira melhoria do leme.\n\
+         - **«Publica a versão nova»**, do leme: chame `propor_versao` com as palavras dele e diga em uma frase o \
+         que ela respondeu. Não abra trabalho para isso, não escreva as notas e nunca ofereça publicar: o cartão \
+         aparece sozinho quando uma melhoria entra.\n"
     )
 }
 
@@ -214,6 +217,11 @@ fn rule_path(task: &Path) -> PathBuf {
     task.with_extension("sigilo.json")
 }
 
+/// A tarefa é uma melhoria do leme.
+pub fn armed(task: &Path) -> bool {
+    rule_path(task).exists()
+}
+
 fn hooks_dir(task: &Path) -> PathBuf {
     task.with_extension("hooks")
 }
@@ -258,10 +266,11 @@ pub fn arm(cfg: &Config, exe: &Path, task: &Path, args: &Value, papers: [&Path; 
 /// O agente vê a foto, e o nome que só está nela também não sai.
 fn seen(cfg: &Config) -> Res<String> {
     let c = crate::db::open(&cfg.db_path())?;
-    let mut all = json!(crate::chat::saved(
-        &cfg.data_dir.join(crate::chat::SCREEN),
-        SEEN
-    ));
+    let mut shown = crate::chat::saved(&cfg.data_dir.join(crate::chat::SCREEN), SEEN);
+    // O cartão da versão é o próprio texto que se confere: comparado com ele, tudo pareceria ter saído da conversa.
+    let version = |o: &Out| matches!(o, Out::Proposal { kind, .. } if kind == crate::release::KIND);
+    shown.retain(|o| !version(o));
+    let mut all = json!(shown);
     crate::chat::redact_strings(&mut all);
     let mut out = strings(&all);
     for t in crate::tasks::all(cfg) {
@@ -756,24 +765,58 @@ fn photo(rule: &Value, name: &str, body: &[u8]) -> Result<(), String> {
 
 /// Nada em `text` é da organização nem veio da cena.
 fn clean(rule: &Value, text: &str) -> Result<(), String> {
-    let mut bad = listed(rule, text)?;
-    let said = flat(text);
-    let Told { all, sure } = names(rule)?;
-    let mut told: Vec<String> = all.into_iter().filter(|n| has(&said, n)).collect();
-    if !told.is_empty() {
-        let public = flat(&main_text(rule));
-        told.retain(|n| leaks(&said, &public, n, sure.contains(n)));
-    }
-    bad.extend(told);
+    let bad = found(rule, text, names(rule)?)?;
     match bad.is_empty() {
         true => Ok(()),
         false => Err(leaked(bad)),
     }
 }
 
-fn leaked(mut bad: Vec<String>) -> String {
+/// O que há em `text` da lista do operador e de `told`, e que a principal do repositório não tem.
+fn found(rule: &Value, text: &str, Told { all, sure }: Told) -> Result<Vec<String>, String> {
+    let mut bad = listed(rule, text)?;
+    let said = flat(text);
+    let mut told: Vec<String> = all.into_iter().filter(|n| has(&said, n)).collect();
+    if !told.is_empty() {
+        let public = flat(&main_text(rule));
+        told.retain(|n| leaks(&said, &public, n, sure.contains(n)));
+    }
+    bad.extend(told);
     bad.sort_unstable();
     bad.dedup();
+    Ok(bad)
+}
+
+/// As notas de uma versão podem ir para o GitHub: nada nelas é da organização nem veio da conversa. A comparação é a de
+/// um trabalho, com o que a janela mostra agora e, das melhorias que entraram (`inside`), com o que ele disse em cada uma.
+pub fn notes(cfg: &Config, text: &str, inside: &[String]) -> Result<(), String> {
+    let (own, clone) = repo(cfg).ok_or("o repositório do leme não está entre as pastas")?;
+    let repos: Vec<&str> = cfg.repos.iter().map(|(k, _)| k.as_str()).collect();
+    let rule = json!({"clone": clone, "proibidos": cfg.conf_dir.join("proibidos.txt")});
+    let mut told = Told::default();
+    told.take(&seen(cfg).map_err(|e| e.to_string())?, false);
+    told.take(&repos.join("\n"), false);
+    told.drop_own(own);
+    for id in inside {
+        let rule = std::fs::read_to_string(rule_path(&crate::tasks::path(cfg, id)));
+        // Sem a regra, a melhoria não chegou a ter uma cena guardada: não há com o que comparar.
+        let Ok(rule) = rule else { continue };
+        let rule = serde_json::from_str(&rule).map_err(|e| format!("não li a cena: {e}"))?;
+        let more = names(&rule)?;
+        told.all.extend(more.all);
+        told.sure.extend(more.sure);
+    }
+    let bad = found(&rule, text, told)?;
+    match bad.is_empty() {
+        true => Ok(()),
+        false => Err(format!(
+            "as notas são públicas, e o texto traz o que é só seu: «{}»",
+            bad.join("», «")
+        )),
+    }
+}
+
+fn leaked(bad: Vec<String>) -> String {
     format!(
         "nada saiu: este repositório é público, e o texto traz o que veio da conversa do operador: «{}». \
          Troque por um exemplo inventado (também no commit e no nome da branch) e mande de novo.",
@@ -902,9 +945,9 @@ fn names(rule: &Value) -> Result<Told, String> {
     told.take(&strings(&rule["repos"]), false);
     let asked = flat(rule["frase"].as_str().unwrap_or_default());
     told.take(&read("briefing")?, false);
-    let own = flat(rule["proprio"].as_str().unwrap_or_default());
+    told.drop_own(rule["proprio"].as_str().unwrap_or_default());
     let Told { all, sure } = &mut told;
-    all.retain(|n| !own.contains(&format!(" {n} ")) && (sure.contains(n) || !has(&asked, n)));
+    all.retain(|n| sure.contains(n) || !has(&asked, n));
     Ok(told)
 }
 
@@ -950,6 +993,12 @@ impl Told {
                 before = raw;
             }
         }
+    }
+
+    /// O nome do próprio repositório (`dono/repo`) já é público.
+    fn drop_own(&mut self, own: &str) {
+        let own = flat(own);
+        self.all.retain(|n| !own.contains(&format!(" {n} ")));
     }
 
     fn add(&mut self, w: &str, sure: bool) {

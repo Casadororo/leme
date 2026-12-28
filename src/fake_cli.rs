@@ -15,13 +15,14 @@ pub fn bin(role: &str) -> PathBuf {
     let base = BASE.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!("leme-fake-cli-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/fake_cli.rs");
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let wrapper = dir.join("main.rs");
         fs::write(
             &wrapper,
             format!(
-                "#[path = {:?}]\nmod fake_cli;\nfn main() {{ fake_cli::entry(); }}\n",
-                src.to_string_lossy()
+                "#[path = {:?}]\nmod fake_cli;\n#[path = {:?}]\nmod fake_github;\nfn main() {{ fake_cli::entry(); }}\n",
+                src.join("fake_cli.rs").to_string_lossy(),
+                src.join("fake_github.rs").to_string_lossy()
             ),
         )
         .unwrap();
@@ -183,6 +184,7 @@ fn fake_gh(args: &[String]) {
         args.get(1).map(String::as_str),
     );
     match pair {
+        (Some("api"), _) | (Some("run"), Some("rerun")) => crate::fake_github::run(args),
         (Some("pr"), Some("view")) => {
             let n = args.get(2).map(String::as_str).unwrap_or_default();
             let state = if Path::new(&format!("merged-{n}")).exists() {
@@ -497,6 +499,17 @@ fn worker_mode(args: &[String], all: &str) {
     copy_turno_andamento("andamento-visto.txt");
     if line.contains("DEMORA") {
         std::thread::sleep(Duration::from_secs(1));
+    }
+    // As notas de uma versão: o teste as deixa em `notas.txt`, uma por tentativa, separadas por uma linha «---».
+    if line.contains("Você escreve as novidades") {
+        let all = fs::read_to_string("github/notas.txt").unwrap_or_default();
+        let (now, rest) = all.split_once("\n---\n").unwrap_or((&all, &all));
+        let said = now.trim_end().replace('"', "\\\"").replace('\n', "\\n");
+        let _ = fs::write("github/notas.txt", rest);
+        out(&format!(
+            "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.003,\"result\":\"{said}\"}}"
+        ));
+        return;
     }
     if line.contains("Escreva o título de uma pesquisa") {
         out(

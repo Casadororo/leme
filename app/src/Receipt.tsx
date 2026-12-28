@@ -11,8 +11,8 @@ import { look, share } from './tasks'
 /** `t`: a tarefa que nasceu, com o sinal dela. `card`: o clique leva a ele. `again`: a mensagem que se pode repetir. */
 export type Receipt = { say: string; icon?: string; tone?: 'ok' | 'espera' | 'erro'; t?: Task; card?: number; test?: string; again?: string }
 
-const FEMALE = ['pesquisa', 'analise', 'mensagem']
-const NAME: Record<string, string> = { analise: 'análise' }
+const FEMALE = ['pesquisa', 'analise', 'mensagem', 'versao']
+const NAME: Record<string, string> = { analise: 'análise', versao: 'versão' }
 
 /** O título no meio da frase: a sigla do começo fica («CI do frete»). */
 const inside = (title: string) => (/^.\p{Lu}/u.test(title) ? title : title.charAt(0).toLowerCase() + title.slice(1))

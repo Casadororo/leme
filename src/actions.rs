@@ -3,7 +3,7 @@
 //! novo na hora de executar e o log de ações só de acréscimo.
 
 use crate::config::Config;
-use crate::{Res, db, time};
+use crate::{Res, db, release, time};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::hash::{Hash, Hasher};
@@ -25,8 +25,9 @@ pub enum Tier {
 pub fn tier(kind: &str) -> Tier {
     match kind {
         "trabalho" | "regra" | "conferencia" | "pesquisa" => Tier::T1,
-        // Liberar a pasta de um repositório e começar: sempre o Enter daquele cartão.
-        "envio" | "card" | "liberar" => Tier::T2,
+        // Liberar a pasta de um repositório e começar: sempre o Enter daquele cartão. Publicar a versão do leme é como
+        // enviar: um texto que outras pessoas leem, que se edita, e o que se vê é o que sai.
+        "envio" | "card" | "liberar" | release::KIND => Tier::T2,
         _ => Tier::T3,
     }
 }
@@ -81,13 +82,15 @@ impl Done {
 pub enum Halt {
     Cancelled,
     Unsure(String),
+    /// O que o cartão mostrava já não vale, e nada foi feito: ele volta a esperar, com o motivo.
+    Stale(String),
 }
 
 impl std::fmt::Display for Halt {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Halt::Cancelled => f.write_str("cancelado antes de escrever"),
-            Halt::Unsure(why) => f.write_str(why),
+            Halt::Unsure(why) | Halt::Stale(why) => f.write_str(why),
         }
     }
 }
@@ -182,6 +185,7 @@ pub fn verbs(kind: &str) -> (&'static str, &'static str, &'static str) {
         "trabalho" => ("Subir", "Subindo…", "Subiu"),
         "liberar" => ("Liberar de vez", "Liberando…", "Começou"),
         "merge" => ("Fazer merge", "Fazendo merge…", "Merge feito"),
+        release::KIND => ("Publicar", "Publicando…", "Publicação começou"),
         "regra" => ("Mudar", "Mudando…", "Mudou"),
         "conferencia" => ("Rodar", "Rodando…", "Rodou"),
         "pesquisa" => ("Pesquisar", "Começando…", "Começou"),
@@ -1141,8 +1145,6 @@ pub fn propose_merge(
     s: &crate::tasks::Saved,
     args: &Value,
 ) -> Res<()> {
-    let pre = json!({"contaminado": false, "turno": time::now_ms(), "pedido": true, "espera": true,
-        "de": s.task.from, "sessao": "", "trabalho": s.task.id});
     let ws = s.task.ws.as_deref().unwrap_or("geral");
     let why = "o trabalho terminou, e o merge é seu";
     let tx = db::write(c)?;
@@ -1157,18 +1159,29 @@ pub fn propose_merge(
     if twin.is_some() {
         return Ok(());
     }
-    let id = insert(&tx, ws, "merge", args, why, &pre)?;
+    let place = (ws, s.task.from.as_deref(), &*s.task.id);
+    offer(c, cfg, tx, "merge", place, args, why)
+}
+
+/// Um cartão que é do núcleo, e não de um turno. `place`: a frente, a mensagem que o pediu, se houve uma, e quem o deixou
+/// (`from_jobs`).
+pub(crate) fn offer(
+    c: &Connection,
+    cfg: &Config,
+    tx: rusqlite::Transaction<'_>,
+    kind: &str,
+    (ws, from, job): (&str, Option<&str>, &str),
+    args: &Value,
+    why: &str,
+) -> Res<()> {
+    let pre = json!({"contaminado": false, "turno": time::now_ms(), "pedido": true, "espera": true,
+        "de": from, "sessao": "", "trabalho": job});
+    let id = insert(&tx, ws, kind, args, why, &pre)?;
     tx.commit()?;
-    crate::requests::link(
-        c,
-        s.task.from.as_deref(),
-        &format!("proposta:{id}"),
-        "cartao",
-        "",
-    );
+    crate::requests::link(c, from, &format!("proposta:{id}"), "cartao", "");
     log_action(
         cfg,
-        json!({"t": "proposta", "id": id, "at": time::now_ms(), "ws": ws, "kind": "merge", "args": args,
+        json!({"t": "proposta", "id": id, "at": time::now_ms(), "ws": ws, "kind": kind, "args": args,
             "motivo": why, "contaminado": false}),
     )
 }
@@ -1225,7 +1238,7 @@ pub fn decide(c: &Connection, cfg: &Config, id: i64, status: &str) -> Res<()> {
 
 /// `hash`: só se os argumentos ainda são estes. `why`: o que o cartão diz de uma decisão que não foi do
 /// operador.
-fn decide_as(
+pub(crate) fn decide_as(
     c: &Connection,
     cfg: &Config,
     id: i64,
@@ -1301,6 +1314,10 @@ pub fn set_once(c: &Connection, id: i64, once: bool) -> Res<()> {
 /// itens e as palavras de antes cobrariam o que ele tirou.
 pub fn edit_text(c: &Connection, cfg: &Config, id: i64, text: &str) -> Res<()> {
     let text = plain_text(text)?;
+    let p = get(c, id)?;
+    if p.kind == release::KIND {
+        release::clean(cfg, &p.args, &text)?;
+    }
     edit(c, cfg, id, |a| {
         a["texto"] = text.as_str().into();
         // Só o trabalho tem as palavras; os itens já somem na primeira edição.
@@ -1360,8 +1377,9 @@ pub fn edit(c: &Connection, cfg: &Config, id: i64, change: impl FnOnce(&mut Valu
 }
 
 /// Executa uma aprovada: confere de novo as pré-condições (aprovada e com os argumentos que o
-/// operador viu) e grava `feita` ou `falhou` com o resultado. Duas paradas não são falha: o
-/// cancelamento antes da escrita (`Halt::Cancelled`) devolve a proposta a `pendente`, e a parada onde
+/// operador viu) e grava `feita` ou `falhou` com o resultado. Três paradas não são falha: o
+/// cancelamento antes da escrita (`Halt::Cancelled`) e o cartão que ficou para trás (`Halt::Stale`)
+/// devolvem a proposta a `pendente`, e a parada onde
 /// não se sabe se a escrita saiu (`Halt::Unsure`) a deixa `aprovada` com o motivo, e nenhum botão a
 /// refaz.
 pub fn execute(
@@ -1381,7 +1399,7 @@ pub fn execute(
     let (status, result) = match &ran {
         Ok(d) => ("feita", d.said.clone()),
         Err(e) => match e.downcast_ref::<Halt>() {
-            Some(Halt::Cancelled) => ("pendente", e.to_string()),
+            Some(Halt::Cancelled | Halt::Stale(_)) => ("pendente", e.to_string()),
             // Fica `aprovada`, o mesmo estado de um núcleo que caiu no meio: ninguém a aprova nem a
             // executa de novo, e o resultado guarda o motivo.
             Some(Halt::Unsure(_)) => ("aprovada", e.to_string()),
@@ -1549,6 +1567,7 @@ pub fn title(kind: &str) -> &str {
         "liberar" => "Liberar a pasta e começar",
         "card" => "Criar um card",
         "merge" => "Fazer merge",
+        release::KIND => "Publicar a versão",
         "regra" => "Mudar uma regra de trabalho",
         "conferencia" => "Rodar uma conferência",
         "pesquisa" => "Pesquisar na web",
@@ -1570,10 +1589,15 @@ pub fn headline(p: &Proposal) -> String {
 
 /// O que o operador pode trocar no cartão antes do Enter, além do texto.
 pub fn swap(p: &Proposal) -> Option<crate::chat::Swap> {
-    (p.kind == "card").then(|| crate::chat::Swap {
-        label: "Trocar quadro".into(),
-        key: "q".into(),
-        hint: "slug do quadro".into(),
+    let (label, key, hint) = match p.kind.as_str() {
+        "card" => ("Trocar quadro", "q", "slug do quadro"),
+        release::KIND => ("Trocar o número", "v", "outro número, como 1.2.0"),
+        _ => return None,
+    };
+    Some(crate::chat::Swap {
+        label: label.into(),
+        key: key.into(),
+        hint: hint.into(),
     })
 }
 
@@ -1605,6 +1629,9 @@ pub fn target(p: &Proposal) -> String {
     }
     if p.kind == "pesquisa" {
         return "buscadores e páginas da web".into();
+    }
+    if p.kind == release::KIND {
+        return p.args["versao"].as_str().unwrap_or("?").to_string();
     }
     crate::slack::place(&p.args)
 }
@@ -1652,6 +1679,8 @@ pub fn card_lines(p: &Proposal) -> Vec<String> {
         format!("digite {name} e Enter para aprovar · x recusa")
     } else if p.kind == "card" {
         "Enter cria · x recusa · e edita · q <quadro> troca o quadro".into()
+    } else if p.kind == release::KIND {
+        "Enter publica · x recusa · e edita · v <número> troca o número".into()
     } else {
         "Enter envia · x recusa · e edita".into()
     });

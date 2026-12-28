@@ -466,7 +466,7 @@ const UNREAD: Duration = Duration::from_secs(10);
 /// Uma frase só e curta antes de uma ferramenta que lê («Vou ver o card.») é andamento, e só muda a
 /// aparência. Antes de uma que grava, propõe ou começa algo, o texto costuma ser a resposta.
 fn passing_remark(text: &str, tool: &str) -> bool {
-    const ACTS: [&str; 13] = [
+    const ACTS: [&str; 14] = [
         "retirar_cartao",
         "aprofundar",
         "abrir_analise",
@@ -474,6 +474,7 @@ fn passing_remark(text: &str, tool: &str) -> bool {
         "propor_envio",
         "propor_merge",
         "propor_card",
+        "propor_versao",
         "comecar_trabalho",
         "parar_tarefa",
         "dizer_ao_trabalho",
