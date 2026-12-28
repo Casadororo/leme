@@ -579,10 +579,21 @@ export function layout(items: Item[]): Row[] {
 
 /** O que um aviso diz, sem a hora nem a frente que o núcleo põe na frente da linha: elas ficam no `title`. */
 export function plain(e: Event): string {
-  const said = e.line.replace(/^(\d{4}-\d\d-\d\d )?\d\d:\d\d · /, '')
+  const said = e.line
+    .replace(/^(\d{4}-\d\d-\d\d )?\d\d:\d\d · /, '')
+    // O endereço inteiro de um PR enche a linha do aviso: fica o nome curto, como nas outras.
+    .replace(/https:\/\/github\.com\/[\w.-]+\/([\w.-]+)\/(?:pull|issues)\/(\d+)/g, '$1#$2')
   const text = e.ws && said.startsWith(`${e.ws} · `) ? said.slice(e.ws.length + 3) : said
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
+
+/** Os passos do rodapé de um turno, sem o tempo e o custo: nem como passo, nem entre parênteses («pesquisei (48 s ·
+ * US$ 0,41)», que o corte no «·» partiria ao meio). */
+export const work = (line: string): string[] =>
+  line
+    .replace(/ \(\d+(?:,\d+)? s · US\$ [\d.,]+(\)| · )/g, (_, end) => (end === ')' ? '' : ' ('))
+    .split(/ · (?![^()]*\))/)
+    .filter((x) => x && !/^(\d+(,\d+)? s|US\$ .*|(subiu|iniciou) \d.*)$/.test(x))
 
 /** A conversa com um trabalho, nos mesmos itens da principal. */
 export const talkItems = (id: string, talk: Told[]): Item[] =>

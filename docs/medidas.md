@@ -444,6 +444,10 @@ sessão.
   segunda pergunta, que passa pela memória sem achar nada, foram 140 palavras só com a persona e 90
   com a linha.
 
+**Em 28/12 a linha de formato saiu.** Na conta que o leme usa não há mais plugin ligado pela organização, e
+nada dele chega à sessão (conferido no registro, Claude Code 2.1.358): o jeito de responder ficou só em
+`diretrizes/sessao.md`. Numa conta que volte a ter um estilo forçado, a medida acima volta a valer.
+
 ### A avaliação com o cérebro de verdade
 
 `leme serve --sem-vigia` numa pasta de dados à parte, com uma cópia do `leme.db` sem a tabela

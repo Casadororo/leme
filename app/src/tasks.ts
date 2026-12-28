@@ -1,5 +1,5 @@
-// O que a lateral e a ficha dizem de uma tarefa, tirado do que o núcleo mandou: o sinal, quanto do plano já foi, há
-// quanto tempo, e quais aparecem. Nenhuma regra de produto: o estado é o do núcleo.
+// O que a lateral e a ficha dizem de uma tarefa, tirado do que o núcleo mandou: o sinal, há quanto tempo, e quais
+// aparecem. Nenhuma regra de produto: o estado é o do núcleo.
 import { headed, needs, type Chat } from './chat'
 import type { Goto } from './notify'
 import { ASKS, ended } from './pieces'
@@ -15,13 +15,6 @@ export function look(t: Task): Look {
   return 'cancelado'
 }
 
-/** Os passos feitos sobre o total, ou, do trabalho que entregou parte, os itens do pedido. Sem plano, nada: o núcleo
- * não sabe quanto falta. Se o plano cresce, a conta recua com ele. */
-export function share(t: Task): number | null {
-  const list = ended(t) && t.wanted.length ? t.wanted : t.plan
-  return list.length ? list.filter((s) => s.state === 'feito').length / list.length : null
-}
-
 /** «42 s», «3 min», «1 h 05». */
 export function elapsed(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000))
@@ -30,8 +23,11 @@ export function elapsed(ms: number): string {
   return `${Math.floor(s / 3600)} h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}`
 }
 
-/** Quanto durou, ou há quanto tempo roda. Com o leme fechado, `ended_at` é a hora em que ele abriu e viu. */
-export const took = (t: Task) => elapsed((ended(t) ? (t.done_at ?? t.ended_at ?? Date.now()) : Date.now()) - t.started_at)
+/** De quando se conta o tempo: o último pedido do operador a ela ou, sem outro, o começo. */
+export const since = (t: Task) => t.asked_at ?? t.started_at
+/** Quanto a tarefa durou, ou há quanto tempo o pedido roda. Com o leme fechado, `ended_at` é a hora em que ele abriu e
+ * viu. */
+export const took = (t: Task) => elapsed(ended(t) ? (t.done_at ?? t.ended_at ?? Date.now()) - t.started_at : Date.now() - since(t))
 
 /** «Hoje», na lateral: o que terminou nas últimas 16 h. */
 export const DAY = 16 * 3_600_000

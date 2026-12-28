@@ -291,10 +291,8 @@ fn kind_line(r: &Rule) -> Option<String> {
 pub fn for_chat(cfg: &Config) -> String {
     let mut out = String::from(
         "\n## Regras de trabalho\n\nComo o operador quer os trabalhos, as análises e as pesquisas que \
-         você abre; elas já vão com cada um. Quando ele disser que muda uma («a partir de agora…», \
-         «não faz mais…», «volta ao padrão»), proponha com `mudar_regra`: ela só muda com o Enter dele \
-         no cartão, e até lá vale a de antes. Regra nenhuma dispensa o Enter dele nem libera o que o \
-         leme bloqueia.\n\n",
+         você abre; já vão com cada um. Para mudar uma daqui para a frente, `mudar_regra`: só vale com o \
+             Enter dele no cartão, e regra nenhuma libera o que o leme bloqueia.\n\n",
     );
     for r in list(cfg) {
         let whose = if r.mine { "dele" } else { "padrão" };
