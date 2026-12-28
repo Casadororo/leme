@@ -211,6 +211,20 @@ scene('o cartão de uma mensagem, e a linha em que ele vira', async ({ page, tak
   await take('cartao-enviado')
 })
 
+scene('um cartão corrigido entra no lugar do antigo, e o que perdeu o sentido sai', async ({ page, take }) => {
+  await say(page, ASK)
+  await answered(page, 1)
+  await say(page, THREAD)
+  await expect(button(page, 1, /^Enviar/)).toBeVisible()
+  await take('troca-antes')
+  await say(page, 'na verdade, manda assim: foi a importação, o PR corrige')
+  await expect(button(page, 2, /^Enviar/)).toBeVisible()
+  await take('troca-depois')
+  await say(page, 'já avisei por fora')
+  await expect(page.getByTestId('proposta-2').getByRole('button', { name: 'trazer de volta' })).toBeVisible()
+  await take('cartao-tirado')
+})
+
 scene('o envio com o nome de um canal e o id de outro: o cartão mostra o do id e avisa', async ({ page, take }) => {
   await say(page, 'avisa no canal trocado que o lote voltou')
   await expect(button(page, 1, /^Enviar/)).toBeVisible()
