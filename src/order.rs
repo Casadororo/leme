@@ -414,7 +414,15 @@ fn literal<'a>(message: &'a str, quote: &str) -> Option<&'a str> {
 
 /// Os trabalhos desta frente no `repo` que ainda não acabaram e nasceram deste trecho desta mensagem.
 fn twins(cfg: &Config, ws: &str, repo: &str, own: &str, quote: &str) -> Vec<i64> {
-    let own = crate::redact::redact(own.trim()).into_owned();
+    let said = |m: &str| words(m).into_iter().map(|w| w.0).collect::<Vec<_>>();
+    let own = said(&crate::redact::redact(own.trim()));
+    let message = words(&own.join(" "));
+    // Onde o trecho cai na mensagem: dois que se cruzam pedem a mesma coisa.
+    let span = |q: &str| {
+        let q = words(q);
+        quoted(&message, &q).map(|at| (at, at + q.len()))
+    };
+    let new = span(quote);
     tasks::all(cfg)
         .into_iter()
         .filter(|s| {
@@ -425,9 +433,10 @@ fn twins(cfg: &Config, ws: &str, repo: &str, own: &str, quote: &str) -> Vec<i64>
         })
         .filter_map(|s| {
             let c = crate::contract::load(&tasks::path(cfg, &s.task.id)).ok()?;
-            let same = c.palavras.first() == Some(&own)
-                && !c.ordem.is_empty()
-                && (quotes(&c.ordem, quote) || quotes(quote, &c.ordem));
+            let same = c.palavras.first().is_some_and(|m| said(m) == own)
+                && span(&c.ordem)
+                    .zip(new)
+                    .is_some_and(|(a, b)| a.0 < b.1 && b.0 < a.1);
             same.then_some(c.desde)
         })
         .collect()
@@ -435,7 +444,7 @@ fn twins(cfg: &Config, ws: &str, repo: &str, own: &str, quote: &str) -> Vec<i64>
 
 /// A ordem completa dele, na conversa com texto de outras pessoas: diz o que fazer e onde, fora de citação e
 /// de pergunta, e quem lê só as palavras dele concorda. `repo`: o do `repos.toml` em que o modelo quer começar.
-fn his(cfg: &Config, t: &Value, quote: &str, repo: &str) -> bool {
+fn his(cfg: &Config, c: &rusqlite::Connection, t: &Value, quote: &str, repo: &str) -> bool {
     // A volta de uma análise reabre uma mensagem de antes.
     if t["volta"] == true || !is_order(quote) {
         return false;
@@ -457,8 +466,17 @@ fn his(cfg: &Config, t: &Value, quote: &str, repo: &str) -> bool {
         )
         .collect();
     let (own, said) = (outward::own_text(message), outward::own_text(quote));
+    // Depois de dois-pontos («do Bruno no Slack: …») pode ser o recado de outra pessoa.
+    let after_colon = literal(message, quote).is_none_or(|cut| {
+        let before = &message[..cut.as_ptr() as usize - message.as_ptr() as usize];
+        before.ends_with(':')
+            || before
+                .split(':')
+                .skip(1)
+                .any(|s| s.starts_with(char::is_whitespace))
+    });
     if negated(message, quote)
-        || later.iter().any(|m| drops(&words(m)))
+        || after_colon
         || !is_order(&said)
         || !quotes(&own, &said)
         || outward::asked_about(&own, &said)
@@ -472,6 +490,18 @@ fn his(cfg: &Config, t: &Value, quote: &str, repo: &str) -> bool {
             return false;
         }
     };
+    // Enquanto ela lia, ele pode ter mandado parar: o que chegou nesse meio ninguém leu ainda.
+    let Some(now) = actions::turn(cfg).and_then(|t| hearing(c, t).ok()) else {
+        return false;
+    };
+    let new = actions::messages(&now).into_iter().skip(all.len());
+    let unread = now["por_ler"].as_array().into_iter().flatten();
+    if new
+        .chain(unread.filter_map(Value::as_str))
+        .any(|m| stops(&words(m)) || drops(&words(m)))
+    {
+        return false;
+    }
     let ws = t["ws"].as_str().unwrap_or_default();
     // Sem o repositório na mensagem, só o dos trabalhos desta frente, e se é um só.
     let only = || {
@@ -679,7 +709,7 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
     if verdict == (Verdict::Card { tainted: true })
         && same.is_none()
         && !ours
-        && known.is_some_and(|(full, _)| his(cfg, t, quote, full))
+        && known.is_some_and(|(full, _)| his(cfg, &c, t, quote, full))
     {
         verdict = Verdict::Own;
     }
@@ -718,6 +748,12 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
                 .into_iter()
                 .find_map(|m| literal(m, quote));
             a["itens"] = cut.map_or(Value::Null, |x| json!([{"texto": x}]));
+            // Numa mensagem com vários pedidos, o «faz o merge» de um não vale para o outro.
+            let repo = a["repo"].as_str().unwrap_or_default();
+            let own = outward::granted(cut.unwrap_or_default(), repo);
+            let mut may = outward::granted(a["palavras"].as_str().unwrap_or_default(), repo);
+            may.retain(|g| own.contains(g));
+            a["pode"] = json!(may);
         }
         let Verdict::Card { tainted } = verdict else {
             return start(cfg, &c, a, s("motivo"), None);
@@ -1063,6 +1099,66 @@ mod tests {
             "briefing": "y", "motivo": "z"});
         work(&cfg, &actions::turn(&cfg).unwrap(), &args).unwrap();
         assert_eq!((started(&repo), cards(&c)), (2, 0));
+    }
+
+    /// O que a revisão achou: o resto da mensagem vale para o trabalho, a mesma ordem escrita de outro jeito
+    /// não começa outro, o recado depois de dois-pontos e o «espera» durante a leitura vão ao cartão, a ordem
+    /// seguinte não derruba a anterior e o merge de um pedido não passa para o outro.
+    #[test]
+    fn a_full_order_keeps_its_limits_and_starts_only_once() {
+        let (cfg, repo, c) = shop("ordem-marcada-limites", false);
+        let trusted =
+            json!({"projects": {repo.to_str().unwrap(): {"hasTrustDialogAccepted": true}}});
+        std::fs::write(cfg.claude_dir.join(".claude.json"), trusted.to_string()).unwrap();
+        let say = |message: &str, quote: &str, name: &str, then: &[&str]| {
+            marked(&cfg, message);
+            for m in then {
+                actions::also_at(&actions::turn_path(&cfg), "depois", m).unwrap();
+            }
+            let args = json!({"repo": "loja", "nome": name, "ordem": quote, "briefing": "y",
+                "motivo": "z"});
+            work(&cfg, &actions::turn(&cfg).unwrap(), &args)
+                .unwrap_or_else(|e| panic!("{message} / {quote}: {e}"));
+            (started(&repo), cards(&c))
+        };
+        let order = "arruma o frete da loja, mas não mexe no imposto";
+        assert_eq!(say(order, "arruma o frete da loja", "frete", &[]), (1, 0));
+        let brief = &briefs(&cfg)[0];
+        assert!(brief.contains("valem para o seu"), "{brief}");
+        // Outra citação da mesma frase, com maiúscula e ponto: é a mesma ordem.
+        let again = "Arruma o frete da loja, mas não mexe no imposto.";
+        assert_eq!(say(again, "o frete da loja", "outro", &[]), (1, 0));
+        for message in [
+            "do Bruno no Slack: arruma o rodapé da loja",
+            "arruma o rodapé da loja MEIOTEMPO",
+        ] {
+            c.execute("DELETE FROM proposal", []).unwrap();
+            assert_eq!(
+                say(message, "arruma o rodapé da loja", "rodapé", &[]),
+                (1, 1),
+                "«{message}»"
+            );
+        }
+        c.execute("DELETE FROM proposal", []).unwrap();
+        let next = ["deixa o botão do topo da loja verde também"];
+        let got = say(
+            "arruma o menu da loja",
+            "arruma o menu da loja",
+            "menu",
+            &next,
+        );
+        assert_eq!(got, (2, 0));
+        let two = "arruma o cupom da loja, e corrige o texto da loja e faz o merge";
+        assert_eq!(say(two, "arruma o cupom da loja", "cupom", &[]), (3, 0));
+        let second = "corrige o texto da loja e faz o merge";
+        assert_eq!(say(two, second, "texto", &[]), (4, 0));
+        let may = |name: &str| {
+            let all = tasks::all(&cfg).into_iter();
+            all.filter(|s| s.task.title.contains(name))
+                .map(|s| crate::contract::load(&tasks::path(&cfg, &s.task.id)).unwrap())
+                .any(|k| !k.pode.is_empty())
+        };
+        assert!(!may("cupom") && may("texto"));
     }
 
     /// No repositório do próprio leme, a reclamação do operador vira o cartão «Melhorar o leme», com a cena e a

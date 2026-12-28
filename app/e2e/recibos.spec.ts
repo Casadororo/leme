@@ -233,6 +233,17 @@ test('o recibo do cartão feito diz o que aconteceu', () => {
   expect(said('trabalho', 'Subiu', 'acme/loja')).toBe('virou trabalho')
 })
 
+test('a mensagem que abriu vários trabalhos leva cada um para o seu «Parar»', () => {
+  const chat = [
+    { t: 'mine', text: 'arruma o frete e o rodapé', id: uuid(1), images: [], ws: '' },
+    { t: 'fate', id: uuid(1), fate: 'trabalho', note: '', to: ['trabalho:1', 'trabalho:2'] },
+  ].reduce((c, o) => step(c, o as never), empty)
+  const task = (id: string) => ({ id, kind: 'trabalho', title: id, state: 'rodando', stop: '/parar', ended_at: null })
+  const tasks = { 'trabalho:1': task('trabalho:1'), 'trabalho:2': task('trabalho:2') } as never
+  const receipt = receipts(chat.items, { ...chat, tasks }).get(uuid(1))
+  expect([receipt?.say, receipt?.jobs?.map((j) => j.id)]).toEqual(['virou 2 trabalhos', ['trabalho:1', 'trabalho:2']])
+})
+
 test('a resposta que entra no meio da conversa não move a linha que se lê, acima nem abaixo dela', async () => {
   const { page, main, close } = await launch({ inspect: true })
   const send = (outs: unknown[]) => main(`(() => { const w = require('electron').BrowserWindow.getAllWindows()[0].webContents; for (const o of ${JSON.stringify(outs)}) w.send('leme:out', o) })()`)

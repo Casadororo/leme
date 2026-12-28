@@ -530,6 +530,23 @@ fn worker_mode(args: &[String], all: &str) {
             );
             return;
         }
+        // Ele manda parar enquanto a ordem é lida.
+        if said.contains("MEIOTEMPO") {
+            for turn in fs::read_dir("../run").into_iter().flatten().flatten() {
+                let turn = turn.path();
+                let name = turn.to_string_lossy();
+                if name.contains("turno-")
+                    && name.ends_with(".json")
+                    && !name.contains(".andamento")
+                {
+                    // Como `actions::also_at` grava: este programa se monta sozinho.
+                    append_line(
+                        &turn.with_extension("mais").to_string_lossy(),
+                        "\u{1e}meio\u{1f}não, espera",
+                    );
+                }
+            }
+        }
         let repo = match said {
             s if s.contains("loja") => "acme/loja",
             s if s.contains("DUVIDA") => "duvida",

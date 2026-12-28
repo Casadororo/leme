@@ -228,12 +228,14 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
     memória, com a resposta num formato fechado (manda ou não, em qual repositório, quantos trabalhos). Falhou,
     estourou o prazo ou respondeu fora do formato: cartão.
   - **Antes dela, o núcleo recusa** o trecho curto, o negado, o citado (entre aspas, depois de «>», num bloco
-    de código ou de «a Ana disse:»), o que está numa pergunta, o desmentido por uma mensagem depois e a volta de
-    uma análise, que reabre uma mensagem de antes.
+    de código ou de «a Ana disse:»), o que vem depois de dois-pontos, o que está numa pergunta, o desmentido por uma mensagem depois e a volta de
+    uma análise, que reabre uma mensagem de antes. Depois dela, confere de novo se ele mandou parar enquanto
+    ela lia.
   - **O repositório** é o que a mensagem diz; sem nenhum, só o dos trabalhos desta frente, e se é um só.
   - **O pedido do trabalho são as palavras dele** (e os itens, o trecho). O que o modelo escreveu, o cartão e os
     fatos da frente vão citados, como contexto não conferido, e o nome não vai no título do briefing. O que o
-    trabalho pode mandar para fora continua saindo só das palavras dele (`outward::granted`).
+    trabalho pode mandar para fora continua saindo só das palavras dele (`outward::granted`), e aqui só o
+    que também está no trecho dele: o «faz o merge» de um pedido não vale para o outro.
   - **A mesma ordem não começa dois:** o trabalho guarda o trecho, e o mesmo, na mesma mensagem (ele repetiu, a
     rede caiu, o leme reabriu), não abre outro enquanto aquele não acaba.
   - **O que ela não vê:** o texto que ele colou sem aspas conta como dele. «Melhorar o leme» continua sempre
