@@ -6251,6 +6251,8 @@ pub mod tests {
         );
         assert!(!cfg.data_dir.join("run/gh-merge.txt").exists());
 
+        // A recusa redesenhou o cartão: ele o lê antes de digitar.
+        r.guard = None;
         r.say("acme/loja#12").unwrap();
         assert!(r.pending.is_empty());
         assert_eq!(actions::get(&r.c, 1).unwrap().status, "feita");
