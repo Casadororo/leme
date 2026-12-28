@@ -72,9 +72,10 @@ export default function Sheet({ t, opened, note, ask, talk, talked, box, close, 
             </p>
           )}
           {!talked && ask}
-          {!over && !asks && (
+          {/* O do trabalho fica na conversa embaixo, com o timão. */}
+          {!over && !asks && t.kind !== 'trabalho' && t.progress && (
             <p className="forte">
-              <Now text={t.progress ?? 'começando'} />
+              <Now text={t.progress} />
             </p>
           )}
           {over && !result && t.summary && <Summary className="forte" text={t.summary} />}

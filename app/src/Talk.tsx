@@ -154,25 +154,28 @@ function Going({ chat, ws, named, halt, live = true }: { chat: Chat; ws: string;
   )
 }
 
-/** O que o cérebro faz agora, numa linha: o último passo de verdade e uma palavra à toa, que troca de tempo em tempo e é a
- * que encolhe quando falta espaço. O timão anda um raio a cada passo. Quem usa leitor de tela ouve só «pensando» e os
- * passos; com o movimento reduzido, a palavra fica. */
-function Thinking({ tools = [] }: { tools?: string[] }) {
+/** O que o cérebro ou um trabalho faz agora, numa linha, igual nas duas conversas: o último passo de verdade e uma palavra
+ * à toa, que troca de tempo em tempo e é a que encolhe quando falta espaço. O timão anda um raio a cada passo. Quem usa
+ * leitor de tela ouve só «pensando» e os passos; com o movimento reduzido, a palavra fica. `still`: ele espera algo de
+ * fora, então o timão para e não há palavra. */
+function Thinking({ tools = [], still, testid = 'live' }: { tools?: string[]; still?: boolean; testid?: string }) {
   const [first] = useState(() => Math.floor(Math.random() * WORDS.length))
-  const word = WORDS[(first + 7 * useTick(!calm.matches, 4000)) % WORDS.length]
+  const word = WORDS[(first + 7 * useTick(!calm.matches && !still, 4000)) % WORDS.length]
   return (
-    <p className="passo" data-testid="live" role="status">
-      <Helm n={tools.length + 1} on />
+    <p className="passo" data-testid={testid} role="status">
+      <Helm n={tools.length + 1} on={!still} />
       {tools.length ? (
-        <span key={tools.length} className="entra">
+        <span key={`${tools.length} ${tools.at(-1)}`} className="entra">
           {tools.at(-1)}
         </span>
       ) : (
         <span className="sr-only">pensando</span>
       )}
-      <span key={word} className="entra palavra" data-testid="palavra" aria-hidden>
-        {word}…
-      </span>
+      {!still && (
+        <span key={word} className="entra palavra" data-testid="palavra" aria-hidden>
+          {word}…
+        </span>
+      )}
     </p>
   )
 }
@@ -296,22 +299,15 @@ function Foot({ turn, recall, fresh }: { turn: Turn; recall: (refs: Memo[]) => v
  * mais longe se repete ali. */
 const LONG = 600
 
-/** O fim da conversa com um trabalho: o que ele faz agora (ou por que espera), «escrevendo…» enquanto ele
- * não o disse depois da última mensagem e, com ele parado numa pergunta, as opções para responder com um clique.
- * O que ele faz agora sai do que ele disse (`now_line`): já escrito logo acima, não se repete. */
+/** O fim da conversa com um trabalho: o passo de agora (ou o que ele espera), o mesmo timão da conversa principal
+ * enquanto ele não recebeu a última mensagem e, com ele parado numa pergunta, as opções para responder com um clique. */
 export function Answering({ t, talk, answer }: { t?: Task; talk: Told[]; answer: Does['answer'] }) {
   const last = talk.at(-1)
   const mine = last && last.from === null && last.error === null
-  if (t?.state === 'rodando' || (mine && last.read === null)) {
-    const doing = !(mine && last.read === null) && t?.progress
-    const start = doing && doing.replace(/\s*…$/, '')
-    const told = start && talk.filter((m) => m.from !== null).at(-1)?.text.replaceAll('**', '').includes(start)
-    return (
-      <p className="passo" data-testid="escrevendo" role="status">
-        <Helm on={!doing || !!told} />
-        {told ? 'trabalhando…' : doing || 'escrevendo…'}
-      </p>
-    )
+  const unread = mine && last.read === null
+  if (unread || (t?.state === 'rodando' && t.progress)) {
+    const doing = !unread && t?.progress
+    return <Thinking testid="escrevendo" tools={doing ? [doing] : []} still={!unread && t?.waiting} />
   }
   if (t?.state !== ASKS || mine) return null
   const asked = t.summary ?? ''
