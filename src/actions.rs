@@ -1196,31 +1196,32 @@ fn chain() -> String {
     )
 }
 
-/// O que já saiu (ou pode ter saído) por outro cartão da cadeia de `id`: trazer este de volta, ou tentar de
-/// novo, mandaria a mesma coisa duas vezes. A que falhou antes de escrever não conta.
-fn sent_beside(c: &Connection, id: i64) -> Res<Option<&'static str>> {
-    let sent: Option<(String, bool)> = c
+/// O que já saiu (ou pode ter saído) por outro cartão da cadeia de `id`, e qual: trazer este de volta,
+/// confirmá-lo ou tentar de novo mandaria a mesma coisa duas vezes. O que falhou antes de escrever não conta.
+pub fn sent_beside(c: &Connection, id: i64) -> Res<Option<(i64, &'static str)>> {
+    let sent: Option<(i64, String, bool)> = c
         .query_row(
             &format!(
-                "{} SELECT status, coalesce(result, '') = '' FROM proposal
+                "{} SELECT id, status, coalesce(result, '') = '' FROM proposal
                  WHERE id IN elo AND id != ?1
                    AND (status IN ('aprovada', 'feita') OR result IN (?2, ?3))
                  ORDER BY status = 'feita' DESC, id DESC LIMIT 1",
                 chain()
             ),
             params![id, SUPERSEDED, STARTED],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    Ok(
-        sent.map(|(status, running)| match (status.as_str(), running) {
-            ("feita", _) => "que já foi feito",
-            ("aprovada", true) => "que já foi aprovado",
+    Ok(sent.map(|(at, status, running)| {
+        let said = match (status.as_str(), running) {
+            ("feita", _) => "já foi feito",
+            ("aprovada", true) => "já foi aprovado",
             // O resultado guardado numa aprovada é o motivo de não se saber se saiu.
-            ("aprovada", false) => "que pode já ter saído: confira no destino",
-            _ => "e o pedido já seguiu",
-        }),
-    )
+            ("aprovada", false) => "pode já ter saído: confira no destino",
+            _ => "já seguiu",
+        };
+        (at, said)
+    }))
 }
 
 /// As linhas dos cartões tirados ou trocados da cadeia de `id`, como ficam agora: `(cartão, pode voltar,
@@ -1239,7 +1240,11 @@ pub fn chain_lines(c: &Connection, id: i64) -> Res<Vec<(i64, bool, String)>> {
         .map(|id| {
             let why = get(c, id)?.result;
             Ok(match sent_beside(c, id)? {
-                Some(sent) => (id, false, format!("{why}, {sent}")),
+                // «que» só quando quem saiu é mesmo o de baixo de um trocado.
+                Some((at, sent)) if at > id && why == REPLACED => {
+                    (id, false, format!("{why}, que {sent}"))
+                }
+                Some((_, sent)) => (id, false, format!("{why}; outro cartão desta troca {sent}")),
                 None => (id, true, why),
             })
         })
@@ -1304,9 +1309,9 @@ pub fn restore(c: &Connection, cfg: &Config, id: i64) -> Res<()> {
     }
     // Na mesma gravação da volta: o Enter no outro, em outra janela, não passa no meio.
     let tx = db::write(c)?;
-    if let Some(sent) = sent_beside(&tx, id)? {
+    if let Some((_, sent)) = sent_beside(&tx, id)? {
         return Err(format!(
-            "o cartão {id} não volta: há outro no lugar dele, {sent}. Trazer este mandaria em dobro"
+            "o cartão {id} não volta: outro cartão desta troca {sent}. Trazer este mandaria em dobro"
         )
         .into());
     }
@@ -1434,11 +1439,22 @@ pub(crate) fn decide_as(
     hash: Option<&str>,
     why: Option<&str>,
 ) -> Res<()> {
-    let n = c.execute(
+    // Na mesma gravação: dos dois cartões de uma troca, só um se confirma.
+    let tx = db::write(c)?;
+    if status == "aprovada"
+        && let Some((_, sent)) = sent_beside(&tx, id)?
+    {
+        return Err(format!(
+            "nada foi feito: outro cartão desta troca {sent}. Confirmar este mandaria em dobro: recuse-o"
+        )
+        .into());
+    }
+    let n = tx.execute(
         "UPDATE proposal SET status = ?2, decided_at = ?3, result = coalesce(?5, '')
          WHERE id = ?1 AND status = 'pendente' AND args_hash = coalesce(?4, args_hash)",
         params![id, status, time::now_ms(), hash, why],
     )?;
+    tx.commit()?;
     if n == 0 {
         return Err(format!("a proposta {id} não está pendente").into());
     }
@@ -1683,9 +1699,9 @@ pub fn retry(c: &Connection, cfg: &Config, id: i64) -> Res<Proposal> {
         "aprovada"
     };
     let tx = db::write(c)?;
-    if let Some(sent) = sent_beside(&tx, id)? {
+    if let Some((_, sent)) = sent_beside(&tx, id)? {
         return Err(format!(
-            "nada foi refeito: há outro cartão no lugar deste, {sent}. Tentar de novo mandaria em dobro"
+            "nada foi refeito: outro cartão desta troca {sent}. Tentar de novo mandaria em dobro"
         )
         .into());
     }

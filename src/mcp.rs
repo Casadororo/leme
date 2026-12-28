@@ -1942,9 +1942,9 @@ mod tests {
             .unwrap();
         };
         for (status, result, said) in [
-            ("aprovada", "", "que já foi aprovado"),
-            ("aprovada", "caiu no meio", "que pode já ter saído"),
-            ("feita", "enviado", "que já foi feito"),
+            ("aprovada", "", "já foi aprovado"),
+            ("aprovada", "caiu no meio", "pode já ter saído"),
+            ("feita", "enviado", "já foi feito"),
         ] {
             ends(status, result);
             for old in [a, b] {
@@ -1955,7 +1955,7 @@ mod tests {
             assert_eq!(lines.len(), 2);
             assert!(
                 lines.iter().all(|(_, back, line)| !back
-                    && line.starts_with("trocado pelo de baixo, ")
+                    && line.starts_with("trocado pelo de baixo, que ")
                     && line.contains(said)),
                 "{lines:?}"
             );
@@ -1968,6 +1968,22 @@ mod tests {
         assert!(actions::restore(&c, &cfg, b).is_err());
         let e = actions::retry(&c, &cfg, last).unwrap_err().to_string();
         assert!(e.contains("em dobro"), "{e}");
+        // Quem saiu foi o de cima: a linha do do meio não diz que foi o de baixo dele.
+        let lines = actions::chain_lines(&c, b).unwrap();
+        assert!(
+            lines
+                .iter()
+                .any(|(id, _, l)| *id == b && l.contains("; outro cartão desta troca")),
+            "{lines:?}"
+        );
+        // Trazido antes de o de baixo sair, os dois esperam, e só um se confirma.
+        let old = card(None);
+        let new = card(Some(old));
+        actions::restore(&c, &cfg, old).unwrap();
+        actions::decide(&c, &cfg, new, "aprovada").unwrap();
+        let e = actions::decide(&c, &cfg, old, "aprovada").unwrap_err();
+        assert!(e.to_string().contains("em dobro"), "{e}");
+        actions::decide(&c, &cfg, old, "recusada").unwrap();
         actions::close_turn(&cfg);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }

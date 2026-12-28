@@ -4560,16 +4560,20 @@ impl Chat<'_> {
             self.probe();
             return Ok(());
         }
-        match actions::retry(&self.c, self.cfg, id) {
-            // Sem o botão: ele não volta a valer.
-            Err(e) => self.out(Out::Decided {
+        // Outro cartão da troca já saiu: a linha perde o botão, que não volta a valer.
+        if let Some((_, sent)) = actions::sent_beside(&self.c, id)? {
+            self.out(Out::Decided {
                 id,
                 status: "falhou".into(),
-                line: e.to_string(),
+                line: format!("nada foi refeito: outro cartão desta troca {sent}"),
                 link: None,
                 retry: false,
                 check: false,
-            }),
+            });
+            return Ok(());
+        }
+        match actions::retry(&self.c, self.cfg, id) {
+            Err(e) => self.note(Level::Warn, e.to_string()),
             Ok(p) if p.status == "pendente" => self.wait(id)?,
             Ok(_) => {
                 self.guard = Some(Instant::now());
