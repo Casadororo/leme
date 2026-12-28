@@ -645,12 +645,23 @@ impl Opened {
             task: (t.ended_at)
                 .is_some_and(|e| time::now_ms() - e > tasks::SHOWN_MS)
                 .then(|| {
-                    Box::new(Task {
+                    let mut old = Task {
                         detail: tasks::told_detail(t),
                         text: t.text.as_deref().map(research::for_screen),
                         ..t.clone()
-                    })
+                    };
+                    hide_unchecked(&mut old.wanted);
+                    Box::new(old)
                 }),
+        }
+    }
+}
+
+/// A nota do que não se conferiu fica no registro: na tela ela não vai, e o item não aparece como feito.
+fn hide_unchecked(wanted: &mut [tasks::Step]) {
+    for item in wanted {
+        if item.state != "falhou" && item.note.take().is_some() {
+            item.state = "depois".into();
         }
     }
 }
@@ -3860,12 +3871,7 @@ impl<'a> Chat<'a> {
                 t.stop = Some(format!("/parar {}", t.id));
             }
             t.told = told;
-            // A nota do que não se conferiu fica no registro, e o item não aparece como feito.
-            for item in &mut t.wanted {
-                if item.state != "falhou" && item.note.take().is_some() {
-                    item.state = "depois".into();
-                }
-            }
+            hide_unchecked(&mut t.wanted);
             if t.kind == "trabalho" {
                 // A conversa é dele (`Out::Talk`): aqui, só a mensagem que ainda vai, e a que não chegou,
                 // até outra chegar.
@@ -9073,6 +9079,11 @@ pub mod tests {
                 ("depois", None)
             ]
         );
+        // A ficha do que já saiu do painel também.
+        let mut long_ago = job.clone();
+        long_ago.task.ended_at = Some(1);
+        let sheet = Opened::of(&long_ago, String::new()).task.unwrap();
+        assert_eq!(sheet.wanted, first.wanted);
         tasks::edit(&path, |s| {
             (s.cli, s.conversa) = (Some("1a2b3c4d".into()), Some("s-p".into()));
             Ok(())
