@@ -178,6 +178,8 @@ pub fn say_limit(cfg: &Config, c: &rusqlite::Connection, limit: Limit) -> Res<()
 
 #[derive(Default, Debug)]
 pub struct WorkerOut {
+    /// O conector que não conectou, pelo nome, e o estado dele.
+    pub offline: Option<(String, String)>,
     /// A resposta final; parado no meio, a narração que ele tinha até ali.
     pub text: String,
     /// O texto de cada resultado de ferramenta, na ordem. Uma imagem fica fora do texto, em `images`.
@@ -951,6 +953,13 @@ pub fn online(cfg: &Config, pace: &str, watch: Option<&Watch>) -> bool {
 
 /// Roda o pedido com a regra dada. A regra, a contagem e o log do portão ficam em `run/`, de onde o
 /// trabalhador sobe; `<regra>.vivo` marca que ele está rodando, e `<regra>.parar` pede que pare.
+/// Alguma ferramenta é de um servidor que não é conector do claude.ai.
+fn need_local(tools: &[&str]) -> bool {
+    crate::connectors::servers_of(tools)
+        .iter()
+        .any(|s| !s.starts_with("claude_ai_"))
+}
+
 pub fn run(cfg: &Config, kind: &Kind, prompt: &str, rule: &Value) -> Res<WorkerOut> {
     run_watched(cfg, kind, prompt, rule, None)
 }
@@ -1062,6 +1071,15 @@ pub fn run_watched(
         // O trabalhador precisa de um conector da conta (o Slack); o cérebro que o pediu não tem. Os
         // outros servidores vão negados no `--settings`.
         cmd.env_remove("ENABLE_CLAUDEAI_MCP_SERVERS");
+        // O `--restricted` só carrega os conectores do claude.ai (medido). Quem precisa de um servidor
+        // da própria conta (a espera) passa ao CLI o arquivo dela: o leme não o lê, e os que a regra não
+        // usa seguem negados.
+        if rule["locais"] == true
+            && need_local(&tools)
+            && let Some(file) = crate::trust::file(cfg).filter(|f| f.is_file())
+        {
+            cmd.arg("--mcp-config").arg(file);
+        }
     } else {
         // Nenhuma ferramenta de conector: nenhum servidor MCP.
         cmd.arg("--strict-mcp-config")
@@ -1159,8 +1177,10 @@ pub fn run_watched(
             asked = Some(Instant::now());
         }
         if !sent {
-            if t0.elapsed() > CONNECT_WAIT {
+            // Sem login ou desligado não muda esperando.
+            if t0.elapsed() > CONNECT_WAIT || matches!(&*waiting.1, "needs-auth" | "disabled") {
                 out.error = Some(offline(&waiting));
+                out.offline = Some(waiting.clone());
                 break;
             }
             if polled.is_none_or(|t| t.elapsed() >= CONNECT_POLL) {
@@ -1229,6 +1249,7 @@ pub fn run_watched(
                 crate::connectors::add_from_init(cfg, &v);
                 if let Some(w) = crate::connectors::not_connected(&v["mcp_servers"], &need) {
                     out.error = Some(offline(&w));
+                    out.offline = Some(w);
                     break;
                 }
             }

@@ -648,6 +648,21 @@ volta ao modelo:
 - Usou a web ou leu texto de outras pessoas no GitHub, o turno que recebe o resultado fica
   contaminado.
 
+## A espera (`src/espera.rs`, o `agendar` de tipo `espera`)
+
+- Um trabalhador sem arquivo, sem web, sem memória e sem conversa guardada, só com as ferramentas de
+  leitura que a conta declarou (`leitura` do `cards.toml` e do `esperas.toml`), negadas as demais. Só
+  entra nome inteiro (`mcp__<conector>__<ferramenta>`), nunca o conector, um `*` nem as de escrever do
+  `cards.toml`. Que as declaradas só leiam, quem garante é o operador.
+- O que ele lê é texto de outras pessoas, e **ela só avisa**: do que o modelo responde saem o sim ou não
+  e um link que veio num campo de link do resultado de uma ferramenta (ou o que o operador deu). A linha
+  da conversa leva o nome da ordem e nada do que foi lido, então não marca a conversa.
+- Vale em qualquer conversa, sem cartão: ela não manda nada para fora. A ordem nasce das palavras do
+  operador, como as outras.
+- O `--restricted` só carrega os conectores do claude.ai. Para um servidor da própria conta, a espera
+  passa ao CLI o `.claude.json` dela em `--mcp-config`: o leme não o lê, e os servidores que a regra não
+  usa seguem em `deniedMcpServers`. Só a espera faz isso.
+
 ## Análise na pasta (`abrir_analise`, `seguir_analise`)
 
 No `agy` ela só lê, como descrito em «O CLI oficial»; o que segue é o do Claude Code, e os

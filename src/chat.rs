@@ -4798,6 +4798,10 @@ fn scan_events(cfg: &Config, c: &Connection, seen: i64) -> Res<(Vec<Out>, i64)> 
             });
         let link = match &made {
             Some(s) => s.task.link.clone(),
+            None if kind == crate::espera::KIND => p["link"]["url"].as_str().map(|url| Link {
+                url: url.into(),
+                label: p["link"]["label"].as_str().unwrap_or_default().into(),
+            }),
             None if kind == "pr" => Some(Link {
                 url: reference.clone(),
                 label: "GitHub".into(),

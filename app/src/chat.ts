@@ -584,7 +584,7 @@ export function layout(items: Item[]): Row[] {
       if (last?.k === 'ends') last.es.push(e)
       else rows.push({ k: 'ends', es: [e] })
       // O lembrete, o resumo do dia e o que houve com o PR de um trabalho dizem algo na própria linha: ficam sozinhos.
-    } else if (last?.k === 'events' && ![e, ...last.es].some((x) => ['lembrete', 'resumo', 'pr'].includes(x.kind))) last.es.push(e)
+    } else if (last?.k === 'events' && ![e, ...last.es].some((x) => ['lembrete', 'espera', 'resumo', 'pr'].includes(x.kind))) last.es.push(e)
     else rows.push({ k: 'events', es: [e] })
   }
   return rows

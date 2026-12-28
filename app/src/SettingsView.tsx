@@ -53,7 +53,7 @@ const NOTICES: [Exclude<keyof Notifications, 'unfocused_only'>, string, string][
   ['question', 'Um trabalho pergunta algo', 'Quando um trabalho para numa pergunta e espera a sua resposta.'],
   ['card', 'Um cartão espera o seu Enter', 'Quando o leme prepara algo que sai para outras pessoas e só vai com a sua aprovação.'],
   ['task', 'Uma tarefa terminou', 'Quando uma pesquisa ou um trabalho termina, pronto ou não.'],
-  ['agenda', 'A agenda chama você', 'Quando chega a hora de um lembrete ou uma ordem agendada acha novidade.'],
+  ['agenda', 'A agenda chama você', 'Quando chega a hora de um lembrete, uma ordem agendada acha novidade ou acontece o que você espera.'],
 ]
 
 const DICT: Record<string, string> = {

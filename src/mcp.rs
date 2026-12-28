@@ -4,7 +4,8 @@
 
 use crate::config::Config;
 use crate::{
-    Res, actions, agenda, cards, db, memory, merge, recall, redact, research, rules, slack, tasks,
+    Res, actions, agenda, cards, db, espera, memory, merge, recall, redact, research, rules, slack,
+    tasks,
 };
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -37,6 +38,33 @@ pub(crate) fn asks_haiku(said: &str) -> bool {
             .split(|c: char| !c.is_alphanumeric())
             .any(|w| matches!(w, "não" | "nao" | "nunca" | "sem" | "nem" | "jamais"))
     })
+}
+
+/// O `agendar` diz o que a conta deixa vigiar: com conector de leitura, a espera; sem, que não dá.
+fn offer_wait(cfg: &Config, t: &mut Value) {
+    let said = t["description"].as_str().unwrap_or_default().to_string();
+    if espera::tools(cfg).is_empty() {
+        t["description"] = format!(
+            "{said} Um pedido de aviso sobre card ou protótipo não dá para atender nesta conta \
+             (nenhum conector de leitura declarado): diga isso na hora e ofereça um lembrete com hora."
+        )
+        .into();
+        return;
+    }
+    let servers = espera::servers(cfg);
+    t["description"] = format!(
+        "{said} Para «me avisa quando…» sobre o que está num conector (um card, um protótipo), use \
+         tipo espera: olha a cada {} min no horário de trabalho, pelos conectores de leitura desta \
+         conta ({servers}), avisa uma vez com o link e acaba. Se o que ele pede não está em nenhum \
+         deles, não agende: diga isso na hora e ofereça um lembrete com hora.",
+        espera::EVERY
+    )
+    .into();
+    let p = &mut t["inputSchema"]["properties"];
+    p["tipo"]["enum"] = json!(["lembrete", "pesquisa", "espera"]);
+    p["texto"]["description"] = "o lembrete, ou o que a pesquisa confere e o que conta como novidade, com o contexto que a memória e a conversa trouxeram: a pesquisa não tem memória. Na espera, o que tem de acontecer para avisar («o protótipo ficar pronto»)".into();
+    p["alvo"] = json!({"type": "string", "description": "só na espera: a coisa vigiada, pelo link ou pelo número e nome, com o que o leitor precisa para achá-la (o quadro, o projeto)"});
+    p["outra"] = json!({"type": "boolean", "description": "só na espera: true quando já há uma do mesmo alvo e este é outro aviso"});
 }
 
 pub(crate) fn tools(cfg: &Config) -> Value {
@@ -213,7 +241,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "agendar",
-            "description": "Agenda uma ordem do operador, guardada nesta frente: um lembrete (na hora, uma linha na conversa com o som de «precisa de você») ou uma pesquisa que se repete ou roda numa hora (a mesma do aprofundar, só de leitura, com teto de custo): sem novidade ela fica quieta, e com novidade vira uma tarefa pronta na barra. A ordem salva não aprova nada: na hora ela só lê ou lembra, e o que sair para outras pessoas continua pedindo o Enter. Só quando o operador pediu: passe em ordem as palavras dele neste turno, literais. Converta o que ele disse para os campos: «às 17:30» é hora 17:30; «amanhã às 9h», data e hora; «toda segunda às 9h», dias [seg] e hora 09:00; «de 15 em 15 minutos», cada_min 15 (começa agora); «até o fim do deploy» ou «me chama quando subir», ate_achar true; «hoje», ate 23:59. ",
+            "description": "Agenda uma ordem do operador, guardada nesta frente: um lembrete (na hora, uma linha na conversa com o som de «precisa de você») ou uma pesquisa que se repete ou roda numa hora (a mesma do aprofundar, só de leitura, com teto de custo): sem novidade ela fica quieta, e com novidade vira uma tarefa pronta na barra. A ordem salva não aprova nada: na hora ela só lê ou lembra, e o que sair para outras pessoas continua pedindo o Enter. Só quando o operador pediu: passe em ordem as palavras dele neste turno, literais. Converta o que ele disse para os campos: «às 17:30» é hora 17:30; «amanhã às 9h», data e hora; «toda segunda às 9h», dias [seg] e hora 09:00; «de 15 em 15 minutos», cada_min 15 (começa agora); «até o fim do deploy» ou «me chama quando subir», ate_achar true; «hoje», ate 23:59. A pesquisa só lê repositórios, GitHub e a web: ela nunca vê card, protótipo nem nada de outro sistema.",
             "inputSchema": {"type": "object", "properties": {
                 "tipo": {"type": "string", "enum": ["lembrete", "pesquisa"]},
                 "nome": {"type": "string", "description": "nome curto, como a barra mostra e o operador chama («deploy de hoje», «PRs parados»)"},
@@ -278,6 +306,12 @@ pub(crate) fn tools(cfg: &Config) -> Value {
             .and_then(|l| l.iter_mut().find(|t| t["name"] == "abrir_analise"))
     {
         t["description"] = AGY_ANALYSIS.into();
+    }
+    if let Some(t) = list
+        .as_array_mut()
+        .and_then(|l| l.iter_mut().find(|t| t["name"] == "agendar"))
+    {
+        offer_wait(cfg, t);
     }
     // O `agy` não tem os conectores da conta: ele lê cards e Slack pelos leitores do leme. E não
     // roda trabalho em segundo plano, nem tem a marca de complexo.
@@ -650,7 +684,10 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             args["limpa"] = json!(!actions::third_party(&t));
             let from = crate::order::asker(&t, args["ordem"].as_str().unwrap_or_default());
             args["de"] = from.clone().into();
-            if args["web"] == true && args["tipo"] != "lembrete" && actions::third_party(&t) {
+            if args["web"] == true
+                && !matches!(args["tipo"].as_str(), Some("lembrete" | "espera"))
+                && actions::third_party(&t)
+            {
                 let own =
                     actions::dictated_in(&t, args["texto"].as_str().unwrap_or_default(), SEARCH);
                 args["texto"] = own
