@@ -396,6 +396,11 @@ pub fn warning(p: &Proposal) -> Option<String> {
             }
             Some(out)
         }
+        // Quem escreveu a frase do cartão foi o modelo: ao lado dela, o que o operador disse de fato.
+        "trabalho" if p.contaminated && crate::improve::is(&p.args) => {
+            let said = p.args["disse"].as_str().unwrap_or_default();
+            Some(format!("{TAINT}. Você escreveu: «{said}»"))
+        }
         _ => taint_warning(p).map(String::from),
     }
 }

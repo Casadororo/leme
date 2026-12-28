@@ -1108,6 +1108,12 @@ pub fn bg(
 /// tarefa `trabalho:<id>`, que o painel mostra e `watch` acompanha. Devolve a linha do resultado.
 pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
     jobs_on(cfg)?;
+    // Quem diz que é o repositório do leme é a pasta: um cartão de antes desta versão não traz a marca.
+    let mut args = args.clone();
+    if crate::improve::ours(Path::new(args["pasta"].as_str().unwrap_or_default())) {
+        args["melhoria"] = true.into();
+    }
+    let args = &args;
     let s = |k: &str| args[k].as_str().unwrap_or_default();
     let items = Contract::new("", &args["itens"]).list();
     for shown in [s("nome"), s("texto"), &items] {
@@ -1152,7 +1158,7 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
         crate::platform::replace(&scene, &redact::redact(s("cena")), false)?;
         brief += &crate::improve::brief(cfg, args, &scene);
         let exe = contract::lasting_exe(cfg)?;
-        crate::improve::arm(cfg, &exe, &path, s("pasta"), &[&file, &scene])?;
+        crate::improve::arm(cfg, &exe, &path, args, [&file, &scene])?;
     }
     f.write_all(brief.as_bytes())?;
     let prompt = format!(

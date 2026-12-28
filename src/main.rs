@@ -138,9 +138,10 @@ fn run(args: &[String]) -> Res<()> {
     if cmd == "contrato" {
         // O que o leme põe na sessão de um trabalho (`contract.rs`): a ferramenta da entrega e o hook
         // que a cobra.
-        // O git acrescenta ao `pre-push` o nome e o endereço do remoto.
-        let [what, task, ..] = rest else {
-            return Err("contrato servir|cobrar <tarefa>, conferir|subir <regra>".into());
+        let [what, task, more @ ..] = rest else {
+            return Err(
+                "contrato servir|cobrar <tarefa>, ligar|conferir|subir|sair <regra>".into(),
+            );
         };
         let task = std::path::Path::new(task);
         return match what.as_str() {
@@ -148,7 +149,9 @@ fn run(args: &[String]) -> Res<()> {
                 platform::no_inherit_stdio();
                 contract::serve(task)
             }
-            "conferir" | "subir" => std::process::exit(improve::gate_main(what, task)),
+            "ligar" | "conferir" | "subir" | "sair" => {
+                std::process::exit(improve::gate_main(what, task, more))
+            }
             _ => {
                 contract::stop_main(task);
                 Ok(())

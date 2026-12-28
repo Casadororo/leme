@@ -233,22 +233,34 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
 Todo trabalho no repositório do próprio leme (o do `repos.toml` cujo pacote se chama `leme`) é «Melhorar o
 leme». O repositório é público, e a conversa que explica o pedido não é.
 
-- **Sempre cartão com Enter,** também com a ordem clara e a conversa limpa (`order::improves`). Basta a
-  reclamação ser do operador, neste turno: o que outra pessoa escreveu nem cartão vira, e numa conversa
-  marcada ele sai com o aviso.
-- **O modelo escreve só a frase do cartão.** A cena, a foto e o «até o merge» (`pode`) são do núcleo, e o que
-  o modelo mandar no lugar deles não vale. A cena fica à vista em «ver tudo», e o trabalho a lê num arquivo
-  0600 ao lado do briefing. A memória da frente não vai.
-- **A trava não é o briefing.** Nada sai com um termo do `proibidos.txt`, com um nome da cena, do briefing ou
-  do `repos.toml` que a principal do repositório nunca teve, nem com a foto do operador. São dois pontos:
-  - **o `pre-push` do git** (`improve::push`), ligado por `core.hooksPath` no ambiente da sessão: vê os commits
-    exatos (mensagens, nomes, linhas novas, também as que um commit seguinte apaga) e o nome da branch, e não
-    manda tag;
-  - **um hook `PreToolUse`** (`improve::check`): o que sai pelo `gh`, por um endereço do GitHub ou por um
-    conector dele, com o conteúdo dos arquivos que o comando cita. Ele também recusa pular o `pre-push`.
-  - Na dúvida (o registro sumiu, o arquivo citado não se lê, o prazo estourou, o leme saiu do lugar), nada sai.
-- **O que ela não vê:** o que está escrito dentro de uma imagem nova, o nome comum em minúsculas que não está no
-  `proibidos.txt`, e o que um programa que chama o `gh` por dentro escreve sozinho.
+- **Sempre cartão com Enter,** também com a ordem clara e a conversa limpa (`order::improves`). O núcleo confere
+  que as palavras são do operador, neste turno: as que só outra pessoa escreveu não viram cartão. Ele não sabe
+  se elas reclamam do leme; quem lê é o modelo. Então, numa conversa marcada, o cartão avisa e mostra as
+  palavras do operador ao lado da frase.
+- **O modelo escreve só a frase do cartão.** A cena, a foto e o merge (`pode`) são do núcleo, e o que o modelo
+  mandar no lugar deles não vale. A cena fica à vista em «ver tudo», e o trabalho a lê num arquivo 0600 ao lado
+  do briefing. A memória da frente não vai.
+- **A trava não é o briefing.** Quem diz que ela vale é a pasta, na hora de começar. São dois pontos, e nos dois
+  ela vê o que sai de fato, venha de que comando ou programa vier:
+  - **o `pre-push` do git** (`improve::push`), ligado por `core.hooksPath` no ambiente da sessão: lê cada commit,
+    nome e arquivo que nenhum remoto tem, inteiros (também o que um commit seguinte apaga e o que o git acha
+    binário), e o nome da branch. Tag, arquivo que não é texto nem imagem e imagem nova fora de `docs/` não vão;
+  - **um `gh` do leme na frente do verdadeiro** (`improve::gh`): recebe os argumentos depois do shell, com os
+    arquivos que eles citam e a entrada. O que só lê passa. O que publica é só `pr`, `issue`, `run` e, na API, os
+    PRs, as issues e as execuções: release, gist, workflow e conteúdo de arquivo são recusados. Quem o põe no PATH
+    é um gancho `SessionStart`, pelo `CLAUDE_ENV_FILE`, e o próprio shell da sessão grava a prova de que ele
+    está lá.
+  - **O hook `PreToolUse`** (`improve::check`) recusa o que passaria por fora dos dois: pular o `pre-push`, outro
+    `gh`, a API por `curl`, um conector do GitHub que escreve, e qualquer `gh` sem aquela prova.
+- **O que não sai:** um termo do `proibidos.txt`; o que está na conversa, no que o operador disse ao trabalho, na
+  janela que a foto pode mostrar (as últimas mensagens, os trabalhos, os PRs), no briefing ou no `repos.toml`, e
+  que a principal do repositório nunca teve; e a foto do operador. A comparação ignora caixa e acento, e acha o
+  nome colado a outra palavra. A palavra da frase que ele aprovou no cartão pode sair, se não tem cara de nome.
+  Na dúvida (o registro sumiu, o prazo estourou, o leme saiu do lugar), nada sai.
+- **O que ela não vê:** o que está escrito dentro de uma imagem nova, e a foto do operador recortada ou salva de
+  novo; a palavra comum que é nome de alguém e que a principal já tem («Ana», «Vale»), que por isso vai no
+  `proibidos.txt`; e quem quiser driblá-la de propósito. No Windows, o `gh` do leme na frente do verdadeiro
+  ainda não foi provado: sem a prova da sessão, o `gh` é recusado.
 
 ## Liberar uma pasta (`src/trust.rs`)
 

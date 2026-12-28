@@ -626,8 +626,13 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   - *Por que a trava compara com a principal:* só o `proibidos.txt` não conhece o cliente de hoje, e recusar
     toda palavra da cena travaria o trabalho. O nome que a principal já tem é público; o que ela nunca teve e
     está na cena veio dela.
-  - *Medido* com o Sonnet 5.6 (17 frases curtas, com e sem foto): 8 de 8 sobre o leme viraram o cartão, 7 de 7
-    sobre outra coisa não viraram, e as 2 sem pista viraram «É no leme ou na loja?».
+  - *Por que um `gh` na frente do verdadeiro:* ler o texto do comando não basta, porque o corpo do PR pode vir de
+    um `$(…)`, de um pipe ou de um script; recusar tudo isso travaria o jeito comum de abrir um PR.
+  - *Medido* com o Sonnet 5.6 (20 frases curtas, com e sem foto): 8 de 8 sobre o leme viraram o cartão, 7 de 7
+    sobre outra coisa não viraram, as 2 sem pista viraram «É no leme ou na loja?», e as 3 sem o repositório do
+    leme nas pastas foram só anotadas. A trava, com o push de 14 PRs reais do leme repetido contra uma conversa
+    inventada, deixou passar 12; os recusados foram um ícone novo fora de `docs/` e uma palavra do título técnico
+    do commit, que na medida fez as vezes da frase do cartão.
 - **A conversa com um trabalho:** o que o operador escreve na conversa dele, com ele rodando, parado
   numa pergunta ou já acabado, vai a ele sem cérebro (`tasks::tell`), e o que ele responde volta à mesma
   conversa. Ela fica em `tarefas/<id>.dizer.json`, na ordem: as mensagens do operador e as respostas do

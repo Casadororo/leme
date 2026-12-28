@@ -494,7 +494,7 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
             return start(cfg, &c, a, s("motivo"), None);
         };
         if ours {
-            improve::fill(cfg, t, &mut a)?;
+            improve::fill(cfg, t, quote, &mut a)?;
         } else if !tainted {
             a[DOUBT] = true.into();
         }
@@ -823,8 +823,17 @@ mod tests {
         actions::open_turn(&cfg, "geral", said).unwrap();
         actions::contaminate_at(&actions::turn_path(&cfg)).unwrap();
         call(said, "A lista passa a recolher.").unwrap();
-        assert!(actions::warning(&actions::get(&c, 2).unwrap()).is_some());
+        let warning = actions::warning(&actions::get(&c, 2).unwrap()).unwrap();
+        assert!(warning.contains(said), "o que ele disse de fato: {warning}");
         assert_eq!(started(&repo), 0);
+        // Um cartão de antes desta versão não traz a marca, e o trabalho dele também sobe com a trava.
+        let mut old = p.args.clone();
+        for k in ["melhoria", "cena", "imagens", "pode", "disse"] {
+            old.as_object_mut().unwrap().remove(k);
+        }
+        agents::launch(&cfg, &old).unwrap();
+        let mut files = std::fs::read_dir(tasks::dir(&cfg)).unwrap().flatten();
+        assert!(files.any(|f| f.path().to_string_lossy().ends_with(".sigilo.json")));
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

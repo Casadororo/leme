@@ -304,7 +304,7 @@ pub fn delivered(task: &Path, turn: u32) -> Option<Delivery> {
         .and_then(|v| serde_json::from_value(v["entrega"].clone()).ok())
 }
 
-fn path(task: &Path) -> PathBuf {
+pub(crate) fn path(task: &Path) -> PathBuf {
     task.with_extension("contrato.json")
 }
 
