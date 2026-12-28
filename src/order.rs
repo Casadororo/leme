@@ -476,11 +476,12 @@ fn his(cfg: &Config, c: &rusqlite::Connection, t: &Value, quote: &str, repo: &st
             .strip_suffix(&name[..])
             .is_some_and(|p| p.len() <= 1 && p.iter().all(|w| ["no", "na", "em"].contains(&&**w)));
         !place
-            && (before.ends_with(':')
-                || before
-                    .split(':')
-                    .skip(1)
-                    .any(|s| s.starts_with(char::is_whitespace)))
+            // «*Bruno:* …» é o mesmo recado, em negrito.
+            && (before.trim_end_matches(['*', '_']).ends_with(':')
+                || before.split(':').skip(1).any(|s| {
+                    s.trim_start_matches(['*', '_'])
+                        .starts_with(char::is_whitespace)
+                }))
     });
     if negated(message, quote)
         || after_colon
@@ -1152,6 +1153,7 @@ mod tests {
         assert_eq!(say(again, "o frete da loja", "outro", &[]), (1, 0));
         for message in [
             "do Bruno no Slack: arruma o rodapé da loja",
+            "*Bruno:* arruma o rodapé da loja",
             "arruma o rodapé da loja MEIOTEMPO",
         ] {
             c.execute("DELETE FROM proposal", []).unwrap();
