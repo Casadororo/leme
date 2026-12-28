@@ -518,7 +518,7 @@ test('a janela abre já nas cores da última vez, antes das configurações cheg
     // O processo principal guarda o tema e a cor de fundo que a tela mostrou, para a janela nascer nela.
     const cache = path.join(demo, 'electron', 'aparencia.json')
     await expect.poll(() => fs.existsSync(cache) && fs.readFileSync(cache, 'utf8')).toContain('rgb(14, 15, 16)')
-    expect(JSON.parse(fs.readFileSync(cache, 'utf8'))).toEqual({ theme: 'escuro', bg: 'rgb(14, 15, 16)' })
+    expect(JSON.parse(fs.readFileSync(cache, 'utf8'))).toEqual({ theme: 'escuro', auto: true, bg: 'rgb(14, 15, 16)' })
   } finally {
     await first.close()
   }

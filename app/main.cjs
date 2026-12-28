@@ -11,6 +11,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const readline = require('node:readline')
 const { pathToFileURL } = require('node:url')
+const updates = require('./update.cjs')
 
 const win32 = process.platform === 'win32'
 // O app instalado ignora as variáveis de desenvolvimento, que um terminal passaria sem ninguém pedir: o
@@ -85,7 +86,7 @@ let replaying = false
 const about = {
   t: 'app',
   version: app.getVersion(),
-  update: app.isPackaged && !demo ? 'procura ao abrir e a cada 4 horas' : 'só no app instalado',
+  update: { step: 'fora' },
   languages: [],
   dictionaries: {},
   shortcut: null,
@@ -144,6 +145,7 @@ function apply(s) {
   if (!app.isReady()) return
   remember(s)
   nativeTheme.themeSource = { claro: 'light', escuro: 'dark' }[s.theme] ?? 'system'
+  updater?.setAuto(s.auto_update)
   const ses = session.defaultSession
   ses.setSpellCheckerEnabled(s.spellcheck)
   const known = new Set(ses.availableSpellCheckerLanguages)
@@ -181,14 +183,15 @@ function dictionary(l, state) {
   }
 }
 
-// A aparência da última vez (o tema claro/escuro e a cor de fundo que a tela mostrou), para a janela
-// nascer já nela: o núcleo só manda as configurações depois, e a janela abriria na cor errada até lá.
+// A aparência da última vez (o tema claro/escuro e a cor de fundo que a tela mostrou), e a chave «Atualizar
+// sozinho», para a primeira procura já valer como a pessoa deixou. A janela nasce nela: o núcleo só manda as configurações depois, e a janela abriria na cor errada até lá.
 // A cor de fundo vem da própria tela (`themes.css`), nunca de uma tabela aqui.
 const looked = () => path.join(app.getPath('userData'), 'aparencia.json')
 let look = {}
 function remember(s) {
-  if (look.theme !== s.theme) {
+  if (look.theme !== s.theme || look.auto !== s.auto_update) {
     look.theme = s.theme
+    look.auto = s.auto_update
     write()
   }
   clearTimeout(remember.t)
@@ -493,27 +496,43 @@ function shortcut() {
   about.shortcut = { keys: 'Ctrl+Alt+Espaço', state, command: `${quoted} --mostrar` }
 }
 
-// A atualização lê o GitHub Release (.claude/rules/app.md). Quando o `gh` dá um token, ele vai no
+// A atualização lê o GitHub Release (.claude/rules/app.md, `update.cjs`). Quando o `gh` dá um token, ele vai no
 // ambiente (evita limite de taxa e funciona também em repositório privado); em repositório público a
-// verificação segue mesmo sem o `gh`. Baixada, a versão nova entra quando o app fecha (o AppImage se
-// troca sozinho; o .deb pede a senha; no Windows, o instalador NSIS). Só no pacote, e nunca no demo.
+// verificação segue mesmo sem o `gh`. Com «Atualizar sozinho», a versão nova baixa e entra quando o app fecha (o
+// AppImage se troca sozinho; o .deb pede a senha; no Windows, o instalador NSIS). Só no pacote; no demo, só o dublê.
 let updater = null
-const hhmm = () => new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
-function update() {
-  execFile('gh', ['auth', 'token'], { windowsHide: true }, (err, out) => {
-    if (!err && out.trim()) process.env.GH_TOKEN = out.trim()
-    else delete process.env.GH_TOKEN
-    if (!updater) {
-      updater = require('electron-updater').autoUpdater
-      updater.on('update-not-available', () => tell({ update: `em dia · procurou às ${hhmm()}` }))
-      updater.on('update-available', (i) => tell({ update: `baixando a ${i.version}…` }))
-      updater.on('update-downloaded', (i) => tell({ update: `a ${i.version} entra quando você fechar o leme`, ready: i.version }))
-      updater.on('error', (e) => tell({ update: `a última procura falhou às ${hhmm()}: ${e.message}` }))
-    }
-    updater
-      .checkForUpdatesAndNotify({ title: 'leme {version} baixado', body: 'Entra quando você fechar o leme.' })
-      .catch((e) => console.error(`leme: a atualização falhou: ${e.message}`))
+const askToken = () =>
+  new Promise((done) =>
+    execFile('gh', ['auth', 'token'], { windowsHide: true }, (err, out) => {
+      if (!err && out.trim()) process.env.GH_TOKEN = out.trim()
+      else delete process.env.GH_TOKEN
+      done()
+    }),
+  )
+// O leme que o atualizador sobe herda este ambiente: o token do `gh` não vai junto.
+function dropToken() {
+  if (coreEnv.GH_TOKEN) process.env.GH_TOKEN = coreEnv.GH_TOKEN
+  else delete process.env.GH_TOKEN
+}
+function startUpdates() {
+  const double = demo && fs.existsSync(path.join(demo, 'atualizador.json'))
+  if (!double && (demo || !app.isPackaged)) return
+  updater = updates({
+    engine: double ? updates.fake(demo) : require('electron-updater').autoUpdater,
+    auto: settings ? settings.settings.auto_update : look.auto !== false,
+    tell: (update) => tell({ update }),
+    prepare: double ? async () => {} : askToken,
+    ready: (version) => double || new Notification({ title: `leme ${version} baixado`, body: 'Entra quando você fechar o leme.' }).show(),
+    beforeInstall: () => {
+      dropToken()
+      keepUnsent()
+      // No AppImage o leme novo sobe antes de este sair: com a trava presa, ele acordaria este e sairia.
+      app.releaseSingleInstanceLock()
+    },
+    installFailed: () => app.requestSingleInstanceLock(),
   })
+  updater.check()
+  setInterval(updater.check, 4 * 3600_000)
 }
 
 // «Escolher outra», no primeiro uso: a escolha de pasta é a do sistema, e o caminho vai ao núcleo, que confere.
@@ -540,6 +559,8 @@ ipcMain.on('leme:in', (e, i) => {
   if (up) toCore(i)
 })
 ipcMain.on('leme:notify', (e, n) => fromWindow(e) && notify(n))
+// A tela só diz o que fazer: nenhum endereço, caminho ou versão vem dela.
+ipcMain.on('leme:update', (e, act) => fromWindow(e) && ['check', 'download', 'install'].includes(act) && updater?.[act]())
 ipcMain.on('leme:online', (e) => {
   if (!fromWindow(e) || (!again && !stuck)) return
   tries = 0
@@ -571,15 +592,16 @@ app.whenReady().then(() => {
   shortcut()
   createWindow()
   app.on('second-instance', show)
-  if (app.isPackaged && !demo) {
-    update()
-    setInterval(update, 4 * 3600_000)
-  }
+  startUpdates()
 })
 app.on('window-all-closed', () => app.quit())
+function keepUnsent() {
+  if (unsent.size) fs.writeFileSync(unsentFile, JSON.stringify([...unsent.values()]), { mode: 0o600 })
+  else fs.rmSync(unsentFile, { force: true })
+}
 app.on('will-quit', () => {
   quitting = true
   core?.stdin.end()
-  if (unsent.size) fs.writeFileSync(unsentFile, JSON.stringify([...unsent.values()]), { mode: 0o600 })
-  else fs.rmSync(unsentFile, { force: true })
+  dropToken() // a instalação ao fechar também roda o leme novo
+  keepUnsent()
 })

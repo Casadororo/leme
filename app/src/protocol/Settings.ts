@@ -29,4 +29,9 @@ sessions: SessionLimits,
  * Abrir o dia com o resumo do que mudou no GitHub (`watch.rs`). Desligado, a conversa abre sem ele, e o
  * painel mostra os PRs como sempre.
  */
-day_summary: boolean, };
+day_summary: boolean, 
+/**
+ * O app baixa a versão nova sozinho e a instala ao fechar. Desligado, só procura e avisa: nada baixa
+ * nem entra sem o clique na janelinha de atualização (`app/update.cjs`).
+ */
+auto_update: boolean, };

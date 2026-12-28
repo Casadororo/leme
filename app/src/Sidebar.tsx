@@ -29,7 +29,7 @@ type Props = {
   links: Linked[]
   /** O que dizer com nada em andamento. */
   idle: string
-  /** A linha da atualização do app, quando há uma pronta. */
+  /** O botão da atualização do app, quando há versão nova. */
   update: ReactNode
   opened: string | null
   wide: boolean

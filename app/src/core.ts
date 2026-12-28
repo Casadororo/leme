@@ -10,13 +10,24 @@ import type { Out } from './protocol/Out'
  * pacote). */
 export type AppInfo = {
   version: string
-  update: string
-  /** A versão nova já baixada, que entra quando o leme fechar. */
-  ready?: string
+  update: Update
   languages: string[]
   dictionaries: Record<string, 'baixando' | 'falhou' | 'pronto'>
   shortcut: { keys: string; state: 'ligado' | 'wayland' | 'ocupado' | 'dev'; command: string } | null
 }
+
+/** O passo da atualização (`update.cjs`): `fora` é o app que não se atualiza (fora do pacote e no demo). `notes`
+ * são as notas do release como o GitHub as manda (HTML); `checked`, a hora da última procura. */
+export type Update = {
+  step: 'fora' | 'parada' | 'procurando' | 'em-dia' | 'disponivel' | 'baixando' | 'pronta' | 'instalando' | 'erro'
+  version?: string
+  notes?: string
+  percent?: number
+  error?: string
+  checked?: string
+}
+/** O que a tela pede ao atualizador, sem mais nada: nem endereço, nem caminho, nem versão. */
+export type UpdateAct = 'check' | 'download' | 'install'
 
 /** O que o processo principal manda: um `Out`, ou como está a ligação (`fresh`: o núcleo vai mandar a
  * conversa desde o começo; `live`: o que vem depois é novo, e não a conversa de antes; `down`: o
@@ -26,13 +37,13 @@ type Msg = Out | { t: 'fresh' } | { t: 'live' } | { t: 'down' } | { t: 'show' } 
 
 declare global {
   interface Window {
-    leme?: { send(i: In): void; listen(fn: (m: Msg) => void): () => void; zoom(step: number): void; notify(n: Notice): void }
+    leme?: { send(i: In): void; listen(fn: (m: Msg) => void): () => void; zoom(step: number): void; notify(n: Notice): void; update(act: UpdateAct): void }
   }
 }
 
 export type Link = 'abrindo' | 'ligado' | 'religando'
 
-export type Core = { send(i: In): void; notify(n: Notice): void; close(): void }
+export type Core = { send(i: In): void; notify(n: Notice): void; update(act: UpdateAct): void; close(): void }
 
 /** A cada ligação, o núcleo manda a conversa desde o começo: `fresh` avisa a tela para esquecer a
  * anterior antes de recebê-la de novo. «ligado» só quando o núcleo respondeu, com as configurações (a
@@ -40,7 +51,7 @@ export type Core = { send(i: In): void; notify(n: Notice): void; close(): void }
  * fica em «abrindo». */
 export function connect(on: { out(o: Out): void; link(l: Link): void; fresh(): void; live(): void; app(a: AppInfo): void; show(): void; goto(to: Goto): void }): Core {
   const bridge = window.leme
-  if (!bridge) return { send() {}, notify() {}, close() {} }
+  if (!bridge) return { send() {}, notify() {}, update() {}, close() {} }
   const close = bridge.listen((m) => {
     if (m.t === 'fresh') on.fresh()
     else if (m.t === 'down') on.link('religando')
@@ -53,5 +64,5 @@ export function connect(on: { out(o: Out): void; link(l: Link): void; fresh(): v
       on.out(m)
     }
   })
-  return { send: (i) => bridge.send(i), notify: (n) => bridge.notify(n), close }
+  return { send: (i) => bridge.send(i), notify: (n) => bridge.notify(n), update: (a) => bridge.update(a), close }
 }

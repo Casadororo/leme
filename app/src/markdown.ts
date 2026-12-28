@@ -65,6 +65,17 @@ export function render(text: string, words?: (s: string) => string): string {
   return md.parse(text, { async: false, walkTokens })
 }
 
+/** As notas de um release, que o GitHub manda em HTML, como texto simples com as marcas de título e de lista, que o
+ * markdown desenha. Lidas num documento inerte: nada carrega nem roda, e nenhuma tag delas chega à página. */
+export function releaseNotes(html: string): string {
+  const body = new DOMParser().parseFromString(html, 'text/html').body
+  body.querySelectorAll('script, style').forEach((e) => e.remove())
+  body.querySelectorAll('li').forEach((e) => e.prepend('- '))
+  body.querySelectorAll('h1, h2, h3, h4, h5, h6').forEach((e) => e.prepend('## '))
+  body.querySelectorAll('p, h1, h2, h3, h4, h5, h6, ul, ol, pre, blockquote, br, tr').forEach((e) => e.after('\n\n'))
+  return render((body.textContent ?? '').replace(/\n\s*\n(- )/g, '\n$1').trim())
+}
+
 const FENCE = /^\s*(?:>\s*)*(`{3,}|~{3,})(.*)$/
 
 /** Uma cerca de código ainda aberta no fim do texto. */

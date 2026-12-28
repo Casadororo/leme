@@ -103,6 +103,7 @@ export function settings(theme: Settings['theme']): Settings {
     sounds: { volume: 0, reply: { on: false, tone: 'gota' }, task: { on: false, tone: 'sino' }, asks: { on: false, tone: 'acorde' } },
     voice: { stt_auto_send: false, stt_lang: 'pt' },
     day_summary: true,
+    auto_update: true,
     notifications: { question: false, card: false, task: false, agenda: false, unfocused_only: true },
     agenda,
     sessions: { idle_min: 15, per_session_usd: 2, per_day_usd: 10, max_alive: 3 },

@@ -17,6 +17,7 @@ import type { Tone } from './protocol/Tone'
 import type { Voice } from './protocol/Voice'
 import type { VoiceStatus } from './protocol/VoiceStatus'
 import Rules from './Rules'
+import { updateLine } from './Update'
 import { play, type Kind } from './sound'
 import './settings.css'
 
@@ -96,10 +97,11 @@ type Props = {
   change: (s: Settings) => void
   rules: Rule[]
   changeRule: (c: RuleChange) => void
+  openUpdate: () => void
   close: () => void
 }
 
-export default function SettingsView({ s, app, voiceStatus, motor, withVoice, refreshVoice, patchVoice, change, rules, changeRule, close }: Props) {
+export default function SettingsView({ s, app, voiceStatus, motor, withVoice, refreshVoice, patchVoice, change, rules, changeRule, openUpdate, close }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [at, setAt] = useState<Section>('Aparência')
   useModal(dialog)
@@ -170,10 +172,13 @@ export default function SettingsView({ s, app, voiceStatus, motor, withVoice, re
                 {app ? `leme ${app.version}` : '…'}
               </span>
             </Row>
-            <Row name="Atualização" says="O leme procura a versão nova no GitHub ao abrir e a cada 4 horas, e a instala quando você fechar.">
+            <Row name="Atualização" says="O leme procura a versão nova no GitHub ao abrir e a cada 4 horas.">
               <span className="s-value" data-testid="atualizacao">
-                {app?.update ?? '…'}
+                {app ? updateLine(app.update) : '…'}
               </span>
+              <button data-testid="abrir-atualizacao" onClick={openUpdate}>
+                Atualização…
+              </button>
             </Row>
           </>
         )}

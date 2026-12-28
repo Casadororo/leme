@@ -4,6 +4,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
+import { double } from './atualizador'
 import { asks, closed, demoDir, is, killCore, launch, openRow, order, picture, reads, removeDir, row, say, stuck, tell } from './app'
 import { dictionaries } from './dicionarios'
 import { seedLongAsk } from './longo'
@@ -429,6 +430,36 @@ scene('a memória: o que pesou, o que mais se sabe, o cartão de uma frente e a 
   await expect(panel.getByTestId('trecho-demo-4')).toBeVisible()
   await take('memoria-busca')
 })
+
+scene('a janelinha de atualização: em dia, com versão nova, baixando e pronta', async ({ page, demo, take }) => {
+  const { emit, calls } = double(demo)
+  await expect.poll(calls).toContain('procurar true true')
+  emit('update-not-available')
+  await settings(page, 'Sobre')
+  await page.getByTestId('abrir-atualizacao').click()
+  const dialog = page.getByTestId('janela-atualizacao')
+  await expect(dialog).toHaveAttribute('data-step', 'em-dia')
+  await take('atualizacao-em-dia')
+  await dialog.getByRole('switch', { name: 'Atualizar sozinho' }).uncheck()
+  await expect.poll(calls).toContain('chaves false false')
+  const releaseNotes = '<h2>O que mudou para quem usa</h2>\n<ul>\n<li><strong>Uma janelinha de atualização</strong> dentro do leme.</li>\n<li>A chave «Atualizar sozinho».</li>\n</ul>'
+  emit('update-available', { version: '0.9.0', releaseNotes })
+  await expect(dialog).toHaveAttribute('data-step', 'disponivel')
+  await take('atualizacao-disponivel')
+  await dialog.locator('button.primary').click()
+  emit('download-progress', { percent: 62 })
+  await expect(dialog.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '62')
+  await take('atualizacao-baixando')
+  emit('update-downloaded', { version: '0.9.0', releaseNotes })
+  await dialog.getByRole('button', { name: 'Fechar' }).click()
+  await page.keyboard.press('Escape')
+  await say(page, 'começa um trabalho na loja para listar os arquivos da raiz')
+  await expect(row(page, 'trabalho')).toHaveCount(1)
+  await take('atualizacao-barra')
+  await page.getByTestId('versao-nova').click()
+  await expect(dialog.getByTestId('em-andamento')).toBeVisible()
+  await take('atualizacao-pronta')
+}, { before: (demo) => void double(demo) })
 
 // As configurações: o painel, e a tela inteira, uma seção por print.
 test('as configurações', async () => {
