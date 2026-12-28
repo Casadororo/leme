@@ -1,7 +1,9 @@
 // A janelinha de atualização contra o dublê do demo (`update.cjs`): cada passo dela, a chave «Atualizar sozinho» e o que
 // o atualizador foi pedido a fazer. Nada vai à rede.
 import { expect, test, type Page } from '@playwright/test'
+import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { demoDir, launch, removeDir, row, say } from './app'
 import { double } from './atualizador'
@@ -143,4 +145,27 @@ test('a atualização: cada passo na janelinha, e com a chave desligada nada bai
   } finally {
     await removeDir(demo)
   }
+})
+
+test('o clique no meio de uma procura de fundo que falha não vira erro do download', async () => {
+  const updates = createRequire(import.meta.url)('../update.cjs')
+  const engine = Object.assign(new EventEmitter(), { checkForUpdates: async (): Promise<unknown> => undefined, downloadUpdate: async () => {} })
+  let state: { step?: string } = {}
+  const nothing = () => {}
+  const app = updates({ engine, auto: false, tell: (s: typeof state) => (state = s), prepare: async () => {}, ready: nothing, beforeInstall: nothing, installFailed: nothing })
+  engine.emit('update-available', { version: '0.9.0' })
+  let fail = nothing
+  engine.checkForUpdates = () =>
+    new Promise((_, reject) => {
+      fail = () => {
+        engine.emit('error', new Error('net::ERR_FAILED'))
+        reject(new Error('net::ERR_FAILED'))
+      }
+    })
+  const checking = app.check()
+  await expect.poll(() => fail !== nothing).toBe(true)
+  const clicked = app.download()
+  fail()
+  await Promise.all([checking, clicked])
+  expect(state.step).toBe('baixando')
 })

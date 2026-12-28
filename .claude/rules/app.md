@@ -148,9 +148,9 @@ if (devUrl) {
   chave «Atualizar sozinho» é do núcleo (`auto_update`); desligada, `autoDownload` e
   `autoInstallOnAppQuit` ficam desligados. No demo, com `<demo>/atualizador.json`, um dublê faz o papel
   do atualizador e nunca sai para a rede. No AppImage o leme novo sobe antes de o velho sair: o
-  reinício solta a trava de «um leme só» antes, e tira o token do ambiente, que o novo herdaria. Quando `gh auth token` devolve um token, ele entra no ambiente (evita limite de taxa
-  e suporta forks privados); em repositório público funciona também sem o `gh`, e o núcleo não herda o
-  token. O AppImage e o NSIS do Windows atualizam sozinhos; o `.deb` pede a senha (pkexec).
+  reinício solta a trava de «um leme só» antes, e tira o token do ambiente, que o novo herdaria.
+  Quando `gh auth token` devolve um token, ele entra no ambiente, e o núcleo não o herda; com
+  `publish.private: false`, o `electron-updater` não o usa e lê o release sem login. O AppImage e o NSIS do Windows atualizam sozinhos; o `.deb` pede a senha (pkexec).
 - **O dono e o repositório** que o atualizador consulta vêm do `gh repo view` na hora do build, e não
   de um arquivo: o código não leva o nome do dono (`.claude/rules/fronteira.md`).
 - **O perfil do Chromium** fica em `~/.config/leme-app` no Linux e `%APPDATA%\leme-app` no Windows

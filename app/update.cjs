@@ -9,7 +9,7 @@ const path = require('node:path')
 const WHY = [
   [/ENOTFOUND|EAI_AGAIN|ECONN|ETIMEDOUT|ENETUNREACH|net::ERR_/, 'Sem conexão com o GitHub. Confira a internet.'],
   [/CHECKSUM|sha512/i, 'O arquivo baixado veio diferente do publicado e não foi instalado.'],
-  [/\b40[134]\b|(CHANNEL_FILE|LATEST_VERSION)_NOT_FOUND|NO_PUBLISHED_VERSIONS/, 'O GitHub não entregou a versão nova. Se o repositório é privado, entre com «gh auth login».'],
+  [/\b40[134]\b|(CHANNEL_FILE|LATEST_VERSION)_NOT_FOUND|NO_PUBLISHED_VERSIONS/, 'O GitHub não entregou a versão nova. Tente de novo daqui a pouco.'],
   [/ENOSPC/, 'O disco está cheio.'],
   [/EACCES|EPERM|EROFS/, 'O leme não tem permissão para trocar o arquivo dele.'],
 ]
@@ -27,6 +27,7 @@ module.exports = function updates({ engine, auto, tell, prepare, ready, beforeIn
   let state = { step: 'parada' }
   let checked
   let announced
+  let checking
   const send = () => tell({ ...state, checked })
   const set = (next) => {
     state = next
@@ -67,7 +68,8 @@ module.exports = function updates({ engine, auto, tell, prepare, ready, beforeIn
     if (['parada', 'em-dia', 'erro'].includes(state.step)) set({ step: 'procurando' })
     await prepare()
     try {
-      const found = await engine.checkForUpdates()
+      checking = engine.checkForUpdates()
+      const found = await checking
       found?.downloadPromise?.catch(() => {}) // o evento `error` conta
       if (found === null) return set({ step: 'fora' }) // o pacote não se atualiza (linux-unpacked)
     } catch {
@@ -76,13 +78,17 @@ module.exports = function updates({ engine, auto, tell, prepare, ready, beforeIn
     checked = hhmm()
     send()
   }
-  function download() {
+  // O clique no meio de uma procura de fundo espera por ela: o erro dela não vira erro do download nem da instalação.
+  const settled = () => checking?.catch(() => {})
+  async function download() {
+    await settled()
     const { step, version, notes } = state
     if (!version || (step !== 'disponivel' && step !== 'erro')) return
     set({ step: 'baixando', version, notes })
     engine.downloadUpdate().catch(() => {})
   }
-  function install() {
+  async function install() {
+    await settled()
     if (state.step !== 'pronta') return
     set({ ...state, step: 'instalando' })
     beforeInstall()

@@ -923,9 +923,9 @@ Cada release (uma tag `v*`) traz o `.deb` e o AppImage na página de Releases do
 - **`.deb`:** `sudo apt install ./leme_*_amd64.deb`. O app fica no menu como «leme» e no terminal
   como `leme-app`, para não tomar o nome do `leme` da linha de comando.
 - **A atualização é sozinha, se você quiser:** ao abrir e a cada 4 horas, o app procura uma release nova
-  com o token do `gh auth token` (o repositório é privado). Com «Atualizar sozinho» ligado (o padrão),
-  baixa e avisa, e ela entra quando você fecha o app. Desligado, só avisa: nada baixa nem entra sem o
-  clique. O AppImage se troca sozinho; o `.deb` pede a senha. Sem o `gh` logado, o app só não se atualiza.
+  no GitHub, sem precisar de login. Com «Atualizar sozinho» ligado (o padrão), baixa e avisa, e ela entra
+  quando você fecha o app. Desligado, só avisa: nada baixa nem entra sem o clique. O AppImage se troca
+  sozinho; o `.deb` pede a senha.
 - **A janelinha de atualização** abre pelo botão «Versão X» da barra lateral, quando há versão nova, ou
   em Configurações › Sobre. Ela mostra a versão instalada e a nova, o que mudou, a última procura e o
   botão da vez: «Procurar agora», «Baixar a X», o andamento do download e «Reiniciar e atualizar». Se há
