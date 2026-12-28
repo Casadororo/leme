@@ -174,7 +174,7 @@ pub fn results(c: &Connection, ws: &str, tz: i64) -> Res<(String, bool, bool)> {
     let after = last_message(c, ws)?;
     let mut st = c.prepare_cached(
         "SELECT at, ref, coalesce(payload, ''), kind FROM event
-         WHERE kind IN ('tarefa', 'lembrete', 'pergunta', 'pr') AND (ws = ?1 OR ws IS NULL) AND at > ?2
+         WHERE kind IN ('tarefa', 'lembrete', 'espera', 'pergunta', 'pr') AND (ws = ?1 OR ws IS NULL) AND at > ?2
          ORDER BY at",
     )?;
     let (mut out, mut web, mut marked) = (String::new(), false, false);

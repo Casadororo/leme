@@ -146,7 +146,7 @@ pub fn clean_label(raw: &str) -> Option<String> {
 }
 
 /// Os campos de link, na ordem, de um resultado em JSON.
-const LINK_FIELDS: [&str; 4] = ["url", "permalink", "link", "html_url"];
+pub(crate) const LINK_FIELDS: [&str; 4] = ["url", "permalink", "link", "html_url"];
 
 /// O link do resultado de uma ferramenta. Um resultado em JSON traz o link no campo dele, no topo do
 /// objeto, e só ali: o título e o texto também citam links, e o do operador não é o do card. Só um

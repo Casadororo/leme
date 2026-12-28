@@ -880,6 +880,24 @@ fn demo_worker(demo_dir: &Path, loja: &Path, args: &[String]) -> Res<()> {
         demo_out(r#"{"type":"result","is_error":false,"total_cost_usd":0.001,"result":"ok"}"#);
         return Ok(());
     }
+    // A olhada de uma espera: o protótipo do card já ficou pronto.
+    if line.contains("Você vigia uma coisa") {
+        let card = r#"{"id":12,"url":"https://itens.example.test/c/12"}"#;
+        demo_out(
+            &json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"mcp__cartoes__ler_card","input":{}}]}})
+                .to_string(),
+        );
+        demo_out(
+            &json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":card}]}})
+                .to_string(),
+        );
+        let said = r#"{"viu":true,"aconteceu":true,"link":"https://itens.example.test/c/12"}"#;
+        demo_out(
+            &json!({"type":"result","is_error":false,"total_cost_usd":0.001,"result":said})
+                .to_string(),
+        );
+        return Ok(());
+    }
     // O leitor que confere um card antes de propor mexer nele, e de novo no Enter.
     if line.contains("confere um card no leme") {
         let card = r#"{"id":12,"title":"Rodada extra do modelo novo","column":"Em revisão","url":"https://itens.example.test/c/12"}"#;

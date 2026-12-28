@@ -345,7 +345,7 @@ export async function picture(page: Page, how: 'paste' | 'drop', kind: 'tabela' 
 const safeFileName = (id: string) => id.replace(/[:<>"/\\|?*]/g, '_')
 
 /** Uma ordem gravada direto na pasta da agenda do demo, como o núcleo a grava. */
-export function order(demo: string, o: { id: string; kind: string; title: string; next: number }) {
+export function order(demo: string, o: { id: string; kind: string; title: string; next: number; target?: string }) {
   const dir = path.join(demo, 'data', 'agenda')
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const full = { ...o, text: o.title, start: o.next, created_at: o.next - 60_000, state: 'ativa' }

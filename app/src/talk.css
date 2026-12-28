@@ -183,8 +183,8 @@ button.primary .entra { animation-name: troca; }
 .event { display: flex; align-items: center; gap: 8px; font-size: var(--t-s); color: var(--dim); min-width: 0; }
 .event > .ic { color: var(--ok); }
 .event b { color: var(--fg); font-weight: var(--medium); flex: none; }
-.event.lembrete { color: var(--fg); }
-.event.lembrete > .ic { color: var(--warn); }
+.event.lembrete, .event.espera { color: var(--fg); }
+.event.lembrete > .ic, .event.espera > .ic { color: var(--warn); }
 .ev-line { min-width: 0; overflow-wrap: anywhere; }
 .evnames { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .event :is(button, a) { flex: none; font-size: inherit; }
