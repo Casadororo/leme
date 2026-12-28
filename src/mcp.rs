@@ -331,6 +331,17 @@ pub(crate) fn tools(cfg: &Config) -> Value {
             "annotations": {"readOnlyHint": true, "openWorldHint": false},
         }));
     }
+    // Só quem tem o repositório do leme entre as pastas publica uma versão dele.
+    if crate::improve::repo(cfg).is_some() {
+        list.as_array_mut().unwrap().push(json!({
+            "name": "propor_versao",
+            "description": "Pede ao leme o cartão «Publicar a versão», com o que entrou no próprio leme (este aplicativo) desde a última. Só quando o operador pede para publicar, lançar ou soltar a versão nova do leme; a publicação de qualquer outro projeto não é por aqui. Não publica e não mostra o cartão na hora: o leme lê o que entrou, espera os testes, escreve as notas e o mostra sozinho; publicar é o Enter dele. A resposta diz o que dizer a ele.",
+            "inputSchema": {"type": "object", "properties": {
+                "ordem": {"type": "string", "description": "as palavras do operador neste turno, literais, que pediram a versão"}},
+                "required": ["ordem"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": true},
+        }));
+    }
     // Sem a ferramenta de criar e a de reler no cards.toml, o cérebro nem vê a de card.
     if cards::enabled(cfg) {
         list.as_array_mut().unwrap().push(json!({
@@ -499,6 +510,9 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                     .or(t.summary.as_deref())
                     .unwrap_or("(ainda sem resultado)")
             ));
+        }
+        "propor_versao" => {
+            return crate::release::ask(cfg, args["ordem"].as_str().unwrap_or_default());
         }
         "propor_merge" => {
             // T3: só com a ordem explícita do operador neste turno, e o cartão pede o nome digitado.

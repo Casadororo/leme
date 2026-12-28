@@ -53,6 +53,11 @@ pub fn run_gh(args: &[String]) -> Res<()> {
         rest.get(1).map(String::as_str),
     );
     match pair {
+        // O «publicar a versão» lê e escreve no GitHub pela API: a resposta está em `github/`.
+        (Some("api"), _) | (Some("run"), Some("rerun")) => {
+            crate::fake_github::run(rest);
+            Ok(())
+        }
         (Some("pr"), Some("view")) => {
             let num = rest.get(2).map(String::as_str).unwrap_or_default();
             let mut state = if Path::new(&format!("merged-{num}")).exists() {
@@ -884,6 +889,15 @@ fn demo_worker(demo_dir: &Path, loja: &Path, args: &[String]) -> Res<()> {
         let _ = std::fs::write(r.with_extension("usado"), "1\n");
     }
     env_sleep("LEME_DEMO_LENTO_DEPOIS");
+    if line.contains("Você escreve as novidades") {
+        let said = "- **O que já acabou passa a recolher.** Um clique esconde a lista e ela volta quando você quiser.\n\
+                    - **O cartão não some mais ao trocar de assunto.** Ele continua à espera da sua decisão.";
+        demo_out(
+            &json!({"type":"result","is_error":false,"result":said,"total_cost_usd":0.01})
+                .to_string(),
+        );
+        return Ok(());
+    }
     if line.contains("Você é o revisor do leme") {
         std::thread::sleep(Duration::from_millis(1200));
         let said = demo_review(&line);
@@ -1287,6 +1301,18 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 );
             }
             end(30);
+        } else if line.contains("publica a versão") {
+            step(n, "propor_versao");
+            demo_mcp(
+                &exe,
+                "propor_versao",
+                json!({"ordem":"publica a versão nova"}),
+            );
+            say(
+                n,
+                "Estou juntando o que entrou desde a última versão. O cartão aparece em instantes.",
+            );
+            end(8);
         } else if line.contains("poderia recolher") {
             step(n, "comecar_trabalho");
             demo_mcp(
@@ -1860,6 +1886,7 @@ pub fn setup(dir: &Path) -> Res<()> {
             let leme = dir.join("leme");
             loja(&leme)?;
             std::fs::write(leme.join("Cargo.toml"), "[package]\nname = \"leme\"\n")?;
+            github(&data.join("run"))?;
             repos += &format!("\"acme/leme\" = {}\n", toml_str(&leme));
         }
         std::fs::write(conf.join("repos.toml"), repos)?;
@@ -1902,6 +1929,55 @@ pub fn setup(dir: &Path) -> Res<()> {
         if std::env::var_os("LEME_DEMO").is_none() {
             std::env::set_var("LEME_DEMO", &dir);
         }
+    }
+    Ok(())
+}
+
+/// O GitHub do leme no demo: a última versão é a 0.7.0, e entraram dois PRs na main desde então, com os testes verdes.
+/// O que acontece depois do Enter (os pacotes, a release) o teste do app escreve aqui.
+fn github(run: &Path) -> Res<()> {
+    let put = |url: &str, body: Value| -> Res<()> {
+        let path = crate::fake_github::file(run, &format!("repos/acme/leme/{url}"));
+        std::fs::create_dir_all(path.parent().unwrap_or(run))?;
+        Ok(std::fs::write(path, body.to_string())?)
+    };
+    let commit = |sha: &str, parent: &str, n: u64, title: &str| {
+        json!({"sha": sha, "parents": [{"sha": parent}],
+            "commit": {"message": format!("Merge pull request #{n} from acme/x\n\n{title}")}})
+    };
+    let [head, mid, base] = ["a1", "b2", "c3"].map(|x| x.repeat(20));
+    put("releases/latest", json!({"tag_name": "v0.7.0"}))?;
+    put("commits?sha=v0.7.0&per_page=1", json!([{"sha": base}]))?;
+    put(
+        "git/matching-refs/tags/v?per_page=100",
+        json!([{"ref": "refs/tags/v0.7.0"}]),
+    )?;
+    put(
+        "commits?per_page=100&page=1",
+        json!([
+            commit(&head, &mid, 93, "feat: recolher o que já acabou"),
+            commit(
+                &mid,
+                &base,
+                91,
+                "fix: o cartão não some ao trocar de frente"
+            ),
+        ]),
+    )?;
+    let checks: Vec<Value> = ["lint", "test", "app"]
+        .iter()
+        .map(|n| json!({"name": n, "status": "completed", "conclusion": "success", "id": 1}))
+        .collect();
+    put(
+        &format!("commits/{head}/check-runs?per_page=100"),
+        json!({"check_runs": checks}),
+    )?;
+    // Depois do Enter, o workflow ainda não começou.
+    for tag in ["v0.7.1", "v0.8.0"] {
+        put(
+            &format!("actions/workflows/release.yml/runs?branch={tag}&event=push&per_page=1"),
+            json!({"workflow_runs": []}),
+        )?;
     }
     Ok(())
 }

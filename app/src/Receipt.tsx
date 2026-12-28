@@ -14,8 +14,8 @@ export type Receipt = { say: string; icon?: string; tone?: 'ok' | 'espera' | 'er
 /** O trabalho começa sem cartão: enquanto anda, um clique na própria mensagem para. */
 const stoppable = (t: Task) => t.kind === 'trabalho' && !!t.stop && t.ended_at === null
 
-const FEMALE = ['pesquisa', 'analise', 'mensagem']
-const NAME: Record<string, string> = { analise: 'análise' }
+const FEMALE = ['pesquisa', 'analise', 'mensagem', 'versao']
+const NAME: Record<string, string> = { analise: 'análise', versao: 'versão' }
 
 /** O título no meio da frase: a sigla do começo fica («CI do frete»). */
 const inside = (title: string) => (/^.\p{Lu}/u.test(title) ? title : title.charAt(0).toLowerCase() + title.slice(1))

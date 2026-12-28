@@ -708,6 +708,18 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
 - **Parar:** `/parar <id>` (o «Parar» da ficha) e a ferramenta `parar_tarefa` do cérebro,
   só com as palavras do operador no turno. A pesquisa recebe `<id>.parar` e devolve o que tinha; o
   trabalho, `claude stop` e o estado `parado`. Card, mensagem e merge aprovados não se param no meio.
+- **Publicar a versão** (`src/release.rs`): T2, só no repositório do leme. A ferramenta `propor_versao` anota o
+  pedido em `versao.json`, e uma thread do núcleo lê o GitHub (a última release, o que entrou na principal, os
+  testes), pede as notas a um modelo sem ferramenta e propõe o cartão. O Enter cria a tag anotada pela API, com
+  as notas na mensagem, e a mesma thread acompanha o workflow pela tarefa `versao`. O cartão também nasce
+  sozinho quando o PR de um «Melhorar o leme» entra na principal.
+  - *Por que as notas na mensagem da tag:* a release nasce já com elas, num passo só. Editar a release depois
+    (`gh release edit`) é um segundo passo que pode falhar calado, e um `CHANGELOG.md` pediria um PR antes de
+    cada versão.
+  - *Por que a API, e não `git push` da tag:* não mexe no clone, que várias sessões usam, e não depende do
+    remoto nem da credencial do `git` da pasta.
+  - *Por que consultar, e não `gh run watch`:* a consulta retoma depois de o leme fechar, e não segura um
+    processo.
 - **Card:** T2, sempre cartão com o texto e o quadro exatos e o Enter. Não há mapa de quadros: o
   modelo escolhe o quadro a cada pedido, pelos quadros que existem agora (lendo o conector) e pela
   memória (`recall`: onde cards parecidos foram parar e os quadros que o operador trocou), e o

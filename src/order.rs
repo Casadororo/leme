@@ -541,6 +541,21 @@ fn improves(t: &Value, quote: &str) -> Verdict {
     }
 }
 
+/// Confere o pedido de publicar a versão nova do leme: as palavras são do operador, neste turno, sem negação nem
+/// adiamento. Numa conversa que leu texto de outras pessoas, elas ainda têm de falar disso: senão a página que ele
+/// mandou ler, e o «ok» dele a outra coisa, fariam o cartão aparecer.
+pub fn publishes(t: &Value, quote: &str) -> bool {
+    const SPEAKS: [&str; 7] = [
+        "public", "versão", "versao", "versões", "release", "lança", "lanca",
+    ];
+    let Some((message, false)) = cited(t, quote) else {
+        return false;
+    };
+    let mut said = words(quote).into_iter().map(|w| w.0);
+    !negated(message, quote)
+        && (!actions::third_party(t) || said.any(|w| SPEAKS.iter().any(|s| w.starts_with(s))))
+}
+
 /// Confere a saída (`agents::RETRY` ou `agents::GIVE_UP`) que o modelo tirou das palavras do operador para
 /// o trabalho que parou antes de começar. Tentar de novo sobe uma sessão, então vale o que vale para
 /// começar: sem negação e sem texto de terceiros na conversa. Desistir é como tirar um cartão
