@@ -178,7 +178,8 @@ test('medida: do trabalho até a ficha', async () => {
       await wait(1500 + i * 370)
       const began = Date.now()
       fs.appendFileSync(job.transcript, job.line('user', `u${i}-m`, began, `confere o lote ${i}`) + job.line('assistant', `a${i}-m`, began + 1, `Conferi o lote ${i}.`))
-      await page.getByTestId('ficha').getByText(`Conferi o lote ${i}.`).waitFor({ timeout: 20_000 })
+      // Conferido a cada quadro: o `waitFor` espera cada vez mais entre uma olhada e outra, e mediria isso.
+      await page.waitForFunction((text) => [...document.querySelectorAll('.ficha .resposta')].some((x) => x.textContent!.includes(text)), `Conferi o lote ${i}.`, { polling: 'raf', timeout: 20_000 })
       ms.push(Date.now() - began)
     }
   } finally {
