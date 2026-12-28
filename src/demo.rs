@@ -32,7 +32,8 @@ const CARDS: &[(&str, &str)] = &[
 ];
 
 const LINKS: &str = "[[ligacao]]\nfrentes = [\"pedidos\", \"fretes\"]\nporque = \"a cotação de frete lê a tabela_pedidos\"\n";
-const CARDS_TOML: &str = "criar = \"mcp__cartoes__criar_card\"\nler = \"mcp__cartoes__ler_card\"\n";
+const CARDS_TOML: &str = "criar = \"mcp__cartoes__criar_card\"\nler = \"mcp__cartoes__ler_card\"\n\
+    mover = \"mcp__cartoes__mover_card\"\ncomentar = \"mcp__cartoes__comentar_card\"\n";
 const ENTITIES: &str = "[[nomes]]\ntipo = \"tabela\"\nnomes = [\"tabela_pedidos\", \"tabela_fretes\"]\nestabilidade = 0.27\n";
 
 /// `leme _demo-gh <pasta> <args…>` (ou `--banco <pasta> <args…>` nos testes de carga):
@@ -870,6 +871,16 @@ fn demo_worker(demo_dir: &Path, loja: &Path, args: &[String]) -> Res<()> {
         demo_out(r#"{"type":"result","is_error":false,"total_cost_usd":0.001,"result":"ok"}"#);
         return Ok(());
     }
+    // O leitor que confere um card antes de propor mexer nele, e de novo no Enter.
+    if line.contains("confere um card no leme") {
+        let card = r#"{"id":12,"title":"Rodada extra do modelo novo","column":"Em revisão","url":"https://itens.example.test/c/12"}"#;
+        demo_out(
+            &json!({"type":"user","message":{"content":[{"type":"tool_result","content":card}]}})
+                .to_string(),
+        );
+        demo_out(r#"{"type":"result","is_error":false,"total_cost_usd":0.001,"result":"ok"}"#);
+        return Ok(());
+    }
     let settings = args
         .windows(2)
         .find(|w| w[0] == "--settings")
@@ -1635,6 +1646,19 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 "Aqui está a consulta genérica dos pedidos repetidos por chave no período, com o esquema e os parâmetros do painel:\n\n```sql\n-- consulta genérica: pedidos repetidos por chave\nSELECT p.chave AS chave, COUNT(p.id) AS vezes\nFROM loja.tabela_pedidos p\nWHERE p.criado_em >= :inicio AND p.criado_em < :fim\nGROUP BY p.chave\nHAVING COUNT(p.id) > 1\n```",
             );
             end(240);
+        } else if line.contains("o card lá") {
+            reads(n, "mcp__cartoes__ler_card");
+            step(n, "mexer_no_card");
+            let mut args = json!({"card":12,"coluna":"Pronto para merge","rotulo":"quadro","ordem":"o card lá","motivo":"ele mandou seguir o card"});
+            if line.contains("dispensa") {
+                args["texto"] = "Pode dispensar a rodada extra e seguir.".into();
+            }
+            demo_mcp(&exe, "mexer_no_card", args);
+            say(
+                n,
+                "O cartão está abaixo; nada muda no card sem o seu Enter.",
+            );
+            end(18);
         } else if line.contains("card") {
             step(n, "recall");
             reads(n, "mcp__cartoes__ler_card");

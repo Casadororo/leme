@@ -777,6 +777,16 @@ fn worker_mode(args: &[String], all: &str) {
         out("{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.002}");
         return;
     }
+    // O leitor que confere um card (`cards::look`): o teste o deixa em `card.json`.
+    if line.contains("confere um card no leme") {
+        let card = fs::read_to_string("card.json").unwrap_or_else(|_| "not found".into());
+        let card = card.replace('\\', "\\\\").replace('"', "\\\"");
+        out(&format!(
+            "{{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"is_error\":false,\"content\":\"{card}\"}}]}}}}"
+        ));
+        out("{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.001}");
+        return;
+    }
     let (res, iserr) = if line.contains("RECUSA") {
         ("error: o conector recusou", "true")
     } else if line.contains("TIMEOUT") {

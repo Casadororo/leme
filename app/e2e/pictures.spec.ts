@@ -231,6 +231,20 @@ scene('o cartão de um card: esperando, criando e criado', async ({ page, take }
   await take('cartao-criado')
 }, { env: { LEME_DEMO_LENTO_ANTES: '8', LEME_DEMO_LENTO_LEITOR: '30' } })
 
+scene('o cartão de mexer num card: só mover, com resposta e feito', async ({ page, take }) => {
+  await say(page, 'move o card lá')
+  await expect(button(page, 1, /^Confirmar/)).toBeVisible()
+  await take('mexer-mover')
+  await button(page, 1, /^Recusar/).click()
+  await say(page, 'dispensa isso e move o card lá')
+  await expect(button(page, 2, /^Confirmar/)).toBeVisible()
+  await take('mexer')
+  await button(page, 2, /^Confirmar/).click()
+  await expect(page.getByTestId('proposta-2')).toContainText('Card 12 respondido e foi para Pronto para merge', { timeout: 30_000 })
+  await expect(page.locator('.cartao-linha[data-testid="proposta-2"]')).toBeVisible()
+  await take('mexer-feito')
+})
+
 for (const [what, file, name] of [
   ['falhou antes do portão, com «tentar de novo»', 'recusa', 'cartao-falhou'],
   ['não sei se saiu', 'muda', 'cartao-incerto'],
