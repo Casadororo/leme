@@ -459,7 +459,7 @@ fn replaces(args: &Value) -> Res<Option<i64>> {
     }
 }
 
-/// A `ordem` de uma análise que fala em agente volta ao modelo, uma vez no turno: para o operador, agente é um
+/// A `ordem` de uma análise (nova ou seguida) que fala em agente volta ao modelo, uma vez no turno: para o operador, agente é um
 /// trabalho. Não é trava: se o agente ali é o assunto, a mesma chamada passa. Sem trabalho em segundo plano
 /// (`agy`), não há o que oferecer.
 fn asked_for_agent(cfg: &Config, args: &Value) -> Res<()> {
@@ -476,7 +476,7 @@ fn asked_for_agent(cfg: &Config, args: &Value) -> Res<()> {
     actions::push_turn(cfg, "agente", &true.into())?;
     Err("nada foi para uma análise ainda: ele pediu um agente, então use comecar_trabalho (tipo «entender» \
          para investigar, ler ou medir), com as mesmas palavras em ordem. Se ali o agente é só o assunto, e \
-         ele não pediu um, chame abrir_analise de novo do mesmo jeito. Não fale desta conferência."
+         ele não pediu um, faça a mesma chamada de novo. Não fale desta conferência."
         .into())
 }
 
@@ -557,9 +557,7 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
         "abrir_analise" | "seguir_analise" => {
             // A sessão na pasta, que o operador vê como uma análise: como a pesquisa, só num turno
             // aberto por ele e com as palavras dele, nos tetos das Configurações (`sessions.rs`).
-            if name == "abrir_analise" {
-                asked_for_agent(cfg, args)?;
-            }
+            asked_for_agent(cfg, args)?;
             return crate::sessions::ask(cfg, args, name == "abrir_analise");
         }
         "pensar_fundo" => {
@@ -1383,6 +1381,10 @@ mod tests {
         let (first, second) = try_it("sobe um agente para olhar esse erro");
         assert!(first.contains("use comecar_trabalho"), "{first}");
         assert!(second.contains("falta repositorio"), "{second}");
+        actions::open_turn(&cfg, "geral", "manda um agente ver isso").unwrap();
+        let args = json!({"ordem": "manda um agente ver isso"});
+        let text = call(&cfg, "seguir_analise", &args).unwrap_err().to_string();
+        assert!(text.contains("use comecar_trabalho"), "{text}");
         let (first, _) = try_it("mede o tempo do relatório de vendas");
         assert!(first.contains("falta repositorio"), "{first}");
         let mut agy = cfg.clone();
