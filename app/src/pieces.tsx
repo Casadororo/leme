@@ -82,6 +82,8 @@ export function Summary({ text, className = 'summary' }: { text: string; classNa
 }
 
 /** Uma tarefa numa linha, embaixo do nome dela: o passo de agora, a espera ou como terminou. */
+/** O que o operador pediu para depois: enquanto não tem vez, uma linha no trabalho. */
+export const later = (t: Task) => t.depois && `${t.state === 'pronto' || !ended(t) ? 'A seguir' : 'Ficou esperando'}: «${t.depois}»`
 export const sub = (t: Task) => (t.state === 'rodando' ? (t.progress ?? 'rodando') : t.state === ASKS ? 'precisa de você' : (t.summary ? gist(t.summary) : t.state))
 
 /** O link do que uma ação criou ou enviou: «Abrir no <lugar>», com o host ao passar o mouse (o rótulo

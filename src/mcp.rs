@@ -158,6 +158,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
                     "depois": {"type": "boolean", "description": "a etapa que vai num trabalho seguinte, no mesmo repositório (outro PR): o leme a começa sozinho quando este termina; numa conversa com texto de outras pessoas, ela espera um clique dele"},
                     "pergunta": {"type": "string", "description": "só numa etapa `depois` que depende de uma decisão dele, também quando ele pediu para ver, testar ou aprovar antes dela: a pergunta. O leme a mostra em vez de começar"}}, "required": ["texto"]}},
                 "ordem": {"type": "string", "description": "as palavras do operador neste turno, literais, que pediram o trabalho ou aceitaram a sua oferta"},
+                "depois": {"type": "string", "description": "só quando a mensagem dele pede algo para depois deste trabalho («e depois me propõe a resposta no Slack», «quando terminar, abre um card com isso»): as palavras dele, literais, que dizem o passo. Quando o trabalho fica pronto, o leme volta a você com elas e o resultado, sem ele precisar escrever. O passo é seu: não vai em itens nem no briefing, e não o faça agora"},
                 "tipo": {"type": "string", "enum": ["entender", "planejar", "implementar", "revisar"], "description": "o tipo do trabalho, que escolhe o modelo e o esforço (padrão: implementar)"},
                 "complexo": {"type": "boolean", "description": COMPLEX},
                 "modelo": {"type": "string", "description": "só quando o operador pediu outro modelo; o leme recusa haiku que ele não escreveu no pedido"},
@@ -206,6 +207,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
                 "texto": {"type": "string", "description": "o que o operador mandou dizer, com as palavras dele, literais"},
                 "itens": {"type": "array", "description": "o que a mensagem acrescenta ao pedido do trabalho, um por item, com as palavras dela, literais: o leme confere cada um, e ignora o que o operador não escreveu. Vazio quando ela só corrige, responde ou pergunta", "items": {"type": "object", "properties": {
                     "texto": {"type": "string"}}, "required": ["texto"]}},
+                "depois": {"type": "string", "description": "só num trabalho, e sozinho: o passo que o operador quer para quando ele terminar, com as palavras dele, literais; vazio quando ele já fez esse passo ou desistiu dele. Com este campo, nada vai ao trabalho"},
                 "parado": {"type": "string", "enum": [crate::agents::RETRY, crate::agents::GIVE_UP], "description": "só para o trabalho que parou antes de começar: o que as palavras em texto pedem"}},
                 "required": ["id", "texto"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
@@ -808,6 +810,16 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             let t = actions::require_turn(cfg)?;
             let text = args["texto"].as_str().unwrap_or_default();
             let id = args["id"].as_str().ok_or("falta id")?;
+            // A volta reabre uma mensagem de antes: as palavras dela já foram, e não vão de novo.
+            if t["volta"] == true {
+                return Err(
+                    "esta é a volta de um trabalho, sem mensagem nova dele: nada vai ao trabalho"
+                        .into(),
+                );
+            }
+            if let Some(later) = args["depois"].as_str() {
+                return tasks::later(cfg, &t, id, later.trim());
+            }
             // Parado antes de começar, ele não recebe mensagem: o que vale é a saída que ela pede.
             let way = tasks::stuck(cfg, id).then(|| args["parado"].as_str().unwrap_or(text));
             let message = t["pedido"].as_str().unwrap_or_default();

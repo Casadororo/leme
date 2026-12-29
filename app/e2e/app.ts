@@ -37,6 +37,19 @@ export const is = (row: Locator, state: string, timeout = 20_000) => expect(row.
 /** Abre a ficha de uma linha da barra. */
 export const openRow = (row: Locator) => row.locator('.cobre').click()
 
+/** Põe no trabalho que roda o que o núcleo grava quando a mensagem pede um passo para depois. */
+export async function afterStep(demo: string, row: Locator) {
+  const dir = path.join(demo, 'data', 'tarefas')
+  const file = path.join(dir, fs.readdirSync(dir).find((f) => /^trabalho_[^.]+\.json$/.test(f))!)
+  // O núcleo grava o mesmo arquivo: grave de novo até a barra mostrar.
+  await expect(async () => {
+    const task = JSON.parse(fs.readFileSync(file, 'utf8'))
+    task.depois = 'depois me propõe o resumo'
+    fs.writeFileSync(file, JSON.stringify(task))
+    await expect(row).toContainText('A seguir: «depois me propõe o resumo', { timeout: 2_000 })
+  }).toPass()
+}
+
 const win32 = process.platform === 'win32'
 
 function freePort(): Promise<number> {

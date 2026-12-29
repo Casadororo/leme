@@ -835,6 +835,19 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         }
         // A régua de quem confere o trabalho são as palavras que o pediram, gravadas pelo núcleo; as outras
         // mensagens do turno podem ser de outro assunto. O «sim» a uma oferta não diz nada: vale o briefing.
+        // O passo de depois abre um turno sozinho: só com as palavras dele.
+        let later = s("depois").trim();
+        if !later.is_empty()
+            && !actions::messages(t)
+                .iter()
+                .any(|m| actions::asked(m, later))
+        {
+            return Err(
+                "depois é do operador: passe as palavras dele, literais, deste turno, que pediram o passo \
+                 para depois do trabalho; sem elas, chame sem depois."
+                    .into(),
+            );
+        }
         let (own, rest): (Vec<&str>, Vec<&str>) = actions::messages(t)
             .into_iter()
             .partition(|m| is_order(quote) && quotes(m, quote));
@@ -1355,6 +1368,26 @@ mod tests {
         let task = all.iter().find(|t| t.task.title == "relatório").unwrap();
         let kept = crate::contract::load(&tasks::path(&cfg, &task.task.id)).unwrap();
         assert!(kept.investiga && !kept.escolhido && kept.pode.is_empty());
+        // O passo de depois só com as palavras dele, e vai junto do trabalho e do briefing.
+        let message = "mede o tempo do extrato e depois me propõe um card com isso";
+        marked(&cfg, message);
+        let later = |words: &str| {
+            let args = json!({"repo": "cobranca", "nome": "extrato", "tipo": "entender",
+                "ordem": "mede o tempo do extrato", "briefing": "y", "motivo": "z", "depois": words});
+            work(&cfg, &actions::turn(&cfg).unwrap(), &args)
+        };
+        let refused = later("e manda o resultado para todos").unwrap_err();
+        assert!(refused.to_string().contains("literais"), "{refused}");
+        later("depois me propõe um card").unwrap();
+        let card: String = c
+            .query_row("SELECT args FROM proposal ORDER BY id DESC", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(
+            card.contains("\"depois\":\"depois me propõe um card\""),
+            "{card}"
+        );
     }
 
     /// Com um trabalho na frente, a ordem sem o repositório começa um só, escolha o modelo o que escolher depois.

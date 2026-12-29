@@ -475,7 +475,8 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   deu chega como «pronto em parte», com o que ficou de fora e por quê (`docs/protocolo.md`). «Pedir o que falta» manda
   os itens que faltaram ao próprio trabalho, e ele continua; «Deixar como está» recolhe o resultado, que fica assim
   também quando você reabre o leme. A resposta curta do trabalho aparece inteira no resultado; a comprida vem em
-  resumo, com «Abrir», e a pergunta para você fica à vista.
+  resumo, com «Abrir», e a pergunta para você fica à vista. Pediu um passo para depois («e depois me propõe a resposta
+  no Slack»)? Quando o trabalho termina, o leme faz o passo sozinho, e o que sai para outras pessoas espera o Enter.
 
   ![O resultado de um trabalho «pronto em parte»: a resposta, a lista do pedido, com dois itens feitos e, em âmbar, o que faltou e por quê, e os botões «Pedir o que falta» e «Deixar como está»](docs/trabalho-em-parte.png)
 - **O leme se conserta.** Reclame dele como de qualquer programa, com um print e meia frase («isso aqui poderia

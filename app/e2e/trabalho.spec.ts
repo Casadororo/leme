@@ -1,6 +1,6 @@
 import { expect, test, type Locator } from '@playwright/test'
 import fs from 'node:fs'
-import { asks, BYPASS, closed, demoDir, gateLog, holdBypass, is, launch, openRow, removeDir, row, say, stuck, tell } from './app'
+import { afterStep, asks, BYPASS, closed, demoDir, gateLog, holdBypass, is, launch, openRow, removeDir, row, say, stuck, tell } from './app'
 
 const block = '[data-testid^="bloco-trabalho:"]'
 
@@ -36,6 +36,23 @@ test('começar um trabalho: direto quando o operador pede; a ideia do leme é um
     await expect(jobs).toHaveCount(2)
     await expect(page.getByTestId('grupo-rodando').locator('h3')).toHaveText('Em andamento 2')
     await expect(page.locator('[data-testid^="proposta-"]')).toHaveCount(0)
+  } finally {
+    await close()
+  }
+})
+
+test('o trabalho com um passo para depois: a barra diz o que vem, e, parado, o passo fica esperando', async () => {
+  const demo = demoDir()
+  const { page, close } = await launch({ demo })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await say(page, 'começa um trabalho na loja para listar os arquivos da raiz')
+    const jobs = row(page, 'trabalho')
+    await is(jobs, 'rodando')
+    await afterStep(demo, jobs)
+    await openRow(jobs)
+    await page.getByTestId('ficha').getByRole('button', { name: /^parar/i }).click()
+    await expect(page.locator('[data-testid^="bloco-trabalho:"]')).toContainText('Ficou esperando: «depois me propõe o resumo', { timeout: 20_000 })
   } finally {
     await close()
   }
