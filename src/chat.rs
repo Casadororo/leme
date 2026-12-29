@@ -11526,13 +11526,13 @@ pub mod tests {
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .find(|t| t["volta"] == true)
             .expect("o turno do passo");
-        // O que está no disco com o turno no meio: é o que sobra se o leme fechar agora.
-        let midway = (0..500)
-            .find_map(|_| {
-                std::thread::sleep(Duration::from_millis(10));
-                let s = tasks::load(&tasks::path(&cfg, "trabalho:1")).unwrap();
-                s.refazer.then_some(s)
-            })
+        // O que estava no disco com o turno no meio: é o que sobra se o leme fechar ali.
+        let seen = brain::work_dir(&cfg).unwrap().join("tarefas-vistas.txt");
+        let midway = std::fs::read_to_string(seen)
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<tasks::Saved>(l).ok())
+            .find(|s| s.task.id == "trabalho:1" && s.refazer)
             .expect("a marca de que o turno começou");
         assert_eq!(
             turn["pedido"], step,
