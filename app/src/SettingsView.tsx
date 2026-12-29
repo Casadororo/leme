@@ -120,7 +120,7 @@ export default function SettingsView({ s, agy, app, voiceStatus, motor, withVoic
     >
       <nav>
         <p className="s-title">Configurações</p>
-        {/* A análise só existe no `agy`: no Claude Code o que ela fazia é um agente. */}
+        {/* A análise só existe no `agy`. */}
         {SECTIONS.filter((x) => x !== 'Análises' || agy).map((x) => (
           <button key={x} aria-current={x === at ? 'page' : undefined} onClick={() => setAt(x)}>
             {x}

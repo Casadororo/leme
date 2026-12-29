@@ -65,7 +65,10 @@ async function naTela(cena: string, w: World) {
   for (const [k, what] of [['text', 'a última resposta'], ['event', 'o último resultado']] as const) {
     // A resposta que só a página dá (`FORA.primeiro`) não se espera do app.
     const last = w.items.filter((i) => i.k === k && (i.k !== 'text' || Array.from(t.nucleo.textos.values()).includes(i.text))).at(-1)
-    const says = last?.k === 'text' ? last.text : last?.k === 'event' ? (w.tasks[last.task].summary ?? '') : ''
+    const done = last?.k === 'event' ? w.tasks[last.task] : undefined
+    // A resposta curta de um agente vai inteira no bloco, no lugar do resumo (`Results.tsx`).
+    const whole = done?.kind === 'trabalho' && done.result && done.result.split(/\s+/).filter(Boolean).length <= 120
+    const says = last?.k === 'text' ? last.text : ((whole ? done.result : done?.summary) ?? '')
     if (says) want.push([what, says])
   }
   for (const [what, text] of want) await expect.poll(async () => letras(await seen()), `${cena}: ${what}`).toContain(start(text))
