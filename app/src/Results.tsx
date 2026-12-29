@@ -20,6 +20,13 @@ type Acts = Pick<Does, 'send' | 'answer' | 'next' | 'dismiss'>
  * própria pergunta. */
 const lost = (t: Task) => (ended(t) || t.state === ASKS ? undefined : t.told.find((m) => m.error))
 
+/** Parada em parte, sem «Deixar como está» neste fim: há o que escolher, no resultado e na ficha. Se ela rodar de novo e
+ * parar outra vez em parte, a escolha volta. */
+export const undecided = (t: Task) => look(t) === 'parte' && !(t.left !== null && t.left === t.ended_at)
+
+/** A mensagem dele que ainda vai à tarefa: até ela chegar, nada mais se escolhe. */
+export const onItsWay = (t?: Task) => t?.told.filter((m) => !m.error).at(-1)
+
 /** O resultado de uma tarefa, e, quando a conversa segue, uma linha, que o clique abre. */
 export function Block({ t, opened, does, last }: { t: Task; opened: string | null; does: Acts; /** É a última coisa da conversa. */ last: boolean }) {
   const open = does.send
@@ -29,9 +36,8 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
   const setOn = (v: boolean) => setMine({ end: t.ended_at, on: v })
   const moves = useContext(Moves)
   const part = look(t) === 'parte'
-  // Deixado como está neste fim: se ele rodar de novo e parar outra vez em parte, a escolha volta.
-  const left = part && t.left !== null && t.left === t.ended_at
-  const asks = part && !left
+  const asks = undecided(t)
+  const left = part && !asks
   const more = useSaid(`${t.id} ${t.ended_at}`, t, asks, does.answer)
   const going = asks && (more.sent || more.going)
   const id = `bloco-${t.id}`
@@ -177,7 +183,7 @@ function useSaid(key: string, t: Task | undefined, open: boolean, answer: Does['
   const sent = answered.get(key)
   const lost = t?.told.filter((m) => m.error).at(-1)
   // Na fila do núcleo, ou a caminho: vai chegar, demore o que demorar, e outra iria junto com ela.
-  const going = t?.told.filter((m) => !m.error).at(-1)
+  const going = onItsWay(t)
   useEffect(() => {
     if (!sent || !open || going) return
     const again = () => {
