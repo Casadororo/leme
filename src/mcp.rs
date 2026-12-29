@@ -1918,6 +1918,76 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
+    /// Com o de baixo aprovado, rodando, feito ou `incerta`, nem o trocado nem o trocado por ele voltam; o que
+    /// falhou antes de escrever devolve a volta, e o «tentar de novo» dele morre se o de cima saiu.
+    #[test]
+    fn a_replaced_card_stays_out_once_its_replacement_left() {
+        let cfg = crate::fronts::tests::config("mcp-trocado-enviado");
+        cfg.ensure_data_dir().unwrap();
+        let c = db::open(&cfg.db_path()).unwrap();
+        actions::open_turn(&cfg, "geral", "avisa o time").unwrap();
+        let args = json!({"canal": "C1", "texto": "oi"});
+        let card = |over: Option<i64>| {
+            actions::propose_over(&c, &cfg, "envio", &args, "", true, over).unwrap()
+        };
+        let a = card(None);
+        let b = card(Some(a));
+        let last = card(Some(b));
+        actions::decide(&c, &cfg, last, "aprovada").unwrap();
+        let ends = |status: &str, result: &str| {
+            c.execute(
+                "UPDATE proposal SET status = ?2, result = ?3 WHERE id = ?1",
+                rusqlite::params![last, status, result],
+            )
+            .unwrap();
+        };
+        for (status, result, said) in [
+            ("aprovada", "", "já foi aprovado"),
+            ("aprovada", "caiu no meio", "pode já ter saído"),
+            ("feita", "enviado", "já foi feito"),
+        ] {
+            ends(status, result);
+            for old in [a, b] {
+                let e = actions::restore(&c, &cfg, old).unwrap_err().to_string();
+                assert!(e.contains(said), "{status}: {e}");
+            }
+            let lines = actions::chain_lines(&c, last).unwrap();
+            assert_eq!(lines.len(), 2);
+            assert!(
+                lines.iter().all(|(_, back, line)| !back
+                    && line.starts_with("trocado pelo de baixo, que ")
+                    && line.contains(said)),
+                "{lines:?}"
+            );
+        }
+        // Falhou antes de escrever: o primeiro volta, e sai; então o que falhou não se refaz.
+        ends("falhou", "não saiu");
+        assert!(actions::chain_lines(&c, last).unwrap().iter().all(|l| l.1));
+        actions::restore(&c, &cfg, a).unwrap();
+        actions::decide(&c, &cfg, a, "aprovada").unwrap();
+        assert!(actions::restore(&c, &cfg, b).is_err());
+        let e = actions::retry(&c, &cfg, last).unwrap_err().to_string();
+        assert!(e.contains("em dobro"), "{e}");
+        // Quem saiu foi o de cima: a linha do do meio não diz que foi o de baixo dele.
+        let lines = actions::chain_lines(&c, b).unwrap();
+        assert!(
+            lines
+                .iter()
+                .any(|(id, _, l)| *id == b && l.contains("; outro cartão desta troca")),
+            "{lines:?}"
+        );
+        // Trazido antes de o de baixo sair, os dois esperam, e só um se confirma.
+        let old = card(None);
+        let new = card(Some(old));
+        actions::restore(&c, &cfg, old).unwrap();
+        actions::decide(&c, &cfg, new, "aprovada").unwrap();
+        let e = actions::decide(&c, &cfg, old, "aprovada").unwrap_err();
+        assert!(e.to_string().contains("em dobro"), "{e}");
+        actions::decide(&c, &cfg, old, "recusada").unwrap();
+        actions::close_turn(&cfg);
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
     /// `tarefa(id)`: o texto inteiro da tarefa, só leitura; o de uma pesquisa que leu a web
     /// contamina o turno que o lê; um id é nome de tarefa, nunca caminho; sem id, a lista. Parar uma
     /// tarefa só com a ordem do operador.

@@ -232,6 +232,12 @@ scene('um cartão corrigido entra no lugar do antigo, e o que perdeu o sentido s
   await say(page, 'já avisei por fora')
   await expect(page.getByTestId('proposta-2').getByRole('button', { name: 'trazer de volta' })).toBeVisible()
   await take('cartao-tirado')
+  await page.getByTestId('proposta-2').getByRole('button', { name: 'trazer de volta' }).click()
+  await expect(button(page, 2, /^Enviar/)).toBeVisible()
+  await reads(page)
+  await button(page, 2, /^Enviar/).click()
+  await expect(page.getByTestId('proposta-2').getByTestId('decisao')).toContainText('Enviado em')
+  await take('cartao-trocado-enviado')
 })
 
 scene('o envio com o nome de um canal e o id de outro: o cartão mostra o do id e avisa', async ({ page, take }) => {
