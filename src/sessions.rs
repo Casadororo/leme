@@ -1,6 +1,10 @@
-//! A sessão na pasta de um repositório: quando o pedido precisa de várias etapas dentro de um
-//! repositório (ler código e dados, rodar, iterar), o cérebro abre uma sessão comum do Claude Code na
-//! pasta do `repos.toml` e conversa com ela por trás (`abrir_sessao`, `falar_sessao`). O operador
+//! A análise, **hoje só do `agy`**: lá o trabalho em segundo plano está desligado, e ela é a única forma de
+//! dar várias etapas a um repositório. No Claude Code o cérebro não a vê (`mcp::tools`): o lugar dela é um
+//! trabalho, e daqui só rodam até o fim as que já estavam abertas. O que segue vale para os dois.
+//!
+//! A sessão na pasta de um repositório: quando o pedido precisa de várias etapas dentro dele, o cérebro
+//! abre uma sessão na pasta do `repos.toml` e conversa com ela por trás (`abrir_analise`,
+//! `seguir_analise`). O operador
 //! fala sempre com o leme, e o leme conta o resultado na voz dele; na conversa, a sessão aparece só
 //! como um passo do turno, e no painel como uma linha.
 //!
@@ -1528,6 +1532,18 @@ fn brought(cfg: &Config, s: &Session, reply: &Result<Reply, String>, at: i64) ->
         Ok(_) => None,
         Err(e) => Some(e.clone()),
     };
+    // No Claude Code não há `seguir_analise`: o que sobra dela segue num trabalho.
+    let agy = cfg.backend == crate::config::Backend::Agy;
+    let (resumes, pending_check) = match agy {
+        true => (
+            "O que ela já tinha feito continua nela, e seguir_analise a retoma",
+            "peça a ela com seguir_analise",
+        ),
+        false => (
+            "Para terminar o assunto, comece um trabalho (comecar_trabalho, tipo «entender») com o que faltou",
+            "diga a ele o que é",
+        ),
+    };
     let mut out = match (reply, why) {
         (Ok(reply), None) => format!(
             "[análise {} «{}» no {} · {} · US$ {}{}]\n\n{}\n\n",
@@ -1544,8 +1560,7 @@ fn brought(cfg: &Config, s: &Session, reply: &Result<Reply, String>, at: i64) ->
             reply.text.trim()
         ),
         (_, why) => format!(
-            "[a análise {} «{}» não respondeu: {}. O que ela já tinha feito continua nela, e \
-             seguir_analise a retoma]\n\n",
+            "[a análise {} «{}» não respondeu: {}. {resumes}]\n\n",
             s.id,
             s.subject,
             why.unwrap_or_else(|| "sem texto".into())
@@ -1590,9 +1605,10 @@ fn brought(cfg: &Config, s: &Session, reply: &Result<Reply, String>, at: i64) ->
     }
     out += "Ele quer o que ela encontrou e entregou (o SQL, os números, o caminho dos arquivos) e o que \
         ficou sem verificar, e não a resposta dela inteira. Se a conversa já foi para outro assunto, comece \
-        dizendo de qual pedido é. O que ela deixou sem conferir e dá para conferir, peça a ela com \
-        seguir_analise.";
-    out += if cfg.backend == crate::config::Backend::Agy {
+        dizendo de qual pedido é. O que ela deixou sem conferir e dá para conferir, ";
+    out += pending_check;
+    out += ".";
+    out += if agy {
         " Neste provedor o leme não muda código: a mudança vai escrita na resposta, para o \
          operador aplicar."
     } else {
@@ -1727,6 +1743,10 @@ fn ago(now: i64, at: i64) -> String {
 /// A linha que vai na mensagem do operador ao cérebro de uma frente com sessões: para ele seguir o
 /// assunto na mesma sessão (`falar_sessao`) ou abrir outra. Vazia sem sessões.
 pub fn prompt_line(cfg: &Config, c: &Connection, ws: &str, now: i64) -> Res<String> {
+    // No Claude Code o cérebro não tem como mandar nada a uma análise antiga.
+    if cfg.backend != crate::config::Backend::Agy {
+        return Ok(String::new());
+    }
     let list: Vec<String> = open_ones(c)?
         .iter()
         .filter(|s| s.ws == ws)
@@ -2560,11 +2580,12 @@ mod tests {
                 && row.resume.as_deref() == Some(&*format!("/analise retomar {}", s.id)),
             "{row:?}"
         );
-        assert!(
-            prompt_line(&cfg, &c, "pedidos", time::now_ms())
-                .unwrap()
-                .contains("parada")
-        );
+        // A linha que manda o cérebro falar com ela é só do `agy`: no Claude Code ele não tem como.
+        let mut agy = cfg.clone();
+        agy.backend = crate::config::Backend::Agy;
+        let line = |cfg: &Config| prompt_line(cfg, &c, "pedidos", time::now_ms()).unwrap();
+        assert!(line(&agy).contains("parada"));
+        assert!(line(&cfg).is_empty());
         // A próxima mensagem do assunto retoma a mesma conversa (`--resume`).
         let said = "ajusta: traz também a cidade do cliente";
         open_turn(&cfg, said);
@@ -2595,11 +2616,7 @@ mod tests {
         // Encerrar: sai do painel e da linha do cérebro, e não se fala mais com ela.
         close(&cfg, &c, &s.id).unwrap();
         assert!(panel(&cfg, &c, time::now_ms()).unwrap().is_empty());
-        assert!(
-            prompt_line(&cfg, &c, "pedidos", time::now_ms())
-                .unwrap()
-                .is_empty()
-        );
+        assert!(line(&agy).is_empty());
         assert!(
             talk(&cfg, &next, false)
                 .unwrap_err()
