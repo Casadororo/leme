@@ -18,9 +18,8 @@ test('o trabalho parado depois de responder: o resultado diz o motivo, e não a 
     const going = row(page, 'trabalho')
     await openRow(going)
     await page.getByTestId('ficha').getByRole('button', { name: /^parar/i }).click()
-    // O resultado parado vira uma linha, que o clique abre.
-    await page.locator('button[data-testid^="bloco-trabalho:"]').click({ timeout: 20_000 })
-    await expect(result.locator('.summary')).toHaveText(/parou/)
+    // O clique não é mensagem: o resultado parado segue a última coisa da conversa, e fica aberto.
+    await expect(result.locator('.summary')).toHaveText(/parou/, { timeout: 20_000 })
     await expect(result).not.toContainText('Revisei o export')
   } finally {
     await close()

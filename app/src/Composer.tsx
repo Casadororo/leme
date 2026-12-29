@@ -50,7 +50,8 @@ export default function Composer({
   strip: string | null
   /** O cartão do motor de voz, quando algo precisa dele. */
   motor: ReactNode
-  send: (t: string, images?: Pasted[]) => boolean
+  /** `click`: o `/fundo` que o botão «A fundo» escreve, e não a pessoa. */
+  send: (t: string, images?: Pasted[], click?: boolean) => boolean
   /** Por que a tecla não decidiu o cartão. */
   why: string | null
   stop: () => void
@@ -64,8 +65,13 @@ export default function Composer({
   const [pics, setPics] = useState<Picked[]>([])
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const file = useRef<HTMLInputElement>(null)
+  // Com «A fundo», quem escreve o `/fundo` é o botão.
+  const out = (said: string, images?: Pasted[]) => {
+    const click = deep && !said.startsWith('/')
+    return send(click ? `/fundo ${said}`.trimEnd() : said, images, click)
+  }
   const d = useDictation('main', ears, voice, (said) => {
-    if (straight(chat, said, text) && send(deep && !said.startsWith('/') ? `/fundo ${said}` : said)) return setDeep(false)
+    if (straight(chat, said, text) && out(said)) return setDeep(false)
     setText(after(text, said))
     back()
   }, () => back())
@@ -73,7 +79,7 @@ export default function Composer({
 
   const go = () => {
     // Enter na caixa vazia também vai: é o Enter que aprova o cartão que espera.
-    if (!send(deep && !text.startsWith('/') ? `/fundo ${text}`.trimEnd() : text, pics.map(({ media_type, data }) => ({ media_type, data })))) return
+    if (!out(text, pics.map(({ media_type, data }) => ({ media_type, data })))) return
     setText('')
     setPics([])
     setDeep(false)

@@ -843,6 +843,7 @@ fn screen(cfg: &Config, history: Vec<String>, lines: Sender<In>, outs: Receiver<
                                 images: None,
                                 id: None,
                                 task: None,
+                                click: None,
                             })
                             .is_err()
                         {

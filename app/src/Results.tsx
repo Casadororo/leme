@@ -77,7 +77,9 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
   // A resposta curta de um agente vai inteira, sem precisar abrir; a longa, no resumo, com a pergunta dele à vista.
   // Só de quem acabou: num parado ou que falhou, o texto é o de antes, e o que vale é o motivo.
   const done = t.state === 'pronto' || part
-  const whole = done && t.kind === 'trabalho' && t.text && t.text.split(/\s+/).filter(Boolean).length <= SHORT ? t.text : null
+  // O que o leme segurou está na lista, junto do botão: a resposta inteira não o repete.
+  const text = t.text?.replace(/\n\n\*\*O leme segurou, porque não estava no seu pedido:\*\*.*/, '')
+  const whole = done && t.kind === 'trabalho' && text && text.split(/\s+/).filter(Boolean).length <= SHORT ? text : null
   return (
     <section className={`resultado r-${look(t)}`} data-testid={id} data-m={`t:${t.id}`} data-home="conversa" data-from={`l:${t.id}`} aria-label={t.title}>
       <header>

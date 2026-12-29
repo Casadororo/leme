@@ -405,6 +405,17 @@ scene('a pasta fechada no clique da próxima etapa: o cartão que a libera', asy
   await take('trabalho-etapa-pasta')
 })
 
+scene('parar um trabalho: a conversa mostra só o que aconteceu', async ({ page, take }) => {
+  await say(page, 'começa um trabalho na loja para listar os arquivos da raiz')
+  const job = row(page, 'trabalho')
+  await is(job, 'rodando')
+  await job.hover()
+  await job.getByRole('button', { name: /^parar / }).click()
+  await expect(page.locator('.nota').filter({ hasText: 'parei «listar a raiz»' })).toBeVisible()
+  await is(job, 'parado')
+  await take('parar-clique')
+})
+
 scene('o trabalho em parte, com o que o leme segurou e um clique libera', async ({ page, demo, take }) => {
   await say(page, 'começa um trabalho para a conferência do fechamento')
   const dir = path.join(demo, 'data/tarefas')

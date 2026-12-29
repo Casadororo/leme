@@ -3,7 +3,7 @@
 import { expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { asks, demoDir, is, launch, openRow, removeDir, row, tell } from './app'
+import { asks, demoDir, gateLog, is, launch, openRow, removeDir, row, say, tell } from './app'
 
 test('precisa de você, respondido na conversa: a opção leva a resposta e o trabalho termina com o PR', async () => {
   const { page, close } = await launch()
@@ -134,5 +134,24 @@ test('respondida na conversa do trabalho, a pergunta não mostra a mensagem segu
     await expect(ask.locator('.balao')).toHaveText(/\?$/, { timeout: 500 })
   } finally {
     await close()
+  }
+})
+
+test('o que o leme segurou aparece uma vez no resultado, na lista junto do botão', async () => {
+  const demo = demoDir()
+  const { page, close } = await launch({ demo })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await say(page, 'começa um trabalho para a conferência do fechamento')
+    // A recusa do portão, como ele a grava quando o trabalho tenta.
+    const held = { vez: 1, tool: 'Bash', falta: { acao: 'deploy', alvo: 'acme/loja@homologação' }, erro: '' }
+    fs.appendFileSync(await gateLog(demo), JSON.stringify(held) + '\n')
+    await is(row(page, 'trabalho'), 'pronto em parte', 45_000)
+    const block = page.locator('[data-testid^="bloco-trabalho:"]')
+    await expect(block.getByText('Liberar o deploy de acme/loja em homologação')).toHaveCount(1)
+    await expect(block).not.toContainText('O leme segurou')
+  } finally {
+    await close()
+    await removeDir(demo)
   }
 })
