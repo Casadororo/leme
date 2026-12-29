@@ -1376,6 +1376,7 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
             (contract.repo, contract.desde) = (s("repo").into(), now);
             contract.pode = serde_json::from_value(args["pode"].clone()).unwrap_or_default();
             contract.investiga = args["investiga"] == true;
+            contract.escolhido = contract.investiga || args["escolhido"] == true;
             // Com o que se abre a etapa seguinte, também a que o trabalho ainda vai descobrir.
             contract.seguir = args.clone();
             contract::save(&path, &contract)?;
@@ -2723,8 +2724,11 @@ fn next_stage(c: &Contract) -> Value {
     a["pode"] = json!(passes(c));
     if let Some(o) = a.as_object_mut() {
         o.remove("liberou");
-        // A etapa seguinte começa pelo clique dele, como um trabalho com o Enter.
-        o.remove("investiga");
+        // A etapa seguinte começa pelo clique dele, como um trabalho com o Enter, mas o repositório continua
+        // sendo o que o modelo escolheu.
+        if o.remove("investiga").is_some() {
+            o.insert("escolhido".into(), true.into());
+        }
     }
     a
 }
@@ -4918,6 +4922,61 @@ mod tests {
         let id = tasks::all(&cfg).pop().unwrap().task.id;
         let path = tasks::path(&cfg, &id);
         (cfg, repo, path)
+    }
+
+    /// O que só investiga continua preso depois de acordar: as opções que o CLI relê e o portão que ele chama.
+    #[test]
+    fn a_job_that_only_investigates_wakes_up_still_offline() {
+        crate::brain::tests::use_fake_claude();
+        let mut cfg = config("trabalho-preso");
+        let repo = cfg.data_dir.join("loja");
+        std::fs::create_dir_all(&repo).unwrap();
+        cfg.repos = vec![("acme/loja".into(), repo.clone())];
+        cfg.claude_dir = cfg.data_dir.join("claude");
+        cfg.ensure_data_dir().unwrap();
+        let args = json!({"repo": "loja", "nome": "medir", "briefing": "Meça.",
+            "palavras": "mede o fechamento", "itens": [{"texto": "Medir o fechamento"}]});
+        // A marca quem põe é quem confere a ordem (`order::work`), já nos argumentos de começar.
+        let mut start = launch_args(&cfg, &args, "pedidos").unwrap();
+        start["investiga"] = true.into();
+        launch(&cfg, &start).unwrap();
+        let path = tasks::path(&cfg, &tasks::all(&cfg).pop().unwrap().task.id);
+        // O que vale ao acordar é o que se grava ali, e não o que sobrou do começo.
+        std::fs::remove_file(path.with_extension("ajustes.json")).unwrap();
+        let turn = contract::load(&path).unwrap().vez;
+        let left =
+            json!({"itens": [{"id": 1, "estado": "nao_feito", "falta": "a base está ocupada"}]});
+        contract::deliver(&path, turn, &left).unwrap();
+        let mut seen = Last::default();
+        for end in follow(
+            &cfg,
+            &[ended(&repo, "Entreguei.")],
+            &mut seen,
+            time::now_ms() + 1,
+        ) {
+            end.join().unwrap();
+        }
+        let bg = std::fs::read_to_string(repo.join("args-bg.txt")).unwrap();
+        assert!(bg.contains("--resume"), "não acordou: {bg}");
+        let settings = std::fs::read_to_string(path.with_extension("ajustes.json")).unwrap();
+        for tool in [
+            "WebSearch",
+            "WebFetch",
+            "mcp__claude-in-chrome",
+            "mcp__chrome-devtools",
+        ] {
+            assert!(settings.contains(tool), "{tool}");
+        }
+        let at = path.with_extension("portao.json");
+        let rule: Value = serde_json::from_str(&std::fs::read_to_string(&at).unwrap()).unwrap();
+        for (tool, input) in [
+            ("WebSearch", json!({})),
+            ("mcp__claude-in-chrome__navigate", json!({})),
+            ("Bash", json!({"command": "git push origin HEAD"})),
+        ] {
+            let call = json!({"tool_name": tool, "tool_input": input, "cwd": repo});
+            assert!(crate::outward::gate(&at, &rule, &call).is_err(), "{tool}");
+        }
     }
 
     /// Um pedido de duas etapas, a segunda num trabalho seguinte: ela começa sozinha quando a primeira

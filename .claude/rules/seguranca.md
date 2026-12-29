@@ -248,7 +248,8 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
 - **Só falta o repositório, e é para investigar** (`order::his`, `Contract::investiga`): na conversa marcada, o
   trabalho de tipo «entender» começa sem Enter no repositório que o modelo escolher entre os do `repos.toml`, com a
   pasta já liberada, e a resposta diz qual foi. O resto da conferência continua: as palavras são dele, mandam, e a
-  leitura à parte confirma. Se a mensagem fala em navegador, tela ou web, é cartão, e com o Enter o trabalho tem os
+  leitura à parte confirma. Aqui, e só aqui, o pedido em forma de pergunta vale («consegue olhar…?», «dá para
+  medir…?»); «dá para saber se…?» e «vale a pena…?» continuam perguntas. Se a mensagem fala em navegador, tela ou web, é cartão, e com o Enter o trabalho tem os
   dois. Também é cartão a mensagem que libera merge, bypass ou deploy, porque o repositório seria escolha do modelo;
   e a mesma ordem, sem o repositório dito, não começa um trabalho em cada um. Ele nasce preso («As travas de um
   trabalho»). O tipo quem escolhe é o modelo: um pedido de mudar código
@@ -263,7 +264,9 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
     de código ou de «a Ana disse:»), o que vem depois de dois-pontos (menos «na loja: …», só o lugar), o que está numa pergunta, o desmentido por uma mensagem depois e a volta de
     uma análise, que reabre uma mensagem de antes. Depois dela, confere de novo se ele mandou parar enquanto
     ela lia.
-  - **O repositório** é o que a mensagem diz; sem nenhum, só o dos trabalhos desta frente, e se é um só.
+  - **O repositório** é o que a mensagem diz; sem nenhum, só o dos trabalhos desta frente, e se é um só. O
+    que o modelo escolheu não conta (`Contract::escolhido`), nem o das etapas que vêm dele, para um texto de outra
+    pessoa não o escolher uma vez e valer nas seguintes.
   - **O pedido do trabalho são as palavras dele** (e os itens, o trecho). O que o modelo escreveu, o cartão e os
     fatos da frente vão citados, como contexto não conferido, e o nome não vai no título do briefing. O que o
     trabalho pode mandar para fora continua saindo só das palavras dele (`outward::granted`), e aqui só o

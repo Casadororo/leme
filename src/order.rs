@@ -355,7 +355,12 @@ struct Read {
     quantos: u64,
 }
 
-fn read(cfg: &Config, message: &str, later: &[&str], quote: &str) -> Res<Read> {
+/// O que se acrescenta a quem lê quando o trecho é uma pergunta e o que ele pede é investigar.
+const POLITE: &str = "O trecho está em forma de pergunta. O pedido educado que diz o que fazer («consegue olhar por \
+que…?», «dá para medir quanto…?») é ordem dele: `manda` true. A pergunta que quer só uma resposta, uma opinião \
+ou saber se algo é possível («dá para confiar…?», «pode isso?») continua false.";
+
+fn read(cfg: &Config, message: &str, later: &[&str], quote: &str, polite: bool) -> Res<Read> {
     let mut repos: Vec<&str> = cfg.repos.iter().map(|(k, _)| k.as_str()).collect();
     let mut prompt = format!("{READER}\n\nOs repositórios: {}", repos.join(", "));
     repos.extend(["nao_dito", "duvida"]);
@@ -372,6 +377,9 @@ fn read(cfg: &Config, message: &str, later: &[&str], quote: &str) -> Res<Read> {
         prompt += &tagged(m);
     }
     prompt += &format!("\n\nO trecho que pediria o trabalho: «{quote}»");
+    if polite {
+        prompt += &format!("\n\n{POLITE}");
+    }
     let rule = json!({"ferramentas": [], "avulsa": true, "esquema": {"type": "object",
         "additionalProperties": false, "required": ["manda", "repo", "quantos"], "properties": {
             "manda": {"type": "boolean"}, "repo": {"enum": repos},
@@ -456,8 +464,16 @@ fn twins(cfg: &Config, ws: &str, repo: &str, own: &str, quote: &str) -> Vec<i64>
 
 /// A ordem dele, na conversa com texto de outras pessoas: diz o que fazer, fora de citação e de pergunta, e
 /// quem lê só as palavras dele concorda. `repo`: o do `repos.toml` em que o modelo quer começar. `Some(true)`:
-/// a ordem vale, mas não diz o repositório, que é escolha do modelo.
-fn his(cfg: &Config, c: &rusqlite::Connection, t: &Value, quote: &str, repo: &str) -> Option<bool> {
+/// a ordem vale, mas não diz o repositório, que é escolha do modelo. `looks`: é para investigar, e então o pedido em
+/// forma de pergunta («consegue olhar…?») vale, só quando começa preso.
+fn his(
+    cfg: &Config,
+    c: &rusqlite::Connection,
+    t: &Value,
+    quote: &str,
+    repo: &str,
+    looks: bool,
+) -> Option<bool> {
     // A volta de uma análise reabre uma mensagem de antes.
     if t["volta"] == true || !is_order(quote) {
         return None;
@@ -496,15 +512,17 @@ fn his(cfg: &Config, c: &rusqlite::Connection, t: &Value, quote: &str, repo: &st
                         .starts_with(char::is_whitespace)
                 }))
     });
+    let asks = outward::asked_about(&own, &said);
+    let polite = asks && looks && outward::asks_politely(&own, &said);
     if negated(message, quote)
         || after_colon
         || !is_order(&said)
         || !quotes(&own, &said)
-        || outward::asked_about(&own, &said)
+        || asks && !polite
     {
         return None;
     }
-    let read = match read(cfg, message, &later, quote) {
+    let read = match read(cfg, message, &later, quote, polite) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("leme: não conferi a ordem, vai ao cartão: {e}");
@@ -527,6 +545,8 @@ fn his(cfg: &Config, c: &rusqlite::Connection, t: &Value, quote: &str, repo: &st
         let mut all: Vec<String> = tasks::all(cfg)
             .into_iter()
             .filter(|s| s.task.kind == "trabalho" && s.task.ws.as_deref() == Some(ws))
+            // O repositório que o modelo escolheu não passa a ser o desta frente.
+            .filter(|s| !crate::contract::chosen(&tasks::path(cfg, &s.task.id)))
             .flat_map(|s| s.repos)
             .map(|r| short(&r))
             .collect();
@@ -546,7 +566,7 @@ fn his(cfg: &Config, c: &rusqlite::Connection, t: &Value, quote: &str, repo: &st
         true => cfg.repos.iter().map(|(r, _)| count(r)).sum(),
         false => count(repo),
     };
-    (read.manda && started < read.quantos).then_some(unsaid)
+    (read.manda && started < read.quantos && (unsaid || !polite)).then_some(unsaid)
 }
 
 /// Ele fala em navegador, tela ou web: o agente vai precisar deles, e quem os dá é o Enter.
@@ -770,7 +790,8 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
     // Começa sem o Enter preso a investigar (`Contract::investiga`).
     let mut looks = false;
     if verdict == (Verdict::Card { tainted: true }) && same.is_none() && !ours {
-        match known.and_then(|(full, _)| his(cfg, &c, t, quote, full)) {
+        let investigating = s("tipo") == "entender";
+        match known.and_then(|(full, _)| his(cfg, &c, t, quote, full, investigating)) {
             Some(false) => verdict = Verdict::Own,
             // Só falta o repositório: o que investiga começa no que o modelo escolheu. Sem o contrato, nada o
             // prende, e ele não existe no `agy`, onde não há trabalho.
@@ -1296,9 +1317,26 @@ mod tests {
             "briefing": "y", "motivo": "z"});
         work(&cfg, &actions::turn(&cfg).unwrap(), &two).unwrap();
         assert_eq!(started(&other), 1);
+        // O segundo pedido sem repositório também nasce preso: o que o modelo escolheu antes não é «o desta
+        // frente». E a pergunta que pede vale.
+        c.execute("DELETE FROM proposal", []).unwrap();
+        let polite = "consegue subir um agente para olhar por que o boleto arredonda errado? só lendo o código";
+        start(polite, "loja", "entender", "olhar").unwrap();
+        assert_eq!((started(&repo), cards(&c)), (2, 0));
         for t in tasks::all(&cfg) {
             let c = crate::contract::load(&tasks::path(&cfg, &t.task.id)).unwrap();
             assert!(c.pode.is_empty(), "{:?}", c.pode);
+            assert!(c.investiga && c.escolhido, "{}", t.task.title);
+        }
+        // A pergunta que quer resposta, e a que pede dizendo o repositório, continuam no cartão.
+        for message in [
+            "dá para saber se o relatório usa o cache?",
+            "vale a pena subir um agente para olhar o boleto?",
+            "consegue olhar o relatório da loja?",
+        ] {
+            c.execute("DELETE FROM proposal", []).unwrap();
+            start(message, "loja", "entender", message).unwrap();
+            assert_eq!((started(&repo), cards(&c)), (2, 1), "«{message}»");
         }
     }
 

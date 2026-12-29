@@ -98,6 +98,9 @@ pub struct Contract {
     /// Começou sem o Enter numa conversa com texto de outras pessoas, sem o repositório dito (`order::his`):
     /// só investiga. Sem web nem navegador enquanto viver, e sem publicar até o operador mandar (`outward`).
     pub investiga: bool,
+    /// Foi o modelo, e não o operador, que escolheu o repositório, também nas etapas que vêm depois: ele não
+    /// conta como «o desta frente» (`order::his`), para um texto de outra pessoa não o escolher de novo.
+    pub escolhido: bool,
     /// O que já chegou a ele, como ficou, e quantas falas dele isso respondeu. Não se cobra nem se
     /// confere de novo.
     pub antes: Vec<Step>,
@@ -516,6 +519,12 @@ pub fn load(task: &Path) -> Res<Contract> {
 /// O trabalho só investiga (`Contract::investiga`)? O contrato que existe e não se lê conta como sim.
 pub fn investigates(task: &Path) -> bool {
     load(task).map_or_else(|_| path(task).exists(), |c| c.investiga)
+}
+
+/// O repositório dele foi o modelo que escolheu (`Contract::escolhido`)? Como em `investigates`, o que não se
+/// lê conta como sim.
+pub fn chosen(task: &Path) -> bool {
+    load(task).map_or_else(|_| path(task).exists(), |c| c.escolhido)
 }
 
 pub fn save(task: &Path, c: &Contract) -> Res<()> {

@@ -287,6 +287,40 @@ pub fn asked_about(text: &str, quote: &str) -> bool {
         .any(|(s, asks)| asks && (quotes(&s, quote) || quotes(quote, &s)))
 }
 
+/// As perguntas em que o trecho está são todas um pedido educado: «consegue olhar…?», «dá para medir…?». «Dá para
+/// saber se…?» e «vale a pena…?» continuam pergunta.
+pub fn asks_politely(text: &str, quote: &str) -> bool {
+    use crate::order::quotes;
+    const BEFORE: [&str; 9] = ["e", "então", "aí", "ai", "oi", "ei", "leme", "você", "vc"];
+    const OPEN: [&[&str]; 6] = [
+        &["consegue"],
+        &["pode"],
+        &["poderia"],
+        &["dá", "para"],
+        &["dá", "pra"],
+        &["tem", "como"],
+    ];
+    let polite = |s: &str| {
+        let low = s.to_lowercase();
+        let said: Vec<&str> = low
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .skip_while(|w| BEFORE.contains(w))
+            .collect();
+        // «será que dá para…», «será que consegue…»: conta o que vem depois.
+        let said = said.strip_prefix(&["será", "que"][..]).unwrap_or(&said);
+        OPEN.iter().any(|o| {
+            said.strip_prefix(*o)
+                .is_some_and(|rest| !matches!(rest.first(), None | Some(&"saber" | &"ser")))
+        })
+    };
+    let mut asking = sentences(text)
+        .into_iter()
+        .filter(|(s, asks)| *asks && (quotes(s, quote) || quotes(quote, s)))
+        .peekable();
+    asking.peek().is_some() && asking.all(|(s, _)| polite(&s))
+}
+
 /// As frases, e se cada uma é uma pergunta.
 fn sentences(text: &str) -> Vec<(String, bool)> {
     let (mut out, mut now) = (vec![], String::new());
@@ -3012,6 +3046,31 @@ mod tests {
 
     /// O trabalho que começou sem o Enter e sem o repositório dito só investiga: nada sai dele até o operador
     /// mandar, e a web e o navegador não voltam nem com a ordem.
+    #[test]
+    fn a_polite_question_asks_for_work_and_a_real_one_does_not() {
+        for said in [
+            "consegue subir um agente para olhar o boleto?",
+            "você pode medir o frete?",
+            "poderia investigar a lentidão?",
+            "dá para medir quanto demora?",
+            "e dá pra ver por que falha?",
+            "tem como investigar isso?",
+            "será que dá para medir o frete?",
+        ] {
+            assert!(asks_politely(said, said), "«{said}»");
+        }
+        for said in [
+            "dá para saber se o frete usa cache?",
+            "vale a pena subir um agente?",
+            "por que o frete demora?",
+            "pode ser o cache?",
+            "o agente consegue medir isso?",
+            "mede o frete",
+        ] {
+            assert!(!asks_politely(said, said), "«{said}»");
+        }
+    }
+
     #[test]
     fn a_job_that_only_investigates_publishes_nothing_and_never_goes_online() {
         let dir = clone("investiga");
