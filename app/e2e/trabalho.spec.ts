@@ -18,11 +18,16 @@ test('começar um trabalho: direto quando o operador pede; a ideia do leme é um
     await openRow(jobs)
     await expect(page.getByTestId('ficha').locator('header p')).toHaveText(/^loja · há \d+ s, rodando$/)
     await page.keyboard.press('Escape')
+    // Cada mensagem só depois de o turno anterior acabar (o rodapé). Antes disso ela corre ao lado dele, e o
+    // «pode» curto não diz a qual das duas respostas se refere: vira cartão.
+    const done = page.locator('.meio').getByTestId('rodape')
+    await expect(done).toHaveCount(1)
 
     // A ideia é do leme: uma frase de oferta no fim da resposta, sem cartão e sem botão.
     await say(page, 'sugira um trabalho para a importação em lote')
     const reply = page.locator('.column > .resposta:not(.escreve) .text').last()
     await expect(reply).toHaveText(/Se for para corrigir já, abro um trabalho na acme\/loja/)
+    await expect(done).toHaveCount(2)
     await expect(page.locator('[data-testid^="proposta-"]')).toHaveCount(0)
     await expect(jobs).toHaveCount(1)
     // O «pode» do operador começa o trabalho como pedido dele, sem cartão.
