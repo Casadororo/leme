@@ -717,6 +717,11 @@ pub enum In {
         #[serde(default)]
         #[cfg_attr(test, ts(optional))]
         task: Option<String>,
+        /// A linha é o comando que um botão manda por baixo: roda, mas o comando não é fala do operador e
+        /// não vai à conversa. Do «A fundo» (`/fundo pergunta`), aparece só a pergunta.
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional))]
+        click: Option<bool>,
     },
     /// Abre ao lado a ficha de um trabalho ou de uma pesquisa (`Out::Side`), sem trocar a conversa; nulo a
     /// fecha. Uma por vez. O núcleo não guarda qual estava aberta: a tela pede de novo ao recarregar.
@@ -1440,6 +1445,7 @@ impl<'a> Chat<'a> {
                 images,
                 id,
                 task,
+                click,
             } => {
                 let id = id.filter(|id| brain::is_uuid(id));
                 // Quem já conversa não está mais no primeiro uso.
@@ -1465,8 +1471,11 @@ impl<'a> Chat<'a> {
                         });
                         Ok(false)
                     }
-                    Some(pics) if !pics.is_empty() => {
-                        self.pictures(text.trim_end(), &pics).map(|()| false)
+                    Some(pics) if !pics.is_empty() => self
+                        .pictures(text.trim_end(), &pics, click == Some(true))
+                        .map(|()| false),
+                    _ if click == Some(true) && text.starts_with('/') => {
+                        self.press(text.trim_end())
                     }
                     _ => self.handle(text.trim_end()),
                 };
@@ -1665,7 +1674,7 @@ impl<'a> Chat<'a> {
     /// Uma mensagem com imagens: grava cada uma e manda o texto com os ids, como qualquer mensagem.
     /// Dos comandos, só o `/fundo` leva imagem. Só com imagem, sem texto, a mensagem vai à frente em
     /// que o operador está (`send`).
-    fn pictures(&mut self, line: &str, pics: &[Pasted]) -> Res<()> {
+    fn pictures(&mut self, line: &str, pics: &[Pasted], click: bool) -> Res<()> {
         let (text, deep) = match line.strip_prefix("/fundo") {
             Some(rest) if rest.is_empty() || rest.starts_with(' ') => (rest.trim(), true),
             _ if line.starts_with('/') => {
@@ -1689,13 +1698,27 @@ impl<'a> Chat<'a> {
             }
         };
         self.out(Out::Mine {
-            text: line.into(),
+            text: if click { text } else { line }.into(),
             id: self.line_id.clone(),
             images: ids.clone(),
             ws: String::new(),
         });
         self.near = None;
         self.send(text, None, deep, ids)
+    }
+
+    /// O comando que um botão mandou: sem bolha e sem passar pelas teclas do cartão. O `/fundo` é a
+    /// exceção, porque a pergunta é dele.
+    fn press(&mut self, line: &str) -> Res<bool> {
+        if let Some(asked) = line.strip_prefix("/fundo ") {
+            self.out(Out::Mine {
+                text: asked.trim().into(),
+                id: self.line_id.clone(),
+                images: vec![],
+                ws: String::new(),
+            });
+        }
+        self.said(line)
     }
 
     /// Uma linha, como a REPL a recebe. Devolve `true` para sair.
@@ -7350,6 +7373,7 @@ pub mod tests {
                 images: None,
                 id: None,
                 task: None,
+                click: None,
             }
         );
         assert!(serde_json::from_str::<In>(r#"{"t":"apagar"}"#).is_err());
@@ -7515,6 +7539,7 @@ pub mod tests {
             images: None,
             id: None,
             task: None,
+            click: None,
         }
     }
 
@@ -8348,6 +8373,7 @@ pub mod tests {
             images: None,
             id: Some(id(n)),
             task: None,
+            click: None,
         };
         r.input(said(1, "DEMORADO: soma os pedidos")).unwrap();
         r.input(said(2, "devagar: e o frete?")).unwrap();
@@ -8513,6 +8539,7 @@ pub mod tests {
             images: None,
             id: Some(id.clone()),
             task: None,
+            click: None,
         };
         // A mesma linha de novo, como a tela a manda depois de uma queda, não vira outro pedido.
         let outs = run(&cfg, vec![ask.clone(), ask]);
@@ -9036,6 +9063,7 @@ pub mod tests {
             images: None,
             id: None,
             task: Some(id.into()),
+            click: None,
         };
 
         // A pesquisa que acabou: a ficha com a pergunta e o resultado, e uma conversa dela.
@@ -9390,6 +9418,57 @@ pub mod tests {
             said.contains(&"não há a tarefa «trabalho:nada»".to_string()),
             "{said:?}"
         );
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O comando que um botão manda por baixo não vira bolha, nem ao vivo nem no que a tela guarda para
+    /// reabrir: fica só a linha do que aconteceu. O digitado continua aparecendo.
+    #[test]
+    fn a_button_click_is_not_a_message() {
+        let cfg = config("chat-clique");
+        cfg.ensure_data_dir().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut r = Chat::new(&cfg, db::open(&cfg.db_path()).unwrap(), tx);
+        let mut sent = |text: &str, click| {
+            r.input(In::Line {
+                text: text.into(),
+                images: None,
+                id: None,
+                task: None,
+                click,
+            })
+            .unwrap();
+            unbusy(&rx)
+        };
+        let fundo = sent("/fundo por que duplica?", Some(true));
+        assert!(
+            fundo
+                .iter()
+                .any(|o| matches!(o, Out::Mine { text, .. } if text == "por que duplica?")),
+            "{fundo:?}"
+        );
+        for button in ["/parar trabalho:nada", "/analise encerrar s1"] {
+            let outs = sent(button, Some(true));
+            assert!(
+                !outs.iter().any(|o| matches!(o, Out::Mine { .. })),
+                "{outs:?}"
+            );
+            assert!(
+                outs.iter().any(|o| matches!(o, Out::Note { .. })),
+                "{outs:?}"
+            );
+        }
+        let typed = sent("/parar trabalho:nada", None);
+        assert!(
+            typed
+                .iter()
+                .any(|o| matches!(o, Out::Mine { text, .. } if text == "/parar trabalho:nada")),
+            "{typed:?}"
+        );
+        let kept = saved(&cfg.data_dir.join(SCREEN), KEEP);
+        let mine = kept.iter().filter(|o| matches!(o, Out::Mine { .. }));
+        // A pergunta do «A fundo» e o comando digitado.
+        assert_eq!(mine.count(), 2, "{kept:?}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
@@ -11393,8 +11472,8 @@ pub mod tests {
                 return contaminated;
             }
         };
-        // `DEMORA` segura o `claude` de mentira, para o turno ser lido no meio.
-        let step = "depois me propõe uma mensagem DEMORA";
+        // `GUARDA_O_TURNO`: o `claude` de mentira grava o turno como estava quando o pedido chegou.
+        let step = "depois me propõe uma mensagem GUARDA_O_TURNO";
         itx.send(line(&format!("sobe um agente para olhar o lote e {step}")))
             .unwrap();
         done();
@@ -11439,11 +11518,13 @@ pub mod tests {
         })
         .unwrap();
         job("trabalho:1", "pronto");
-        let turn = (0..500)
-            .find_map(|_| {
-                std::thread::sleep(Duration::from_millis(10));
-                actions::read_at(&actions::turn_file(&cfg, "geral")).filter(|t| t["volta"] == true)
-            })
+        assert!(done(), "o resultado do trabalho é texto não conferido");
+        let seen = brain::work_dir(&cfg).unwrap().join("turnos-vistos.txt");
+        let turn = std::fs::read_to_string(seen)
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find(|t| t["volta"] == true)
             .expect("o turno do passo");
         // O que está no disco com o turno no meio: é o que sobra se o leme fechar agora.
         let midway = (0..500)
@@ -11457,14 +11538,13 @@ pub mod tests {
             turn["pedido"], step,
             "a mensagem antiga não vale de novo como ordem"
         );
-        assert!(done(), "o resultado do trabalho é texto não conferido");
         itx.send(line("obrigado")).unwrap();
         done();
         let all = std::fs::read_to_string(brain::work_dir(&cfg).unwrap().join("prompts.txt"));
         let prompts: Vec<String> = all.unwrap().lines().map(String::from).collect();
         assert_eq!(prompts.len(), 4, "{prompts:#?}");
         for want in [
-            "o que fazer depois: «depois me propõe uma mensagem DEMORA»",
+            "o que fazer depois: «depois me propõe uma mensagem GUARDA_O_TURNO»",
             "o lote parou na linha 7",
         ] {
             assert!(prompts[2].contains(want), "{want}: {}", prompts[2]);

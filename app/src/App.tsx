@@ -235,7 +235,7 @@ export default function App() {
   // religando. `task`: a caixa da ficha, que fala com aquela tarefa.
   const jump = useRef(() => {})
   const say = useCallback(
-    (text: string, images: Pasted[] = [], task?: string): boolean => {
+    (text: string, images: Pasted[] = [], task?: string, click?: boolean): boolean => {
       // As teclas da caixa (Enter vazio, `x`, `e`, a troca, o nome de um T3) decidem o cartão que as mostra, sempre pelo id
       // dele: o núcleo não escolhe cartão nenhum pelo app. Como um cartão espera por quantas mensagens vierem, só vale o
       // que está à vista: fora dela, a tecla leva até ele, e a seguinte decide.
@@ -274,25 +274,29 @@ export default function App() {
       if (text.trim() === '/parar') dispatch({ t: 'halt' })
       // Se o núcleo cair antes de atender a mensagem, o processo principal a manda ao seguinte.
       const id = crypto.randomUUID()
-      if (!live.current) {
+      // O comando que um botão escreve não é fala dele: na espera, como na conversa, só a pergunta do «A fundo».
+      const shown = !click ? text.trim() : /^\/fundo( |$)/.test(text) ? text.slice(6).trim() : null
+      if (!live.current && shown !== null) {
         const n = images.length
-        setWaits((h) => [...h, { id, text: text.trim() || (n === 1 ? '1 imagem' : `${n} imagens`) }])
+        setWaits((h) => [...h, { id, text: shown || (n === 1 ? '1 imagem' : `${n} imagens`) }])
       }
-      core.current?.send(images.length ? { t: 'line', text, images, id } : { t: 'line', text, id })
+      core.current?.send(images.length ? { t: 'line', text, images, id, click } : { t: 'line', text, id, click })
       return true
     },
     [decide],
   )
-  /** Uma linha que o núcleo escreveu num botão. A de abrir uma tarefa abre a ficha, e a conversa fica. */
+  /** Uma linha da caixa ou de um botão (`click`). A de abrir uma tarefa abre a ficha, e a conversa fica. */
   const send = useCallback(
-    (line: string, images?: Pasted[]): boolean => {
+    (line: string, images?: Pasted[], click?: boolean): boolean => {
       const id = /^\/abrir (\S+)$/.exec(line.trim())?.[1]
-      if (!id) return say(line, images)
+      if (!id) return say(line, images, undefined, click)
       openSheet(id)
       return true
     },
     [say, openSheet],
   )
+  /** A linha que o núcleo escreveu num botão. */
+  const press = useCallback((line: string) => send(line, [], true), [send])
   const dismiss = useCallback((id: string) => tell({ t: 'dismiss', id }), [tell])
   const again = useCallback((id: string) => tell({ t: 'again', id }), [tell])
   const answer = useCallback((id: string, text: string) => tell({ t: 'answer', id, text }), [tell])
@@ -334,7 +338,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', key)
   }, [wide, show, openSheet, stop, voice.asked, voice.close])
 
-  const does = useMemo<Does>(() => ({ decide, halt, send, go: setWant, recall, invalid, answer, next, dismiss, again, retell: (n, text) => !!sheetNow.current && retell(sheetNow.current, n, text) }), [decide, halt, send, recall, invalid, answer, next, dismiss, again, retell])
+  const does = useMemo<Does>(() => ({ decide, halt, send: press, go: setWant, recall, invalid, answer, next, dismiss, again, retell: (n, text) => !!sheetNow.current && retell(sheetNow.current, n, text) }), [decide, halt, press, recall, invalid, answer, next, dismiss, again, retell])
 
   // A conversa principal, e a da tarefa aberta ao lado.
   const rows = useRows(chat.items, chat.tasks)
@@ -424,7 +428,7 @@ export default function App() {
         show={show}
         open={openTask}
         go={setWant}
-        send={send}
+        send={press}
         dismiss={dismiss}
       />
       <span className="sr-only" role="status" data-testid="link">
@@ -494,7 +498,7 @@ export default function App() {
               )
             }
             close={() => openSheet(null)}
-            stop={send}
+            stop={press}
           />
         )}
       </div>
@@ -544,7 +548,7 @@ export default function App() {
   )
   return (
     <>
-      <Bar front={chat.front} links={chat.links} thinking={chat.busy || acting} wide={wide} widen={() => setWide(!wide)} send={send} />
+      <Bar front={chat.front} links={chat.links} thinking={chat.busy || acting} wide={wide} widen={() => setWide(!wide)} send={press} />
       {body}
     </>
   )
