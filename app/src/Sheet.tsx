@@ -7,6 +7,8 @@ import { Icon } from './icons'
 import { Fold, Mark } from './Mark'
 import { useFocus } from './focus'
 import { Moves } from './Mover'
+import { NextStage, onItsWay, undecided } from './Results'
+import type { Does } from './Talk'
 import { ASKS, Summary, count, ended, named } from './pieces'
 import type { Opened } from './protocol/Opened'
 import type { Task } from './protocol/Task'
@@ -30,9 +32,10 @@ type Props = {
   box: ReactNode
   close: () => void
   stop: (line: string) => void
+  next: Does['next']
 }
 
-export default function Sheet({ t, opened, note, ask, talk, talked, box, close, stop }: Props) {
+export default function Sheet({ t, opened, note, ask, talk, talked, box, close, stop, next }: Props) {
   const aside = useRef<HTMLElement>(null)
   useFocus(aside, true)
   const over = ended(t)
@@ -41,6 +44,11 @@ export default function Sheet({ t, opened, note, ask, talk, talked, box, close, 
   const result = over && t.kind !== 'trabalho' ? (opened?.text || t.text) : null
   const brief = opened?.question && opened.question !== t.title ? opened.question : null
   const steps = over && t.plan.length > 0
+  const stage = t.next && undecided(t) && !onItsWay(t) && (
+    <div className="acoes">
+      <NextStage t={t} next={next} className="primary" />
+    </div>
+  )
   // O tempo já está no topo; o custo, a pesquisa pronta o diz nos próprios detalhes.
   const foot = [...t.detail, t.cost !== null && !t.detail.some((d) => d.includes('custou')) && `custou US$ ${t.cost.toFixed(2).replace('.', ',')}`].filter(Boolean)
   return (
@@ -80,6 +88,7 @@ export default function Sheet({ t, opened, note, ask, talk, talked, box, close, 
           )}
           {over && !result && t.summary && <Summary className="forte" text={t.summary} />}
           <Parts list={t.wanted} />
+          {!talked && stage}
           {result && <Summary className="" text={result} />}
           {!over && <Steps plan={t.plan} />}
           {/* O resultado que já lista as fontes não as repete. */}
@@ -104,6 +113,8 @@ export default function Sheet({ t, opened, note, ask, talk, talked, box, close, 
           />
         </article>
         {talk}
+        {/* Com conversa, a ficha acompanha o fim dela: o botão vai depois, para não sumir lá em cima. */}
+        {talked && stage}
         {talked && ask}
       </Scroll>
       {box}
