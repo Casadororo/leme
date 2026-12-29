@@ -562,9 +562,9 @@ fn his(
         _ => return None,
     };
     // Sem o repositório dito, os que a mesma ordem já começou contam em qualquer um.
-    let started = match unsaid {
-        true => cfg.repos.iter().map(|(r, _)| count(r)).sum(),
-        false => count(repo),
+    let started = match &*read.repo {
+        "nao_dito" => cfg.repos.iter().map(|(r, _)| count(r)).sum(),
+        _ => count(repo),
     };
     (read.manda && started < read.quantos && (unsaid || !polite)).then_some(unsaid)
 }
@@ -1338,6 +1338,27 @@ mod tests {
             start(message, "loja", "entender", message).unwrap();
             assert_eq!((started(&repo), cards(&c)), (2, 1), "«{message}»");
         }
+    }
+
+    /// Com um trabalho na frente, a ordem sem o repositório começa um só, escolha o modelo o que escolher depois.
+    #[test]
+    fn an_order_without_a_repository_starts_one_job_even_after_the_front_has_one() {
+        let (mut cfg, repo, c) = shop("so-um", false);
+        let other = cfg.data_dir.join("cobranca");
+        std::fs::create_dir_all(other.join(".git")).unwrap();
+        cfg.repos.push(("acme/cobranca".into(), other.clone()));
+        let open = json!({"hasTrustDialogAccepted": true});
+        let trusted = json!({"projects": {crate::trust::name(&repo): open,
+            crate::trust::name(&other): open}});
+        std::fs::write(cfg.claude_dir.join(".claude.json"), trusted.to_string()).unwrap();
+        ask(&cfg, "arruma o rodapé da loja", "rodapé").unwrap();
+        marked(&cfg, "mede quanto o relatório demora");
+        for (repo, name) in [("cobranca", "medir ali"), ("loja", "medir aqui")] {
+            let args = json!({"repo": repo, "nome": name, "tipo": "entender",
+                "ordem": "mede quanto o relatório demora", "briefing": "y", "motivo": "z"});
+            work(&cfg, &actions::turn(&cfg).unwrap(), &args).unwrap();
+        }
+        assert_eq!((started(&repo), started(&other), cards(&c)), (1, 1, 1));
     }
 
     /// Na conversa marcada, as etapas de depois que o modelo escreveu ficam à vista, e nenhuma começa sozinha:
