@@ -208,6 +208,10 @@ pub struct Told {
     /// Quem disse: vazio, o operador; numa resposta do trabalho, o id dela no transcript dele.
     #[serde(default)]
     pub from: Option<String>,
+    /// Os caminhos das imagens que iam com a mensagem (`images::listed`): vão ao trabalho, e não à tela.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[cfg_attr(test, ts(skip))]
+    pub pics: String,
 }
 
 /// Uma tarefa como fica no arquivo: o `Task` com os campos no topo, e o que é de quem a roda.
@@ -578,6 +582,11 @@ pub fn stuck(cfg: &Config, id: &str) -> bool {
 /// pausa (`worker::run`, `agents::deliver`), sem parar o que ele já fez. O trabalho parado também a
 /// recebe, na pergunta ou depois do fim: ela o acorda.
 pub fn tell(cfg: &Config, id: &str, text: &str) -> Res<String> {
+    tell_with(cfg, id, text, "")
+}
+
+/// `tell`, com as imagens do turno junto (só um trabalho as recebe).
+pub fn tell_with(cfg: &Config, id: &str, text: &str, pics: &str) -> Res<String> {
     let (path, s) = by_id(cfg, id)?;
     let t = &s.task;
     match t.kind.as_str() {
@@ -592,14 +601,14 @@ pub fn tell(cfg: &Config, id: &str, text: &str) -> Res<String> {
                 }
                 _ => hears(cfg, &s)?,
             }
-            queue_told(&path, text, &t.title)?;
+            queue_told(&path, text, pics, &t.title)?;
             Ok(format!("a mensagem foi para «{}»", t.title))
         }
         "pesquisa" if t.state != "rodando" => {
             Err(format!("«{}» já acabou: {}", t.title, t.state).into())
         }
         "pesquisa" => {
-            queue_told(&path, text, &t.title)?;
+            queue_told(&path, text, "", &t.title)?;
             Ok(format!("vai na próxima pausa de «{}»", t.title))
         }
         _ => Err(format!("«{}» não recebe mensagem", t.title).into()),
@@ -704,7 +713,7 @@ pub fn hears(cfg: &Config, s: &Saved) -> Res<()> {
 /// Põe a mensagem na fila de `task` (a de uma tarefa, ou a de uma sessão na pasta), redigida, até
 /// `MAX_TOLD` por ler. Quem a entrega é a `Delivery` de quem roda. A longa demais não vai, mas fica
 /// guardada com o motivo, para o operador encurtar em vez de escrever de novo.
-pub fn queue_told(task: &Path, text: &str, title: &str) -> Res<()> {
+pub fn queue_told(task: &Path, text: &str, pics: &str, title: &str) -> Res<()> {
     let text = text.trim();
     if text.is_empty() {
         return Err("mensagem vazia".into());
@@ -739,6 +748,7 @@ pub fn queue_told(task: &Path, text: &str, title: &str) -> Res<()> {
             at: now,
             sent: long.as_ref().map(|_| now),
             error: long.clone(),
+            pics: pics.to_string(),
             ..Told::default()
         });
         Ok(())

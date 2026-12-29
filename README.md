@@ -377,6 +377,10 @@ leme chat --demo /tmp/leme-demo   # a mesma TUI com o demo do `leme serve`, sem 
 
 ### A análise na pasta de um repositório
 
+Ela é só do `backend = "agy"`. No Claude Code, o que ela fazia (investigar, medir, rodar e testar num
+repositório) é um **trabalho**: um agente que aparece na barra e com quem você conversa. O que segue
+é o comportamento com o `agy`.
+
 ![Duas análises na loja: cada pedido com a resposta de que a análise abriu e, quando ela acaba, a do que ela achou. Na barra, as duas; a que parou se retoma ou se encerra por ali](docs/analise.png)
 
 - Um pedido de várias etapas dentro de um repositório do `repos.toml` (seguir um procedimento de lá,
@@ -589,7 +593,7 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 - Só com imagem, sem texto, a mensagem vai à frente em que você está, a do topo da barra.
 - As imagens de um fio do Slack o modelo lê direto, pelo conector; o turno fica contaminado como com
   o texto do Slack.
-- A análise que o leme abre no turno recebe as imagens que você mandou.
+- O trabalho que o leme começa no turno (e, no `agy`, a análise) recebe as imagens que você mandou.
 
 ![A mensagem na conversa com as duas miniaturas acima do texto, e a resposta](docs/imagens-na-conversa.png)
 
@@ -852,10 +856,10 @@ no `config.toml` (`comando_stt`, sem shell) e nunca vê o cartão.
   onde cards parecidos foram parar. O cartão mostra o quadro e o porquê, com a alternativa que ele
   pesou. Sem um quadro claro, ele pergunta numa frase.
 - Card de um problema que alguém relatou (um fio, um print) sai mapeado: o leme descobre de que
-  tela e de que repositório é o problema, abre uma análise lá e escreve no card a tela, o
+  tela e de que repositório é o problema, lê o código lá e escreve no card a tela, o
   componente, o arquivo, a causa geral, onde mais o padrão se repete e o que fazer. A explicação do
   fio é o ponto de partida, não a causa. Se você pediu para mapear antes («mapeia», «investiga»,
-  «olha antes») e ele tentar propor sem ter lido código nem aberto análise, o próprio leme recusa e
+  «olha antes») e ele tentar propor sem ter lido código, o próprio leme recusa e
   manda mapear.
 - Criar card é visível a outras pessoas, então vira sempre um cartão com o texto e o quadro exatos:
   Enter cria, `e` edita o texto, `q <quadro>` troca o quadro, `x` recusa. O botão «Trocar quadro» mostra o
