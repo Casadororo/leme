@@ -692,7 +692,8 @@ Os níveis T0–T3, o turno contaminado, o «nada fora de um pedido» e o Slack 
   cérebro não previu, o próprio trabalho declara na entrega (`etapas`). Não começa sozinha a escrita numa conversa
   com texto de outras pessoas, a declarada pelo trabalho, a que tem uma pergunta pendente ou um «não» ou «espera»
   dito na conversa do trabalho, nem a de uma melhoria do leme: ela fica à vista, o trabalho não diz «pronto», e o
-  botão «Começar a próxima», com o texto dela, abre um trabalho novo só para ela, que leva as outras. «Pedir o que
+  botão «Começar a próxima», com o texto dela, abre um trabalho novo só para ela, que leva as outras. Pedi-la na
+  conversa usa esse mesmo caminho, em vez de abrir outro trabalho (`order::asked_stage`). «Pedir o que
   falta» é só dos itens do trabalho que acabou. A abertura vai ao log de ações, e a marca gravada antes dela (`Contract::abrindo`) impede que um leme que fechou no meio
   abra dois ou perca a etapa. Um «não» na conversa principal só a segura se o modelo o repassar ao trabalho. Se o trabalho devolvido não volta, a
   conversa dele diz o que ficou sem fazer. Uma vez sem item nenhum não se confere. O item que já chegou a ele fecha (`Contract::close`): o pedido

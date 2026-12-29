@@ -292,6 +292,10 @@ pub struct Saved {
     /// Quantas vezes o passo de depois (`Task::depois`) já foi ao cérebro, como `Awaited::idas`.
     #[serde(default, skip_serializing_if = "is_default")]
     pub idas_depois: i64,
+    /// Um turno da volta (a análise ou o passo de depois) já começou e não acabou: o próximo confere o que foi
+    /// feito.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub refazer: bool,
     /// O trabalho: o leme já o encerrou e tirou a cópia (`agents::sweep`). Sem valor, ele começou
     /// antes de o leme limpar o que abre, e fica como está.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1443,6 +1447,7 @@ pub fn later(cfg: &Config, turn: &serde_json::Value, id: &str, words: &str) -> R
     edit(&path, |s| {
         s.task.depois = Some(words.to_string()).filter(|w| !w.is_empty());
         s.idas_depois = 0;
+        s.refazer = false;
         Ok(())
     })?;
     const ONLY: &str =

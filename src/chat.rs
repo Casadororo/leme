@@ -2356,7 +2356,6 @@ impl<'a> Chat<'a> {
             Some(task) => {
                 self.unspent(&task)?;
                 self.recorded.remove(&format!("volta {task}"));
-                self.recorded.insert(format!("refaz {task}"));
             }
             None => {
                 kept = kept.and(requests::unread(&self.c, e.n));
@@ -2520,7 +2519,7 @@ impl<'a> Chat<'a> {
             images: vec![],
             deep: false,
             moved: true,
-            again: self.recorded.remove(&format!("refaz {task}")),
+            again: tasks::load(&tasks::path(self.cfg, task)).is_ok_and(|s| s.refazer),
             from: None,
             back: Some(Back {
                 task: task.to_string(),
@@ -2586,10 +2585,6 @@ impl<'a> Chat<'a> {
         steps.sort_unstable();
         steps.dedup();
         let step = steps.join("\n");
-        // O leme fechou no meio da ida anterior: o turno confere o que já foi feito (`HALFWAY`).
-        if s.idas_depois > 0 {
-            self.recorded.insert(format!("refaz {}", t.id));
-        }
         let brought: Vec<String> = std::iter::once(t)
             .chain(siblings.iter().map(|o| &o.task))
             .map(|t| {
@@ -2641,6 +2636,7 @@ impl<'a> Chat<'a> {
         }
         tasks::edit(&path, |s| {
             s.espera = None;
+            s.refazer = false;
             s.task.depois = None;
             Ok(())
         })
@@ -2686,7 +2682,6 @@ impl<'a> Chat<'a> {
         if s.espera.as_ref().map_or(s.idas_depois, |w| w.idas) >= requests::RETRIES {
             return self.gave_up(&s.task);
         }
-        self.recorded.insert(format!("refaz {id}"));
         self.held.push(id);
         let kept = match s.espera {
             Some(_) => {
@@ -3148,6 +3143,14 @@ impl<'a> Chat<'a> {
         let read = requests::read(&self.c, n)?;
         if if back.is_some() { again } else { read } {
             prompt += HALFWAY;
+        }
+        // O mesmo da volta de um trabalho ou de uma análise, gravado na tarefa: fechar o leme devolve a ida, e
+        // não a marca.
+        if let Some(b) = &back {
+            tasks::edit(&tasks::path(cfg, &b.task), |s| {
+                s.refazer = true;
+                Ok(())
+            })?;
         }
         // As sessões da frente: a mensagem que segue o assunto de uma vai para ela.
         prompt += &crate::sessions::prompt_line(cfg, &self.c, &ws, now)?;
@@ -11523,6 +11526,14 @@ pub mod tests {
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .find(|t| t["volta"] == true)
             .expect("o turno do passo");
+        // O que estava no disco com o turno no meio: é o que sobra se o leme fechar ali.
+        let seen = brain::work_dir(&cfg).unwrap().join("tarefas-vistas.txt");
+        let midway = std::fs::read_to_string(seen)
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<tasks::Saved>(l).ok())
+            .find(|s| s.task.id == "trabalho:1" && s.refazer)
+            .expect("a marca de que o turno começou");
         assert_eq!(
             turn["pedido"], step,
             "a mensagem antiga não vale de novo como ordem"
@@ -11541,6 +11552,33 @@ pub mod tests {
         assert_eq!((kept("trabalho:1"), kept("trabalho:2")), (None, None));
         itx.send(In::Quit).unwrap();
         engine.join().unwrap().unwrap();
+        assert!(!prompts[2].contains("parou no meio"), "{}", prompts[2]);
+        // Fechar no meio devolve a ida (`unspent`); o turno refeito ainda confere o que já foi feito.
+        let mut closed = midway;
+        closed.idas_depois -= 1;
+        tasks::save(&tasks::path(&cfg, "trabalho:1"), &closed).unwrap();
+        let (itx, irx) = channel();
+        let (otx, _orx) = channel();
+        let engine = {
+            let cfg = cfg.clone();
+            std::thread::spawn(move || core(&cfg, irx, otx, true).map_err(|e| e.to_string()))
+        };
+        let redone: Vec<String> = (0..500)
+            .find_map(|_| {
+                std::thread::sleep(Duration::from_millis(10));
+                let all = std::fs::read_to_string(brain::work_dir(&cfg).ok()?.join("prompts.txt"));
+                let new: Vec<String> = all.ok()?.lines().skip(4).map(String::from).collect();
+                (!new.is_empty()).then_some(new)
+            })
+            .expect("o passo refeito");
+        itx.send(In::Quit).unwrap();
+        engine.join().unwrap().unwrap();
+        assert_eq!(redone.len(), 1, "{redone:#?}");
+        assert!(
+            redone[0].contains("este pedido parou no meio"),
+            "{}",
+            redone[0]
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

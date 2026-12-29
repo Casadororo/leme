@@ -612,8 +612,9 @@ fn worker_mode(args: &[String], all: &str) {
         };
         let manda = !said.contains("NAO_MANDA");
         let quantos = if said.contains("dois agentes") { 2 } else { 1 };
+        let etapa = said.contains("etapa");
         out(&format!(
-            "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.001,\"result\":\"{{\\\"manda\\\":{manda},\\\"repo\\\":\\\"{repo}\\\",\\\"quantos\\\":{quantos}}}\"}}"
+            "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.001,\"result\":\"{{\\\"manda\\\":{manda},\\\"repo\\\":\\\"{repo}\\\",\\\"quantos\\\":{quantos},\\\"etapa\\\":{etapa}}}\"}}"
         ));
         return;
     }
@@ -1181,17 +1182,21 @@ fn brain_mode(args: &[String], all: &str) {
         if line.contains("DEMORADO") {
             std::thread::sleep(Duration::from_secs(3));
         }
-        // O turno como estava quando o pedido chegou: ele acaba em milissegundos, e um teste que o procurasse
-        // no arquivo podia não o ver.
+        // O turno e as tarefas como estavam quando o pedido chegou: o turno acaba em milissegundos, e um teste
+        // que os procurasse nos arquivos podia não os ver.
         if line.contains("GUARDA_O_TURNO") {
-            for turn in fs::read_dir("../run").into_iter().flatten().flatten() {
-                let name = turn.file_name().to_string_lossy().into_owned();
-                if name.starts_with("turno-")
-                    && name.ends_with(".json")
-                    && !name.contains(".andamento")
-                {
-                    let seen = fs::read_to_string(turn.path()).unwrap_or_default();
-                    append_line("turnos-vistos.txt", &seen.replace('\n', " "));
+            for (dir, into) in [
+                ("../run", "turnos-vistos.txt"),
+                ("../tarefas", "tarefas-vistas.txt"),
+            ] {
+                for file in fs::read_dir(dir).into_iter().flatten().flatten() {
+                    let name = file.file_name().to_string_lossy().into_owned();
+                    let turn = name.starts_with("turno-") && !name.contains(".andamento");
+                    let task = dir == "../tarefas" && name.matches('.').count() == 1;
+                    if name.ends_with(".json") && (turn || task) {
+                        let seen = fs::read_to_string(file.path()).unwrap_or_default();
+                        append_line(into, &seen.replace('\n', " "));
+                    }
                 }
             }
         }
