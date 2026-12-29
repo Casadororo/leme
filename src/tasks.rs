@@ -394,7 +394,7 @@ fn lock_file(task: &Path, name: &str) -> Res<std::fs::File> {
 }
 
 /// Troca o arquivo inteiro (`platform::replace`), com a frase da tela em vez do erro do sistema.
-fn replace(path: &Path, body: &str) -> Res<()> {
+pub(crate) fn replace(path: &Path, body: &str) -> Res<()> {
     crate::platform::replace(path, body, true).map_err(unsaved)
 }
 

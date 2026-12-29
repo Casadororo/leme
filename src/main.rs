@@ -12,6 +12,7 @@ mod config;
 mod connectors;
 mod context;
 mod contract;
+mod cost;
 mod db;
 mod demo;
 mod entities;
