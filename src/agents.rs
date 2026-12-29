@@ -1008,6 +1008,9 @@ pub fn briefing(cfg: &Config, c: &Connection, args: &Value, copy: Option<&str>) 
             quoted.join("\n")
         );
     }
+    if args["investiga"] == true {
+        out += ONLY_LOOKS;
+    }
     out += "\n## Como trabalhar\n\nDas diretrizes do leme, rotina «Delegar a um agente em background»:\n\n";
     out += &rules(crate::rules::enforced(cfg, crate::rules::CLEAN));
     out += &crate::rules::for_work(cfg, false);
@@ -1046,6 +1049,12 @@ pub fn briefing(cfg: &Config, c: &Connection, args: &Value, copy: Option<&str>) 
             quê, sem nome de arquivo nem de comando: é a linha que ele vê ao vivo.\n";
     Ok(redact::redact(&out).into_owned())
 }
+
+const ONLY_LOOKS: &str = "\n## Só investigar\n\nEste trabalho começou sem o Enter do operador: é para \
+     descobrir, medir e contar. O leme recusa commit, push, PR, comentário e qualquer escrita pelo `gh`, até ele \
+     mandar numa mensagem, e a web e o navegador o tempo todo. Escrever arquivos de trabalho (um SQL, uma tabela, \
+     um rascunho da correção) pode. Se o que ele pediu precisa de algo disso, entregue o que dá e diga em `falta`, \
+     sem perguntar.\n";
 
 /// Os itens `RULES` das diretrizes: o título e a primeira linha de cada um. O que manda tirar a cópia e
 /// a branch (`TIDY`) só vai enquanto a regra da limpeza vale no texto padrão.
@@ -1365,6 +1374,7 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
             contract.ordem = s("ordem").into();
             (contract.repo, contract.desde) = (s("repo").into(), now);
             contract.pode = serde_json::from_value(args["pode"].clone()).unwrap_or_default();
+            contract.investiga = args["investiga"] == true;
             // Com o que se abre a etapa seguinte, também a que o trabalho ainda vai descobrir.
             contract.seguir = args.clone();
             contract::save(&path, &contract)?;
@@ -2712,6 +2722,8 @@ fn next_stage(c: &Contract) -> Value {
     a["pode"] = json!(passes(c));
     if let Some(o) = a.as_object_mut() {
         o.remove("liberou");
+        // A etapa seguinte começa pelo clique dele, como um trabalho com o Enter.
+        o.remove("investiga");
     }
     a
 }

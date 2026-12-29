@@ -26,6 +26,8 @@ const WRITE: &str = "conector";
 const ERASE: &str = "apagar";
 /// O merge que passa por cima das regras do repositório (`gh pr merge --admin`). Quem o libera libera o merge.
 const BYPASS: &str = "bypass";
+/// Commit, push, PR, comentário e escrita pelo `gh`, no trabalho que só investiga (`Contract::investiga`).
+const PUBLISH_WORK: &str = "publicar";
 /// Um comando que o leme não sabe conferir: o operador libera aquele, escrito igual, uma vez.
 const COMMAND: &str = "comando";
 /// Acima disso ele não confere o comando num clique.
@@ -91,6 +93,7 @@ impl Grant {
             (DEPLOY, "") => format!("o deploy de {to}"),
             (DEPLOY, e) => format!("o deploy de {to} em {e}"),
             (ERASE, _) => format!("apagar, mover ou arquivar em {to}"),
+            (PUBLISH_WORK, _) => format!("commit, push, PR ou comentário em {to}"),
             _ => format!("a escrita pelo conector em {to}"),
         }
     }
@@ -405,6 +408,27 @@ fn bypass(w: &[String]) -> Option<Option<String>> {
     None
 }
 
+/// «Pode abrir o PR», «investiga e abre o PR», «faz o commit», «sobe a branch»: o verbo no começo da oração.
+/// Só vale no trabalho que só investiga.
+fn publishes(w: &[String]) -> bool {
+    let at = |i: usize| w.get(i).map_or("", |x| x.as_str());
+    let starts = |mut i: usize| {
+        while i > 0 && at(i - 1) == "pode" {
+            i -= 1;
+        }
+        i == 0 || one(", e sim então ok", at(i - 1))
+    };
+    (0..w.len()).filter(|i| starts(*i)).any(|i| {
+        let verb = at(i);
+        let object = i + 1 + usize::from(one("o a um uma", at(i + 1)));
+        one("commita commite commitar", verb)
+            || one("abre abra abrir cria crie criar manda mande mandar sobe suba subir", verb)
+                && at(object) == "pr"
+            || one("faz faça fazer", verb) && one("commit push pr", at(object))
+            || one("sobe suba subir", verb) && at(object) == "branch"
+    })
+}
+
 /// O que as palavras do operador liberam (`true`) ou proíbem (`false`) no trabalho em `repo`. Só as frases da lista
 /// liberam; a que cita o merge ou o deploy de outro jeito tira o que havia, porque errar aqui custa um clique.
 fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
@@ -456,6 +480,9 @@ fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
         if (any("bypass") || any(SKIP)) && (doubt || stops) {
             out.push((false, grant(BYPASS, repo)));
         }
+        if any("pr commit commitar commita push") && (doubt || stops) {
+            out.push((false, grant(PUBLISH_WORK, repo)));
+        }
         let wait = |i: usize| at(i) == "depois" && one("do da de", at(i + 1));
         if asks || told || doubt || (0..w.len()).any(wait) {
             continue;
@@ -473,6 +500,9 @@ fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
         let chain = tail.iter().any(|t| last(t));
         if until || chain {
             out.push((true, grant(MERGE, repo)));
+        }
+        if !told && publishes(&w) {
+            out.push((true, grant(PUBLISH_WORK, repo)));
         }
         // Como no merge, um PR só, e o citado depois de algo colado pode ser de lá.
         let number = |x: &&String| x.contains('#') || x.parse::<u32>().is_ok();
@@ -576,6 +606,10 @@ pub fn hear(c: &mut Contract, words: &str) {
     }
     let all = orders(&typed.join("\n\n"), &c.repo);
     for (yes, g) in all {
+        // A frase que solta a publicação só diz algo ao trabalho que nasceu sem ela.
+        if g.acao == PUBLISH_WORK && !c.investiga {
+            continue;
+        }
         // O que proíbe o merge proíbe o bypass. O «faz o merge» repetido não: ele só cita.
         let drops = !yes && g.acao == MERGE && g.mais != ECHO;
         let gone = |x: &Grant| x.acao == g.acao || (drops && x.acao == BYPASS);
@@ -605,17 +639,77 @@ pub fn rule(cfg: &Config, task: &Path) -> Res<Value> {
     Ok(
         json!({"trabalho": task, "deploy": strings("deploy"), "principais": strings("principais"),
         "livres": free, "guardados": [crate::tasks::dir(cfg), own],
+        "investiga": contract::load(task).is_ok_and(|c| c.investiga),
         "ajustes": task.with_extension("trava.json")}),
     )
 }
 
 /// As opções que prendem a sessão: os segredos negados, como na análise, e o portão. O `false` explícito
-/// vale mais que um `disableAllHooks` do projeto, que desligaria o portão (medido no 2.1.358).
-pub fn settings(exe: &Path, rule: &Path) -> Res<Value> {
+/// vale mais que um `disableAllHooks` do projeto, que desligaria o portão (medido no 2.1.358). No trabalho que
+/// só investiga (`offline`), a web e os navegadores também saem da vista dele; quem segura é o portão.
+pub fn settings(exe: &Path, rule: &Path, offline: bool) -> Res<Value> {
     let mut s = crate::brain::deny_secrets();
+    if offline && let Some(deny) = s["permissions"]["deny"].as_array_mut() {
+        deny.extend(OFFLINE.iter().map(|t| Value::from(*t)));
+    }
     s["disableAllHooks"] = false.into();
     s["hooks"] = crate::worker::hook_with(exe, rule)?;
     Ok(s)
+}
+
+// ── Só investiga ────────────────────────────────────────────────────────────────────────────────────────
+
+/// O que o trabalho que começou sem o Enter nem chega a ver.
+const OFFLINE: &[&str] = &[
+    "WebSearch",
+    "WebFetch",
+    "mcp__claude-in-chrome",
+    "mcp__chrome-devtools",
+    "mcp__playwright",
+    "mcp__puppeteer",
+];
+/// Servidores que abrem páginas, buscam na web ou publicam fora, por uma palavra do nome.
+const ONLINE: &str = "chrome playwright puppeteer browser fetch firecrawl tavily brave exa perplexity context7 \
+     artifacts";
+
+/// A ferramenta leva o modelo à rede: a web, um navegador ou uma página publicada.
+fn online(tool: &str) -> bool {
+    match tool.strip_prefix("mcp__") {
+        Some(rest) => {
+            let server = rest.split("__").next().unwrap_or(rest).to_lowercase();
+            server.split(['_', '-']).any(|w| one(ONLINE, w))
+        }
+        None => matches!(tool, "WebSearch" | "WebFetch" | "Artifact"),
+    }
+}
+
+/// Programas que falam com a rede ou abrem um navegador pela linha de comando.
+const NET_PROGRAMS: &str = "curl wget nc ncat netcat socat telnet ssh scp sftp rsync ftp lynx w3m links http https \
+     xh aria2c google-chrome google-chrome-stable chromium chromium-browser chrome firefox xdg-open playwright";
+
+const NO_NET: &str = "este trabalho começou sem o Enter do operador, então não usa a web nem o navegador. Siga sem \
+     isso e diga em `falta` o que só dá para saber assim: se ele pedir, outro trabalho faz.";
+
+/// Tudo o que a linha cita na rede é esta máquina: o servidor de teste do repositório continua alcançável.
+fn local_only(w: &[String]) -> bool {
+    let urls: Vec<&str> = w[1..]
+        .iter()
+        .filter(|a| !a.starts_with('-') && (a.contains("://") || a.contains("localhost") || a.contains("127.0.0.1")))
+        .map(String::as_str)
+        .collect();
+    !urls.is_empty()
+        && urls.iter().all(|u| {
+            let host = u.split_once("://").map_or(*u, |(_, r)| r);
+            let host = host.split(['/', '?', '#']).next().unwrap_or_default();
+            let host = host.rsplit('@').next().unwrap_or_default();
+            let name = host.split(':').next().unwrap_or_default();
+            ["localhost", "127.0.0.1"].contains(&name) || host.starts_with("[::1]")
+        })
+}
+
+/// A publicação continua presa: o operador não a soltou, nem com uma frase, nem com um merge.
+fn locked(rule: &Value, c: &Contract) -> bool {
+    rule["investiga"] == true && !c.pode.iter().any(|g| g.acao == PUBLISH_WORK || merges(g))
 }
 
 // ── O portão ────────────────────────────────────────────────────────────────────────────────────────────
@@ -758,6 +852,9 @@ fn verdict(rule: &Value, c: &Contract, call: &Value) -> Result<Vec<Grant>, Refus
         && kept.iter().any(|k| Path::new(p).starts_with(k))
     {
         return Err(wrong(KEPT));
+    }
+    if rule["investiga"] == true && online(tool) {
+        return Err(wrong(NO_NET));
     }
     if let Some(rest) = tool.strip_prefix("mcp__") {
         return connector(rule, c, tool, rest, call).map(|_| vec![]);
@@ -1456,6 +1553,40 @@ struct Shell<'a> {
 const UNREAD: &str = "não consegui ler este comando inteiro (uma aspa ou um parêntese sem fechar), e nada roda sem a \
      conferência. Escreva o texto longo num arquivo e passe o arquivo (`git commit -F`, `gh pr create --body-file`).";
 
+/// O `gh` que só lê (ou só mostra a ajuda).
+fn gh_reads(pos: &[&str]) -> bool {
+    let Some(sub) = pos.get(1) else {
+        return true;
+    };
+    match pos[0] {
+        "search" | "help" => true,
+        "pr" => one("view list diff checks status checkout", sub),
+        "issue" => one("view list status", sub),
+        "run" => one("view list watch download", sub),
+        "release" => one("view list download verify verify-asset", sub),
+        "repo" => one("view list clone gitignore license set-default", sub),
+        "workflow" | "gist" | "ruleset" => one("view list check", sub),
+        "label" | "cache" | "secret" | "variable" | "extension" | "config" => one("list get", sub),
+        "auth" => *sub == "status",
+        _ => false,
+    }
+}
+
+/// O `gh api` que só lê: GET, ou uma consulta do GraphQL escrita na linha, sem mutação.
+fn api_reads(path: &str, opts: &[(&str, &str)]) -> bool {
+    let field = |k: &str| k.starts_with("-f") || k.starts_with("-F") || ["--field", "--raw-field"].contains(&k);
+    if path.ends_with("graphql") {
+        return !opts.iter().any(|(k, v)| {
+            *k == "--input" || field(k) && (v.contains("mutation") || v.starts_with("query=@"))
+        });
+    }
+    let method = opts.iter().find(|o| ["-X", "--method"].contains(&o.0));
+    match method.map(|o| o.1.to_uppercase()) {
+        Some(m) => m == "GET" || m == "HEAD",
+        None => !opts.iter().any(|(k, _)| field(k) || *k == "--input"),
+    }
+}
+
 fn name_of(w: &str) -> &str {
     let n = w.rsplit(['/', '\\']).next().unwrap_or(w);
     n.strip_suffix(".exe").unwrap_or(n)
@@ -1531,6 +1662,10 @@ impl Shell<'_> {
                 SHELLS.contains(&name_of(&p[0])) && p[1] == "-n"
             });
             let w = &w[i..];
+            // `rsync` e `ssh` para esta máquina não são rede.
+            if self.rule["investiga"] == true && led && one(NET_PROGRAMS, name_of(&w[0])) && !local_only(w) {
+                return Err(wrong(NO_NET));
+            }
             match name_of(&w[0]) {
                 "git" => self.git(w)?,
                 "gh" => self.gh(w)?,
@@ -1712,8 +1847,24 @@ impl Shell<'_> {
                 }
                 Ok(())
             }
-            "push" => self.push(&dir, args),
+            "push" => {
+                self.push(&dir, args)?;
+                match args.iter().any(|a| a == "--dry-run" || a == "-n") {
+                    true => Ok(()),
+                    false => self.publishing(&dir),
+                }
+            }
+            "commit" | "commit-tree" | "send-pack" | "am" | "cherry-pick" | "revert" | "merge"
+            | "rebase" => self.publishing(&dir),
             _ => Ok(()),
+        }
+    }
+
+    /// No trabalho que só investiga, criar ou enviar um commit espera o operador.
+    fn publishing(&self, dir: &Path) -> Result<(), Refusal> {
+        match locked(self.rule, self.c) {
+            true => Err(needs(grant(PUBLISH_WORK, self.repo(dir)))),
+            false => Ok(()),
         }
     }
 
@@ -1940,8 +2091,17 @@ impl Shell<'_> {
                     None => Err(wrong(UNSEEN)),
                 }
             }
-            ("api", _) => self.api(&repo, pos.get(1).copied().unwrap_or(""), &opts),
-            _ => Ok(()),
+            ("api", _) => {
+                let path = pos.get(1).copied().unwrap_or("");
+                self.api(&repo, path, &opts)?;
+                // O comando que ele liberou num clique já é a ordem dele.
+                match api_reads(path, &opts) || !self.used.borrow().is_empty() {
+                    true => Ok(()),
+                    false => self.publishing(&self.dir),
+                }
+            }
+            _ if gh_reads(&pos) => Ok(()),
+            _ => self.publishing(&self.dir),
         }
     }
 

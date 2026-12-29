@@ -95,6 +95,9 @@ pub struct Contract {
     /// O que o operador liberou para este trabalho, e o que o portão segurou na última vez (`outward`).
     pub pode: Vec<crate::outward::Grant>,
     pub seguro: Vec<crate::outward::Grant>,
+    /// Começou sem o Enter numa conversa com texto de outras pessoas, sem o repositório dito (`order::his`):
+    /// só investiga. Sem web nem navegador enquanto viver, e sem publicar até o operador mandar (`outward`).
+    pub investiga: bool,
     /// O que já chegou a ele, como ficou, e quantas falas dele isso respondeu. Não se cobra nem se
     /// confere de novo.
     pub antes: Vec<Step>,
@@ -541,7 +544,8 @@ pub fn session_args(cfg: &Config, task: &Path, off: &[String]) -> Res<Vec<String
     // no dele. O CLI relê os dois quando a sessão acorda (medido no 2.1.358).
     let gate = task.with_extension("portao.json");
     platform::replace(&gate, &crate::outward::rule(cfg, task)?.to_string(), false)?;
-    let mut rules = crate::outward::settings(&exe, &gate)?;
+    let offline = load(task).is_ok_and(|c| c.investiga);
+    let mut rules = crate::outward::settings(&exe, &gate, offline)?;
     crate::improve::settle(&exe, task, &mut rules);
     platform::replace(
         &task.with_extension("trava.json"),

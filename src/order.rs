@@ -454,15 +454,16 @@ fn twins(cfg: &Config, ws: &str, repo: &str, own: &str, quote: &str) -> Vec<i64>
         .collect()
 }
 
-/// A ordem completa dele, na conversa com texto de outras pessoas: diz o que fazer e onde, fora de citação e
-/// de pergunta, e quem lê só as palavras dele concorda. `repo`: o do `repos.toml` em que o modelo quer começar.
-fn his(cfg: &Config, c: &rusqlite::Connection, t: &Value, quote: &str, repo: &str) -> bool {
+/// A ordem dele, na conversa com texto de outras pessoas: diz o que fazer, fora de citação e de pergunta, e
+/// quem lê só as palavras dele concorda. `repo`: o do `repos.toml` em que o modelo quer começar. `Some(true)`:
+/// a ordem vale, mas não diz o repositório, que é escolha do modelo.
+fn his(cfg: &Config, c: &rusqlite::Connection, t: &Value, quote: &str, repo: &str) -> Option<bool> {
     // A volta de uma análise reabre uma mensagem de antes.
     if t["volta"] == true || !is_order(quote) {
-        return false;
+        return None;
     }
     let Some((message, false)) = cited(t, quote) else {
-        return false;
+        return None;
     };
     let all = actions::messages(t);
     let after = all.iter().position(|m| *m == message).map_or(0, |i| i + 1);
@@ -501,26 +502,24 @@ fn his(cfg: &Config, c: &rusqlite::Connection, t: &Value, quote: &str, repo: &st
         || !quotes(&own, &said)
         || outward::asked_about(&own, &said)
     {
-        return false;
+        return None;
     }
     let read = match read(cfg, message, &later, quote) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("leme: não conferi a ordem, vai ao cartão: {e}");
-            return false;
+            return None;
         }
     };
     // Enquanto ela lia, ele pode ter mandado parar: o que chegou nesse meio ninguém leu ainda.
-    let Some(now) = actions::turn(cfg).and_then(|t| hearing(c, t).ok()) else {
-        return false;
-    };
+    let now = actions::turn(cfg).and_then(|t| hearing(c, t).ok())?;
     let new = actions::messages(&now).into_iter().skip(all.len());
     let unread = now["por_ler"].as_array().into_iter().flatten();
     if new
         .chain(unread.filter_map(Value::as_str))
         .any(|m| stops(&words(m)) || drops(&words(m)))
     {
-        return false;
+        return None;
     }
     let ws = t["ws"].as_str().unwrap_or_default();
     // Sem o repositório na mensagem, só o dos trabalhos desta frente, e se é um só.
@@ -535,9 +534,21 @@ fn his(cfg: &Config, c: &rusqlite::Connection, t: &Value, quote: &str, repo: &st
         all.dedup();
         all == [short(repo)]
     };
-    read.manda
-        && (read.repo == repo || read.repo == "nao_dito" && only())
-        && (twins(cfg, ws, &short(repo), &own_of(t, quote), quote).len() as u64) < read.quantos
+    let fresh = (twins(cfg, ws, &short(repo), &own_of(t, quote), quote).len() as u64) < read.quantos;
+    let unsaid = match &*read.repo {
+        r if r == repo => false,
+        "nao_dito" => !only(),
+        _ => return None,
+    };
+    (read.manda && fresh).then_some(unsaid)
+}
+
+/// Ele fala em navegador, tela ou web: o agente vai precisar deles, e quem os dá é o Enter.
+fn wants_web(said: &str) -> bool {
+    const WEB: [&str; 10] = [
+        "navegador", "browser", "chrome", "tela", "telas", "web", "internet", "site", "página", "pagina",
+    ];
+    words(said).iter().any(|w| WEB.contains(&&*w.0))
 }
 
 /// As palavras do operador que pediram o trabalho: as mensagens do turno que trazem o trecho.
@@ -741,12 +752,25 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         true => improves(t, quote),
         false => judge(t, quote, s("repo"), same),
     };
-    if verdict == (Verdict::Card { tainted: true })
-        && same.is_none()
-        && !ours
-        && known.is_some_and(|(full, _)| his(cfg, &c, t, quote, full))
-    {
-        verdict = Verdict::Own;
+    // Começa sem o Enter preso a investigar (`Contract::investiga`).
+    let mut looks = false;
+    if verdict == (Verdict::Card { tainted: true }) && same.is_none() && !ours {
+        match known.and_then(|(full, _)| his(cfg, &c, t, quote, full)) {
+            Some(false) => verdict = Verdict::Own,
+            // Só falta o repositório: o que investiga começa no que o modelo escolheu. Sem o contrato, nada o
+            // prende, e ele não existe no `agy`, onde não há trabalho.
+            Some(true)
+                if s("tipo") == "entender"
+                    && !actions::messages(t)
+                        .into_iter()
+                        .chain(t["por_ler"].as_array().into_iter().flatten().filter_map(Value::as_str))
+                        .any(wants_web) =>
+            {
+                verdict = Verdict::Own;
+                looks = true;
+            }
+            _ => {}
+        }
     }
     if verdict == Verdict::No {
         return Err(format!("{REFUSED} {}", crate::mcp::OFFER).into());
@@ -797,6 +821,9 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
             may.retain(|g| own.contains(g));
             a["pode"] = json!(may);
         }
+        if looks {
+            a["investiga"] = true.into();
+        }
         // Numa conversa com texto de outras pessoas, a etapa seguinte nunca começa sozinha.
         if actions::third_party(t) {
             for i in a["itens"].as_array_mut().into_iter().flatten() {
@@ -806,7 +833,15 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
             }
         }
         let Verdict::Card { tainted } = verdict else {
-            return start(cfg, &c, a, s("motivo"), None);
+            let at = a["repo"].as_str().unwrap_or_default().to_string();
+            let said = start(cfg, &c, a, s("motivo"), None)?;
+            return Ok(match looks {
+                true => format!(
+                    "{said}. Ele não disse o repositório e a escolha foi o {at}: diga isso a ele. Esse agente só \
+                     investiga: sem web nem navegador, e não publica nada sem ele mandar."
+                ),
+                false => said,
+            });
         };
         if ours {
             improve::fill(cfg, t, quote, &mut a)?;
@@ -887,8 +922,11 @@ fn start(
     };
     // No cartão o operador lê o que o modelo escreveu, como em qualquer conversa com texto de terceiros.
     let mut a = a;
-    if let Some(text) = a.as_object_mut().and_then(|o| o.remove("contexto")) {
-        a["texto"] = text;
+    if let Some(o) = a.as_object_mut() {
+        o.remove("investiga");
+        if let Some(text) = o.remove("contexto") {
+            o.insert("texto".into(), text);
+        }
     }
     let dir = PathBuf::from(a["pasta"].as_str().unwrap_or_default());
     let free = error.is::<agents::Untrusted>() && crate::trust::eligible(cfg, &dir);
