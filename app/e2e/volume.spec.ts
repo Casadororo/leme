@@ -55,7 +55,8 @@ test('o trabalho vivo tem teto: uma linha do que faz agora, nada dele na convers
     await expect(page.getByTestId('link')).toHaveText('ligado')
     await say(page, 'começa um trabalho na loja para corrigir a importação')
     const job = row(page, 'trabalho')
-    await expect(job.locator('.agora')).toContainText('conferir a chave', { timeout: 30_000 })
+    // Qualquer das três frases do roteiro: cada uma fica menos de 2 s, e a passada do núcleo pode pular a do meio.
+    await expect(job.locator('.agora')).toContainText(/importação grava o pedido|conferir a chave|teste do lote/, { timeout: 30_000 })
     await expect(page.locator('[data-testid^="bloco-trabalho:"]')).toHaveCount(0)
     expect((await job.boundingBox())!.height).toBeLessThanOrEqual(340)
     await job.locator('.cobre').click()
