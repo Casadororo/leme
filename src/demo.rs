@@ -1463,7 +1463,10 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                 "Li as regras da loja: a consulta de pedidos não usa UNION nem HAVING, e cada consulta leva o nome da aba.",
             );
             end(14);
-        } else if line.contains(r#""content":"pode"#) {
+        // Com trocas que esta sessão não viu (uma resposta que correu ao lado), o «pode» vem depois do cabeçalho.
+        } else if line.contains(r#""content":"pode"#)
+            || line.starts_with(r"; agora, a mensagem dele]\n\npode")
+        {
             step(n, "comecar_trabalho");
             demo_mcp(
                 &exe,
