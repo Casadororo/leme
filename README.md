@@ -594,6 +594,7 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
 - As imagens de um fio do Slack o modelo lê direto, pelo conector; o turno fica contaminado como com
   o texto do Slack.
 - O trabalho que o leme começa no turno (e, no `agy`, a análise) recebe as imagens que você mandou.
+  As de um fio do Slack não vão para o trabalho: o leme as descreve no pedido.
 
 ![A mensagem na conversa com as duas miniaturas acima do texto, e a resposta](docs/imagens-na-conversa.png)
 
