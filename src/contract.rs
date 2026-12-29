@@ -601,8 +601,9 @@ pub fn brief(c: &Contract) -> String {
          for parar, registre com a ferramenta {TOOL} o estado de cada item, com a prova ou o que falta, \
          e só então escreva a sua resposta ao operador. O registro é para a máquina: ele não o lê. Um \
          ambiente ocupado, um CI rodando ou um limite de uso vai em `impedimento`, com `passa_sozinho`: \
-         o leme espera e acorda você. Uma escolha, credencial ou autorização que é só dele vai em \
-         `decisao`. Toda parte do que foi pedido que não entrar neste PR vai em `etapas`, e não só no \
+         o leme espera e acorda você. O que fica em aberto no pedido e só ele resolve (uma escolha, \
+         uma credencial, uma autorização, um gasto, um dado que só ele tem) vai em `decisao`, mesmo com o \
+         resto pronto, e não só no texto; oferecer o que ele não pediu não é decisão. Toda parte do que foi pedido que não entrar neste PR vai em `etapas`, e não só no \
          texto da resposta; com ela declarada lá, o item fica `feito` se a parte deste PR está pronta. A \
          lista não é autorização nova.\n",
         c.list()
@@ -686,8 +687,11 @@ fn tool() -> Value {
                         rodando, um limite de uso: o leme espera e acorda você"},
                     "tentar_em_min": {"type": "integer"}}},
                 "decisao": {"type": "object", "required": ["pergunta", "recomendacao"],
-                    "description": "só o que é mesmo do operador: uma escolha, uma credencial, uma \
-                        autorização",
+                    "description": "o que fica em aberto no pedido e só o operador resolve: uma \
+                        escolha, uma autorização, um gasto a autorizar (uma rodada paga que ficou para \
+                        depois é decisão dele, mesmo que ainda falte algo para rodá-la) ou um dado que só \
+                        ele tem (um ambiente, um número, uma credencial). Oferecer o que ele não pediu \
+                        (juntar na principal, abrir um PR, seguir com outra coisa) não é decisão",
                     "properties": {
                         "pergunta": text("como você a faria a ele"),
                         "recomendacao": text("o que você faria, e por quê"),
