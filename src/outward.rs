@@ -714,7 +714,8 @@ fn local_only(w: &[String], line: &str) -> bool {
     const LONG: &str = "--silent --show-error --include --fail --verbose --insecure --head";
     const LONG_VALUED: &str = "--max-time --connect-timeout --output --write-out --header --request --data \
          --data-raw --data-binary --json";
-    if name_of(&w[0]) != "curl" || line.to_lowercase().contains("proxy") || line.contains("HOME=") {
+    if name_of(&w[0]) != "curl" || line.to_lowercase().contains("_proxy=") || line.contains("HOME=")
+    {
         return false;
     }
     let (mut here, mut it) = (false, w[1..].iter());
@@ -1977,7 +1978,7 @@ impl Shell<'_> {
         let talks = one("fetch pull push ls-remote", sub);
         let line = self.line.to_lowercase();
         let env = talks
-            && ["git_ssh", "git_config", "proxy"]
+            && ["git_ssh", "git_config", "_proxy="]
                 .iter()
                 .any(|v| line.contains(v));
         let changes = match sub {
@@ -2017,7 +2018,8 @@ impl Shell<'_> {
                 }
             }
         }
-        let known = self.ask(dir, &["remote"]).unwrap_or_default();
+        // A linha pode criar a pasta antes de buscar nela.
+        let known = self.ask(&self.near(dir), &["remote"]).unwrap_or_default();
         match to.iter().all(|t| known.lines().any(|k| k == *t)) {
             true => Ok(()),
             false => Err(wrong(NO_NET)),
@@ -3110,6 +3112,8 @@ mod tests {
             "git ls-remote origin",
             "git config --get remote.origin.url",
             "git log --grep proxy",
+            "git fetch origin fix/proxy-timeout",
+            "curl -s http://localhost:3000/proxy/health",
             "gh pr view https://github.com/acme/loja/pull/3",
             "echo 'select 1' > consulta.sql",
             "python3 medir.py",

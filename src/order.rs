@@ -851,6 +851,8 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
             may.retain(|g| own.contains(g));
             // Ele já pode pedir o PR junto com o que mandou investigar.
             if looks {
+                // Ele nunca nasce com merge, bypass nem deploy, o que quer que a conferência de cima tenha lido.
+                may.clear();
                 may.extend(outward::publication(cut.unwrap_or_default(), repo));
                 a["investiga"] = true.into();
             }
@@ -1285,6 +1287,19 @@ mod tests {
             "ordem": "mede quanto o relatório demora", "briefing": "y", "motivo": "z"});
         work(&cfg, &actions::turn(&cfg).unwrap(), &again).unwrap();
         assert_eq!((started(&repo), started(&other), cards(&c)), (1, 0, 1));
+        // Duas mensagens no mesmo turno: os dois-pontos da primeira escondem o deploy da segunda na leitura junta,
+        // e ele não nasce com o deploy mesmo assim.
+        c.execute("DELETE FROM proposal", []).unwrap();
+        marked(&cfg, "obs: o rodapé do outro está lento");
+        actions::also_at(&actions::turn_path(&cfg), "b", "sobe em produção").unwrap();
+        let two = json!({"repo": "cobranca", "nome": "duas", "tipo": "entender", "ordem": "sobe em produção",
+            "briefing": "y", "motivo": "z"});
+        work(&cfg, &actions::turn(&cfg).unwrap(), &two).unwrap();
+        assert_eq!(started(&other), 1);
+        for t in tasks::all(&cfg) {
+            let c = crate::contract::load(&tasks::path(&cfg, &t.task.id)).unwrap();
+            assert!(c.pode.is_empty(), "{:?}", c.pode);
+        }
     }
 
     /// Na conversa marcada, as etapas de depois que o modelo escreveu ficam à vista, e nenhuma começa sozinha:
