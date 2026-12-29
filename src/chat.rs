@@ -4624,23 +4624,12 @@ impl Chat<'_> {
                     "trabalho" => {
                         agents::launch(&cfg, &p.args).map(|s| actions::Done::new(s, None))
                     }
+                    // A etapa que o botão mostrava: confere que ainda espera, abre a pasta e começa.
+                    "liberar" if p.args.get("etapa").is_some() => {
+                        agents::start_released(&cfg, &c, p).map(|s| actions::Done::new(s, None))
+                    }
                     "liberar" => {
                         trust::open(&cfg, &c, p)?;
-                        // A etapa que o botão mostrava começa pelo mesmo caminho do clique.
-                        if let Some(stage) = p.args.get("etapa") {
-                            let s = |k: &str| stage[k].as_str().unwrap_or_default();
-                            let card = p.once.then_some(p.id);
-                            let mut said = agents::start_released(&cfg, s("de"), s("texto"), card)
-                                .inspect_err(|_| {
-                                    if p.once {
-                                        drop(trust::unused(&c, p.id));
-                                    }
-                                })?;
-                            if p.once {
-                                said += "; a pasta foi liberada só para ele";
-                            }
-                            return Ok(actions::Done::new(said, None));
-                        }
                         if !p.once {
                             return agents::launch(&cfg, &p.args)
                                 .map(|s| actions::Done::new(s, None));

@@ -2500,15 +2500,32 @@ pub fn start_stage(cfg: &Config, id: &str, text: &str) -> Res<()> {
     begin_stage(cfg, &path, text, None).map(drop)
 }
 
-/// O Enter no cartão que liberou a pasta de uma etapa (`offer_release`): começa a que o botão mostrava. Devolve o
-/// que o leme diz do começo. `card`: o do «só desta vez».
-pub fn start_released(cfg: &Config, id: &str, text: &str, card: Option<i64>) -> Res<String> {
-    let (path, _) = tasks::by_id(cfg, id)?;
+/// O Enter no cartão que libera a pasta de uma etapa (`offer_release`): abre a pasta e começa a etapa que o botão
+/// mostrava. Devolve o que o leme diz do começo.
+pub fn start_released(cfg: &Config, c: &Connection, p: &crate::actions::Proposal) -> Res<String> {
+    let stage = |k: &str| p.args["etapa"][k].as_str().unwrap_or_default();
+    let (path, _) = tasks::by_id(cfg, stage("de"))?;
     let Some(_held) = tasks::try_lock(&path, "fim")? else {
         return Err("o trabalho anterior está ocupado agora: tente de novo".into());
     };
-    begin_stage(cfg, &path, text, Some(card))
+    // Antes de abrir: a pasta não fica aberta por uma etapa que já começou ou mudou.
+    if tasks::waiting_stage(cfg, &tasks::load(&path)?).as_deref() != Some(stage("texto")) {
+        return Err(GONE.into());
+    }
+    crate::trust::open(cfg, c, p)?;
+    let card = p.once.then_some(p.id);
+    let said = begin_stage(cfg, &path, stage("texto"), Some(card)).inspect_err(|_| {
+        if p.once {
+            drop(crate::trust::unused(c, p.id));
+        }
+    })?;
+    Ok(match p.once {
+        true => said + "; a pasta foi liberada só para ele",
+        false => said,
+    })
 }
+
+const GONE: &str = "Essa etapa não está mais esperando.";
 
 /// `released`: veio do cartão que libera a pasta, e não do botão. Vazio: o cartão está na tela.
 fn begin_stage(
@@ -2519,7 +2536,7 @@ fn begin_stage(
 ) -> Res<String> {
     let s = tasks::load(path)?;
     if tasks::waiting_stage(cfg, &s).as_deref() != Some(text) {
-        return Err("Essa etapa não está mais esperando.".into());
+        return Err(GONE.into());
     }
     let c = contract::load(path)?;
     if c.abrindo {
@@ -2563,7 +2580,7 @@ fn begin_stage(
 /// há pasta a liberar. Um cartão só por etapa: o segundo clique não faz outro.
 fn offer_release(cfg: &Config, s: &Saved, c: &Contract, text: &str) -> Res<bool> {
     jobs_on(cfg)?;
-    let mut args = next_stage(c);
+    let args = next_stage(c);
     let dir = PathBuf::from(args["pasta"].as_str().unwrap_or_default());
     let db = db::open(&cfg.db_path())?;
     let closed = crate::trust::check(cfg, &db, &dir, None).is_err_and(|e| e.is::<Untrusted>());
@@ -2583,16 +2600,17 @@ fn offer_release(cfg: &Config, s: &Saved, c: &Contract, text: &str) -> Res<bool>
             "O cartão que libera a pasta já está na tela: o Enter dele começa a etapa.".into(),
         );
     }
-    // O que o cartão mostra é o que o botão dizia: o pedido inteiro o trabalho monta ao começar.
-    args["texto"] = match tasks::stage_note(cfg, s) {
+    // O cartão mostra só o que o botão dizia: o pedido inteiro o trabalho monta ao começar.
+    let shown = match tasks::stage_note(cfg, s) {
         Some(note) => format!("{text}\n\n{note}"),
         None => text.into(),
-    }
-    .into();
-    args["etapa"] = json!({"de": id, "texto": text});
+    };
+    let card = json!({"frente": args["frente"], "repo": args["repo"], "pasta": args["pasta"],
+        "nome": args["nome"], "melhoria": args["melhoria"], "texto": shown,
+        "etapa": {"de": id, "texto": text}});
     let ws = s.task.ws.as_deref().unwrap_or_default();
     let place = (ws, s.task.from.as_deref(), id.as_str());
-    crate::actions::offer(&db, cfg, tx, "liberar", place, &args, "")?;
+    crate::actions::offer(&db, cfg, tx, "liberar", place, &card, "")?;
     Ok(true)
 }
 
@@ -5061,20 +5079,39 @@ mod tests {
         crate::actions::drop_merge(&db, &cfg, &id).unwrap();
         assert_eq!(cards().len(), 1);
 
-        // «Só desta vez»: a pasta abre para o cartão, e a etapa começa no nome dele.
+        // A etapa que já não é a do cartão não abre a pasta.
         crate::actions::set_once(&db, *card, true).unwrap();
+        let mut stale = crate::actions::get(&db, *card).unwrap();
+        stale.args["etapa"]["texto"] = "Outra etapa".into();
+        assert!(start_released(&cfg, &db, &stale).is_err());
+        assert!(!crate::trust::released(&cfg, &db, &repo).unwrap());
+
+        // «Deixar como está» tira o cartão, e a etapa não começa por ele.
+        let left = crate::actions::get(&db, *card).unwrap();
+        tasks::leave(&cfg, &id).unwrap();
+        assert!(cards().is_empty());
+        assert!(start_released(&cfg, &db, &left).is_err());
+        assert!(!crate::trust::released(&cfg, &db, &repo).unwrap());
+        tasks::edit(&tasks::path(&cfg, &id), |s| {
+            s.task.left = None;
+            Ok(())
+        })
+        .unwrap();
+        start_stage(&cfg, &id, "Mostrar o frete").unwrap();
+        let [(card, _)] = &cards()[..] else {
+            panic!("{:?}", cards())
+        };
+        crate::actions::set_once(&db, *card, true).unwrap();
+
+        // «Só desta vez»: a pasta abre para o cartão, e a etapa começa no nome dele.
         let p = crate::actions::get(&db, *card).unwrap();
-        crate::trust::open(&cfg, &db, &p).unwrap();
-        start_released(&cfg, &id, "Mostrar o frete", Some(*card)).unwrap();
+        start_released(&cfg, &db, &p).unwrap();
         let new: Vec<Saved> = (tasks::all(&cfg).into_iter())
             .filter(|t| t.task.id != id)
             .collect();
         assert_eq!(new.len(), 1);
         assert_eq!(new[0].liberou, Some(*card));
-        assert!(
-            start_released(&cfg, &id, "Mostrar o frete", Some(*card)).is_err(),
-            "uma vez só"
-        );
+        assert!(start_released(&cfg, &db, &p).is_err(), "uma vez só");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

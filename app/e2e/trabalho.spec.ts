@@ -280,6 +280,9 @@ test('a pasta fechada no clique da próxima etapa: o cartão a libera, e o Enter
     const card = page.locator('[data-testid^="proposta-"]')
     await expect(card).toContainText('Liberar deixa o leme trabalhar', { timeout: 20_000 })
     await expect(card.getByRole('button', { name: 'Editar' })).toHaveCount(0)
+    // O texto da etapa uma vez, a pergunta, o merge e o aviso: nada do que é para o trabalho.
+    await expect(card).not.toContainText('O que entregar')
+    await expect(card).not.toContainText('trabalho seguinte')
     await expect(row(page, 'trabalho')).toHaveCount(1)
     await card.getByRole('button', { name: 'Só desta vez' }).click()
     await expect(row(page, 'trabalho')).toHaveCount(2, { timeout: 20_000 })
