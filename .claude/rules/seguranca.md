@@ -184,7 +184,7 @@ núcleo, com teste.
   - **Pedida na conversa, é a mesma etapa** (`order::asked_stage`): um trabalho que o modelo começaria no
     repositório de uma etapa que espera volta a ele uma vez, com o id dela (`etapa`, no `comecar_trabalho`); com
     duas esperando, a resposta manda perguntar de qual ele fala, e o núcleo só começa a que a mensagem nomeia
-    (uma palavra do nome do trabalho, que os nomes dos outros não têm). Ela começa só quando a leitura à parte
+    (uma palavra do nome do trabalho, que os nomes dos outros não têm; «etapa» e «próxima» não contam). Ela começa só quando a leitura à parte
     diz que o trecho manda fazer essa etapa (`etapa`), também na conversa limpa, porque o texto não é do modelo
     e uma ordem sobre outro assunto não a começa; e só com o que começaria um trabalho sem Enter, fora de uma
     melhoria do leme. Começa pelo caminho do clique: o texto é o que o botão mostra, o nome, o briefing e os

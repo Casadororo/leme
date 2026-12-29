@@ -1036,6 +1036,8 @@ fn names(t: &Value, id: &str, waiting: &[(String, String)]) -> bool {
     let (mine, others) = (of(true), of(false));
     (actions::messages(t).into_iter())
         .flat_map(words)
+        // «faz a próxima etapa» não nomeia trabalho nenhum, mesmo que um tenha essas palavras no nome.
+        .filter(|w| !["etapa", "próxima", "proxima"].contains(&w.0.as_str()))
         .any(|w| mine.contains(&w.0) && !others.contains(&w.0))
 }
 

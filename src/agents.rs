@@ -5268,7 +5268,8 @@ mod tests {
         assert_eq!(contract::load(&path).unwrap().seguro.len(), 1);
 
         // Duas esperando: sem o nome na mensagem, o modelo não escolhe, nem na segunda chamada.
-        let footer = job("rodapé", "Mostrar o rodapé");
+        // Um nome com «etapa» não conta como nomeado por «faz a próxima etapa».
+        let footer = job("rodapé da próxima etapa", "Mostrar o rodapé");
         let header = job("cabeçalho", "Mostrar o cabeçalho");
         let started = ids().len();
         open("faz a próxima etapa");
