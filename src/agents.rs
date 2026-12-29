@@ -2308,12 +2308,14 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         );
         text += &warning;
     }
-    // ponytail: com uma linha que termina em «?», ele já perguntou lá, e repetir as opções embaixo só
-    // duplica. O «?» no meio de um link não conta.
-    let asked = (answer.lines()).any(|l| {
-        l.trim_end_matches([' ', '*', '_', '»', '"', ')'])
-            .ends_with('?')
-    });
+    // ponytail: se a resposta fecha numa linha que termina em «?» (as opções vêm depois), ele já
+    // perguntou lá, e repetir embaixo só duplica. O «?» de um título ou no meio de um link não conta.
+    let asked = (answer.lines().rev().map(str::trim))
+        .find(|l| !l.is_empty() && !l.starts_with("- ") && !l.starts_with("* "))
+        .is_some_and(|l| {
+            l.trim_end_matches([' ', '*', '_', '»', '"', ')'])
+                .ends_with('?')
+        });
     if let Some(q) = d.and_then(|d| d.decisao.as_ref())
         && !asked
     {
@@ -2355,8 +2357,9 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         let stays = if c.abrindo {
             Some(" O leme fechou enquanto a começava: veja na barra se ela já está rodando.".into())
         } else if let Some(q) = asks {
-            // A pergunta já vai no botão ou na resposta acima: fica só no registro da etapa.
-            waits = true;
+            // A pergunta própria da etapa vai no botão; a da entrega, sem uma na resposta, vai embaixo
+            // dela. Nesses casos, aqui ela só entra no registro.
+            waits = c.depois[0]["pergunta"].is_string() || !asked;
             Some(format!(" Antes, preciso de você: {}", q.trim()))
         } else if back || crate::improve::is(&c.seguir) {
             Some(String::new())
@@ -4942,7 +4945,16 @@ mod tests {
             .unwrap();
             let one = json!({"id": 1, "estado": state, "prova": "a branch", "falta": "metade"});
             let turn = contract::load(&path).unwrap().vez;
-            contract::deliver(&path, turn, &json!({"itens": [one]})).unwrap();
+            // «REVISOR_COMPLETO»: a decisão vai na entrega, e a resposta tem um «?» que não é ela.
+            let (decisao, answer) = match then {
+                "REVISOR_COMPLETO" => (
+                    json!({"pergunta": "Autorizo a rodada paga?", "recomendacao": "Não"}),
+                    "Importei.\n\nPor que demorou?\n\nA base estava lenta.",
+                ),
+                _ => (Value::Null, "Importei."),
+            };
+            let d = json!({"itens": [one], "decisao": decisao});
+            contract::deliver(&path, turn, &d).unwrap();
             if let Some(text) = then.strip_prefix("PERDIDA ") {
                 let lost = Told {
                     text: text.into(),
@@ -4951,7 +4963,7 @@ mod tests {
                 };
                 tasks::heard_as(&path, lost).unwrap();
             }
-            let done = finish_turn(&cfg, &path, ended(&repo, "Importei."));
+            let done = finish_turn(&cfg, &path, ended(&repo, answer));
             let next: Vec<Saved> = (tasks::all(&cfg).into_iter())
                 .filter(|t| t.task.id != done.task.id)
                 .collect();
@@ -4982,6 +4994,13 @@ mod tests {
         let detail = tasks::lines(&cfg, &done.task.id, time::now_ms()).join("\n");
         assert!(detail.contains("Publico em qual loja?"), "{detail}");
         assert_eq!(done.task.wanted[1].state, "depois");
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+
+        // A decisão da entrega não some por causa de outra pergunta na resposta.
+        let done_by = "REVISOR_COMPLETO";
+        let (cfg, _, _, next, said) = run("etapa-solta", Value::Null, "feito", done_by);
+        assert_eq!(next.len(), 0, "{said}");
+        assert!(said.contains("Autorizo a rodada paga?"), "{said}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
 
         let (cfg, path, done, next, _) = run("etapa-espera", Value::Null, "em_parte", "");
@@ -5442,7 +5461,6 @@ mod tests {
         assert_eq!((s.task.state.as_str(), resumes(&repo)), (tasks::OPEN, 1));
         let said = tasks::told(&path).last().unwrap().text.clone();
         assert!(said.starts_with("Porque a base estava ocupada."), "{said}");
-        // Sem devolução que falhou, a conversa não repete o que ficou de fora.
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
 
         // O processo morreu com a espera gravada e o CLI em `working`: ela continua, e volta na hora. O

@@ -615,8 +615,11 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 // pessoas: o turno que o lê fica contaminado.
                 actions::contaminate(cfg)?;
             }
+            let left: String = (tasks::left(cfg, &s).iter())
+                .map(|l| format!("\n{l}"))
+                .collect();
             return Ok(format!(
-                "tarefa {} · {} · {}\npergunta: {}\n\n{}",
+                "tarefa {} · {} · {}\npergunta: {}\n\n{}{left}",
                 t.id,
                 t.kind,
                 t.state,

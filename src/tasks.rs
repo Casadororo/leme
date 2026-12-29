@@ -1379,6 +1379,20 @@ fn next_stages(cfg: &Config, t: &Task) -> String {
     }
 }
 
+/// O que o resultado de um trabalho mostra na lista e no botão, para quem não o vê: o terminal e o chat.
+pub fn left(cfg: &Config, s: &Saved) -> Vec<String> {
+    let later = next_stages(cfg, &s.task);
+    let later = (!later.is_empty()).then(|| later.trim_start_matches(" · ").to_string());
+    let missing = (s.task.wanted.iter())
+        .filter(|w| w.state == "falhou")
+        .map(|w| format!("falta: {}", w.label));
+    later
+        .into_iter()
+        .chain(missing)
+        .chain(stage_note(cfg, s))
+        .collect()
+}
+
 /// As tarefas do `/tarefas` e do `leme tarefas`, como o painel as mostra: as que não acabaram e as
 /// que acabaram nas últimas 24 h, na ordem dele, com o cabeçalho. Com `pick` (o id, ou parte do
 /// título), o detalhe e o texto de uma.
@@ -1422,16 +1436,9 @@ pub fn lines(cfg: &Config, pick: &str, now: i64) -> Vec<String> {
         t.state, t.title, t.place, t.id
     )];
     out.extend(told_detail(t));
-    out.extend(Some(next_stages(cfg, t)).filter(|l| !l.is_empty()));
-    // O terminal não tem o resultado com a lista e o botão: o que eles mostram vai no detalhe.
-    let missing = t.wanted.iter().filter(|w| w.state == "falhou");
-    out.extend(missing.map(|w| format!("falta: {}", w.label)));
-    out.extend(
-        all(cfg)
-            .iter()
-            .find(|s| s.task.id == t.id)
-            .and_then(|s| stage_note(cfg, s)),
-    );
+    if let Ok(s) = load(&path(cfg, &t.id)) {
+        out.extend(left(cfg, &s));
+    }
     out.extend(t.summary.iter().cloned());
     out.push(t.text.clone().unwrap_or_else(|| "sem texto ainda".into()));
     out
