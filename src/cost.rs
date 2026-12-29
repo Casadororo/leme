@@ -1,6 +1,6 @@
 //! Quanto cada trabalho custou. O Claude Code grava o total dele na conversa (`cost-state`, subagentes e cache
-//! incluídos) quando o processo da sessão sai, o que pode vir uma hora depois do fim. Até lá, o leme soma o uso de
-//! cada mensagem pelos preços publicados e diz «cerca de». A leitura segue de onde parou: `<id>.custo.json`, ao
+//! incluídos) quando o processo da sessão sai, o que pode vir uma hora depois do fim. Até lá, e quando esse total
+//! fica abaixo da soma das mensagens, o leme soma o uso de cada uma pelos preços publicados e diz «cerca de». A leitura segue de onde parou: `<id>.custo.json`, ao
 //! lado da tarefa.
 
 use std::collections::BTreeMap;
@@ -160,8 +160,17 @@ impl Tally {
         if self.partial || after().any(|m| m.0.is_none()) {
             return Some(Total::Tokens(self.messages.values().map(|m| m.1).sum()));
         }
-        let about = self.cli.is_none() || after().next().is_some();
-        let usd = base + after().filter_map(|m| m.0).sum::<f64>();
+        // Há conversa em que o total cobre só um pedaço dela (medido: US$ 2,61 onde as mensagens somam US$ 63):
+        // nunca menos que a soma do que veio até ele.
+        let before: f64 = self
+            .messages
+            .values()
+            .filter(|m| m.2 <= until)
+            .filter_map(|m| m.0)
+            .sum();
+        let short = before > base * 1.01;
+        let about = self.cli.is_none() || short || after().next().is_some();
+        let usd = if short { before } else { base } + after().filter_map(|m| m.0).sum::<f64>();
         Some(Total::Usd(usd, about))
     }
 }
@@ -347,11 +356,17 @@ mod tests {
         assert_eq!(cost().0, "custou cerca de US$ 3,00");
         assert!((logged() - 3.0).abs() < 1e-9);
 
+        // O total do Claude Code que não cobre a conversa toda não vale: fica a soma das mensagens.
+        let short =
+            json!({"type": "cost-state", "totalCostUSD": 0.5, "hasUnknownModelCost": false});
+        text = format!("{first}{first}{short}\n");
+        std::fs::write(&main, &text).unwrap();
+        count(&cfg, &path);
+        assert_eq!(cost().0, "custou cerca de US$ 3,00");
+
         // O total do Claude Code vale mais que a conta do leme, e não é «cerca de».
-        text = format!(
-            "{first}{first}{}\n",
-            json!({"type": "cost-state", "totalCostUSD": 3.5, "hasUnknownModelCost": false})
-        );
+        let full = json!({"type": "cost-state", "totalCostUSD": 3.5, "hasUnknownModelCost": false});
+        text += &format!("{full}\n");
         std::fs::write(&main, &text).unwrap();
         count(&cfg, &path);
         assert_eq!(cost(), ("custou US$ 3,50".into(), 2, Some(3.5)));

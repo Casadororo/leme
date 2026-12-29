@@ -513,9 +513,9 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   pesquisa roda, a caixa dela leva o que você escreve a ela; a do trabalho é uma conversa com ele, em
   qualquer estado (abaixo).
 - **O custo de cada trabalho** fica no fim da ficha dele e entra na soma do `/custo`. Quando o Claude Code já gravou o
-  total da sessão, é esse número; até lá (ele grava quando a sessão fecha, o que pode levar uma hora), o leme soma o
-  uso de cada resposta pelos preços publicados pela Anthropic e diz «cerca de», que costuma ficar um pouco abaixo do
-  total. Sem o preço do modelo, mostra os tokens. Trabalhos antigos podem ficar sem custo.
+  total da sessão, é esse número; até lá (ele grava quando a sessão fecha, o que pode levar uma hora), ou quando o
+  total gravado cobre só parte da conversa, o leme soma o uso de cada resposta pelos preços publicados pela Anthropic
+  e diz «cerca de». Sem o preço do modelo, mostra os tokens. Trabalhos antigos podem ficar sem custo.
 
 ![Uma pesquisa rodando na barra: o título, o que ela faz agora, os três passos com o de agora em destaque e a fonte que já leu](docs/pesquisa-rodando.png)
 
