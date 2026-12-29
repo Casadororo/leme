@@ -37,12 +37,17 @@ test('a barra: só o que o leme começou, o estado, a ficha, o /tarefas e o «pa
     await job.getByRole('button', { name: 'parar' }).click()
     await is(job, 'parado')
     await expect(page.locator('.nota').filter({ hasText: 'parei «listar a raiz»' })).toBeVisible()
+    // O clique não é uma mensagem: nenhuma bolha com o comando. O digitado (`/tarefas`) continua.
+    await expect(page.locator('.mine').filter({ hasText: '/parar' })).toHaveCount(0)
+    await expect(page.locator('.mine').filter({ hasText: '/tarefas' })).toHaveCount(1)
     await expect(job.getByRole('button', { name: 'parar' })).toHaveCount(0)
     await expect(side.locator('h3')).toHaveText(['Hoje 1'])
 
     // Recarregada, a interface recebe do núcleo a última lista, sem esperar a próxima leitura.
     await page.reload()
     await is(row(page, 'trabalho'), 'parado')
+    await expect(page.locator('.nota').filter({ hasText: 'parei «listar a raiz»' })).toBeVisible()
+    await expect(page.locator('.mine').filter({ hasText: '/parar' })).toHaveCount(0)
     const body = await page.locator('body').innerText()
     expect(body).not.toMatch(/d0c0|sessão|Claude Code|claude stop|background|worktree|agente/i)
   } finally {

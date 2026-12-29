@@ -72,6 +72,11 @@ test('o /fundo roda fora da conversa: a conversa segue, a pesquisa fica pronta c
     await expect(main.locator('.nota').filter({ hasText: /^pedi para a pesquisa «.*» parar: ela devolve o que tinha$/ })).toBeVisible()
     await is(task.first(), 'parado')
     await is(task.last(), 'pronto')
+    await expect(main.locator('.mine').filter({ hasText: '/parar' })).toHaveCount(0)
+    // Pelo botão «A fundo», a bolha traz a pergunta dele, sem o comando que o botão escreve.
+    await page.getByRole('button', { name: 'A fundo' }).click()
+    await say(page, 'e o estorno, duplica?')
+    await expect(main.locator('.mine').last()).toHaveText('e o estorno, duplica?')
   } finally {
     await close()
   }

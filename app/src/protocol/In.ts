@@ -18,7 +18,12 @@ id?: string,
  * O trabalho ou a pesquisa da ficha (`Open`) a que a linha vai, em qualquer estado, sem trocar a
  * conversa. É sempre texto para ele: nem comando, nem `@frente`, nem decisão de cartão.
  */
-task?: string, } | { "t": "open", id: string | null, } | { "t": "dismiss", id: string, } | { "t": "again", id: string, } | { "t": "online", on: boolean, } | { "t": "image", id: string, } | { "t": "decide", id: number, choice: Choice, text?: string, 
+task?: string, 
+/**
+ * A linha é o comando que um botão manda por baixo: roda, mas o comando não é fala do operador e
+ * não vai à conversa. Do «A fundo» (`/fundo pergunta`), aparece só a pergunta.
+ */
+click?: boolean, } | { "t": "open", id: string | null, } | { "t": "dismiss", id: string, } | { "t": "again", id: string, } | { "t": "online", on: boolean, } | { "t": "image", id: string, } | { "t": "decide", id: number, choice: Choice, text?: string, 
 /**
  * O Enter na caixa vazia, com o cartão que a tela escolheu: vale o mesmo intervalo do Enter
  * logo depois de uma decisão.
