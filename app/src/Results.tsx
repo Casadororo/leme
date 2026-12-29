@@ -20,6 +20,13 @@ type Acts = Pick<Does, 'send' | 'answer' | 'next' | 'dismiss'>
  * própria pergunta. */
 const lost = (t: Task) => (ended(t) || t.state === ASKS ? undefined : t.told.find((m) => m.error))
 
+/** Parada em parte, sem «Deixar como está» neste fim: há o que escolher, no resultado e na ficha. Se ela rodar de novo e
+ * parar outra vez em parte, a escolha volta. */
+export const undecided = (t: Task) => look(t) === 'parte' && !(t.left !== null && t.left === t.ended_at)
+
+/** A mensagem dele que ainda vai à tarefa: até ela chegar, nada mais se escolhe. */
+export const onItsWay = (t?: Task) => t?.told.filter((m) => !m.error).at(-1)
+
 /** O resultado de uma tarefa, e, quando a conversa segue, uma linha, que o clique abre. */
 export function Block({ t, opened, does, last }: { t: Task; opened: string | null; does: Acts; /** É a última coisa da conversa. */ last: boolean }) {
   const open = does.send
@@ -29,19 +36,10 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
   const setOn = (v: boolean) => setMine({ end: t.ended_at, on: v })
   const moves = useContext(Moves)
   const part = look(t) === 'parte'
-  // Deixado como está neste fim: se ele rodar de novo e parar outra vez em parte, a escolha volta.
-  const left = part && t.left !== null && t.left === t.ended_at
-  const asks = part && !left
+  const asks = undecided(t)
+  const left = part && !asks
   const more = useSaid(`${t.id} ${t.ended_at}`, t, asks, does.answer)
   const going = asks && (more.sent || more.going)
-  // A etapa clicada: abrir o trabalho leva alguns segundos, e o botão não se clica de novo nesse meio. Se não
-  // começou (a conversa diz por quê), ele volta.
-  const [starting, setStarting] = useState<string>()
-  useEffect(() => {
-    if (!starting) return
-    const wait = setTimeout(() => setStarting(undefined), NO_NEWS)
-    return () => clearTimeout(wait)
-  }, [starting])
   const id = `bloco-${t.id}`
   if (!ended(t)) {
     const m = lost(t)
@@ -101,17 +99,7 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
                 {t.rest_label ?? 'Pedir o que falta'}
               </button>
             )}
-            {/* O texto da etapa vai inteiro no botão: o clique sobre o que se leu é a ordem. */}
-            {t.next_note && <span className="dim antes">{t.next_note}</span>}
-            {t.next && (
-              <button
-                className={t.rest ? 'etapa' : 'primary'}
-                disabled={starting === t.next}
-                onClick={() => does.next(t.id, t.next!) && (setStarting(t.next!), moves())}
-              >
-                {`Começar a próxima: ${t.next}`}
-              </button>
-            )}
+            <NextStage t={t} next={does.next} className={t.rest ? 'etapa' : 'primary'} />
             <button onClick={() => does.dismiss(t.id) && (setOn(false), moves())}>Deixar como está</button>
           </>
         )}
@@ -127,6 +115,30 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
         )}
       </div>
     </section>
+  )
+}
+
+/** A próxima etapa de um trabalho que acabou em parte, com o que o clique leva: no resultado e na ficha. */
+export function NextStage({ t, next, className }: { t: Task; next: Does['next']; className: string }) {
+  const moves = useContext(Moves)
+  // A etapa clicada: abrir o trabalho leva alguns segundos, e o botão não se clica de novo nesse meio. Se não
+  // começou (a conversa diz por quê), ele volta.
+  const [starting, setStarting] = useState<string>()
+  useEffect(() => {
+    if (!starting) return
+    const wait = setTimeout(() => setStarting(undefined), NO_NEWS)
+    return () => clearTimeout(wait)
+  }, [starting])
+  return (
+    <>
+      {/* O texto da etapa vai inteiro no botão: o clique sobre o que se leu é a ordem. */}
+      {t.next_note && <span className="dim antes">{t.next_note}</span>}
+      {t.next && (
+        <button className={className} disabled={starting === t.next} onClick={() => next(t.id, t.next!) && (setStarting(t.next!), moves())}>
+          {`Começar a próxima: ${t.next}`}
+        </button>
+      )}
+    </>
   )
 }
 
@@ -171,7 +183,7 @@ function useSaid(key: string, t: Task | undefined, open: boolean, answer: Does['
   const sent = answered.get(key)
   const lost = t?.told.filter((m) => m.error).at(-1)
   // Na fila do núcleo, ou a caminho: vai chegar, demore o que demorar, e outra iria junto com ela.
-  const going = t?.told.filter((m) => !m.error).at(-1)
+  const going = onItsWay(t)
   useEffect(() => {
     if (!sent || !open || going) return
     const again = () => {
