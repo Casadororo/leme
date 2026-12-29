@@ -1051,7 +1051,7 @@ já a traz com as mesmas palavras. O leme não abre um turno próprio quando um 
 cérebro junto da mensagem seguinte. A exceção é o pedido com um passo depois («e depois me propõe a resposta no Slack»):
 o cérebro passa em `comecar_trabalho` as palavras literais dele (`depois`), o núcleo confere que estão na mensagem e as
 guarda na tarefa (`Task::depois`). Pronto o trabalho, e os outros que a mesma mensagem abriu, o leme abre um turno do
-mesmo pedido com essas palavras e o resultado, pelo caminho da volta da análise. Parado, com falha, em parte ou
+mesmo pedido com essas palavras e o resultado, pelo caminho da volta da análise. No arquivo do turno, a palavra do operador é só o passo: a mensagem antiga não vale de novo como ordem. Parado, com falha, em parte ou
 perguntando, o passo espera; a barra diz «A seguir: …» e o resultado, «Ficou esperando: …». Numa sequência de etapas,
 ele vai com a última. `dizer_ao_trabalho` com `depois` o acrescenta a um trabalho que já roda, ou o tira (vazio).
 Quando a conversa segue, o resultado vira uma linha

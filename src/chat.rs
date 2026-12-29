@@ -1049,6 +1049,8 @@ struct Back {
     text: String,
     /// O passo dela, com o custo; nulo se ela não respondeu.
     step: Value,
+    /// A palavra do operador no turno (`come_back`).
+    said: Option<String>,
 }
 
 /// Um turno que terminou na thread dele: o cérebro volta ao pool e o resto acontece no motor
@@ -1328,15 +1330,6 @@ fn probe_every(off: i64, rare: bool) -> Duration {
 }
 
 /// Quem responde com a análise é este leme, e não outro que está aberto.
-/// Os outros trabalhos que a mesma mensagem abriu.
-fn siblings(cfg: &Config, t: &tasks::Task) -> Vec<tasks::Saved> {
-    let mut all = tasks::all(cfg);
-    all.retain(|o| {
-        o.task.kind == "trabalho" && o.task.id != t.id && t.from.is_some() && o.task.from == t.from
-    });
-    all
-}
-
 fn ours(s: &tasks::Saved) -> bool {
     let me = std::process::id();
     s.nucleo.is_none_or(|p| p == me || !tasks::alive(p, "leme"))
@@ -2476,13 +2469,22 @@ impl<'a> Chat<'a> {
                 r.n,
                 context::cut(&r.text, 400),
             );
-            self.come_back(&s.task.id, ws, r, text, step);
+            self.come_back(&s.task.id, ws, r, text, step, None);
         }
         Ok(())
     }
 
     /// A volta da tarefa `task` na fila, como um turno do pedido `r`, com `text` no lugar da mensagem.
-    fn come_back(&mut self, task: &str, ws: &str, r: requests::Request, text: String, step: Value) {
+    /// `said`: o que vale como palavra do operador no turno, se não é a mensagem inteira.
+    fn come_back(
+        &mut self,
+        task: &str,
+        ws: &str,
+        r: requests::Request,
+        text: String,
+        step: Value,
+        said: Option<String>,
+    ) {
         self.recorded.insert(format!("volta {task}"));
         self.queue.push_back(Waiting {
             n: r.n,
@@ -2501,6 +2503,7 @@ impl<'a> Chat<'a> {
                 task: task.to_string(),
                 text,
                 step,
+                said,
             }),
             joins: None,
         });
@@ -2512,15 +2515,18 @@ impl<'a> Chat<'a> {
     /// o passo espera ele acabar de verdade.
     fn after_job(&mut self, s: &tasks::Saved) -> Res<()> {
         let (cfg, t) = (self.cfg, &s.task);
-        let (Some(step), Some(ws), "pronto") = (&t.depois, &t.ws, t.state.as_str()) else {
+        let (Some(_), Some(ws), "pronto") = (&t.depois, &t.ws, t.state.as_str()) else {
             return Ok(());
         };
         if self.recorded.contains(&format!("volta {}", t.id)) || !ours(s) {
             return Ok(());
         }
         // De um pedido que abriu mais de um, o passo espera todos.
-        let siblings = siblings(cfg, t);
-        if siblings.iter().any(|o| o.task.ended_at.is_none()) {
+        let siblings = tasks::siblings(cfg, t);
+        let waits = |o: &tasks::Task| o.state != "pronto" && o.left.is_none();
+        // E um só o leva, o de menor id entre os que o têm: senão cada um abriria o seu turno.
+        let first = |o: &tasks::Task| o.depois.is_some() && o.state == "pronto" && o.id < t.id;
+        if siblings.iter().any(|o| waits(&o.task) || first(&o.task)) {
             return Ok(());
         }
         let asked = match &t.from {
@@ -2546,6 +2552,17 @@ impl<'a> Chat<'a> {
         })?;
         if !mine {
             return Ok(());
+        }
+        // Os passos diferentes dos que a mesma mensagem abriu vão juntos.
+        let mut steps: Vec<&str> = (std::iter::once(t).chain(siblings.iter().map(|o| &o.task)))
+            .filter_map(|t| t.depois.as_deref())
+            .collect();
+        steps.sort_unstable();
+        steps.dedup();
+        let step = steps.join("\n");
+        // O leme fechou no meio da ida anterior: o turno confere o que já foi feito (`HALFWAY`).
+        if s.idas_depois > 0 {
+            self.recorded.insert(format!("refaz {}", t.id));
         }
         let brought: Vec<String> = std::iter::once(t)
             .chain(siblings.iter().map(|o| &o.task))
@@ -2577,7 +2594,9 @@ impl<'a> Chat<'a> {
             context::cut(&r.text, 400),
             brought.join("\n\n")
         );
-        self.come_back(&t.id, ws, r, text, Value::Null);
+        // No arquivo do turno, a palavra do operador é só o passo: a mensagem antiga, inteira, não vale de
+        // novo como ordem de parar, agendar nem guardar.
+        self.come_back(&t.id, ws, r, text, Value::Null, Some(step));
         Ok(())
     }
 
@@ -2587,7 +2606,7 @@ impl<'a> Chat<'a> {
         let task = tasks::load(&path)?.task;
         // O passo de depois foi um só para os trabalhos do mesmo pedido.
         if task.depois.is_some() {
-            for o in siblings(self.cfg, &task) {
+            for o in tasks::siblings(self.cfg, &task) {
                 tasks::edit(&tasks::path(self.cfg, &o.task.id), |s| {
                     s.task.depois = None;
                     Ok(())
@@ -2638,13 +2657,20 @@ impl<'a> Chat<'a> {
             self.unspent(&id)?;
         }
         let s = tasks::load(&tasks::path(self.cfg, &id))?;
-        if s.espera.map_or(s.idas_depois, |w| w.idas) >= requests::RETRIES {
+        if s.espera.as_ref().map_or(s.idas_depois, |w| w.idas) >= requests::RETRIES {
             return self.gave_up(&s.task);
         }
         self.recorded.insert(format!("refaz {id}"));
         self.held.push(id);
-        let kept = "guardei o que a análise trouxe: respondo com ela depois da sua próxima mensagem que \
-                    der certo";
+        let kept = match s.espera {
+            Some(_) => {
+                "guardei o que a análise trouxe: respondo com ela depois da sua próxima mensagem que \
+                 der certo"
+            }
+            None => {
+                "guardei o que você pediu para depois: faço depois da sua próxima mensagem que der certo"
+            }
+        };
         self.note(Level::Warn, kept.to_string());
         Ok(())
     }
@@ -3126,7 +3152,8 @@ impl<'a> Chat<'a> {
             .map(|r| r.before))
         .fold(before, i64::min);
         let file = actions::turn_file(cfg, &slot);
-        actions::open_at(&file, &ws, &body, &session, kept)?;
+        let his = back.as_ref().and_then(|b| b.said.as_deref());
+        actions::open_at(&file, &ws, his.unwrap_or(&body), &session, kept)?;
         // A volta de uma análise é da mensagem que a pediu, se se sabe qual; o pedido reencontrado pelas
         // palavras (`asked_with`) pode ser outro.
         let asker = match &back {
@@ -11360,7 +11387,8 @@ pub mod tests {
                 return contaminated;
             }
         };
-        let step = "depois me propõe uma mensagem";
+        // `DEMORA` segura o `claude` de mentira, para o turno ser lido no meio.
+        let step = "depois me propõe uma mensagem DEMORA";
         itx.send(line(&format!("sobe um agente para olhar o lote e {step}")))
             .unwrap();
         done();
@@ -11387,11 +11415,27 @@ pub mod tests {
             tasks::save(&tasks::path(&cfg, id), &s).unwrap();
         };
         let kept = |id: &str| tasks::load(&tasks::path(&cfg, id)).unwrap().task.depois;
+        // Dois da mesma mensagem: o pronto espera o parado.
         job("trabalho:1", "parado");
+        job("trabalho:2", "pronto");
         itx.send(line("e que dia é hoje?")).unwrap();
         done();
-        assert_eq!(kept("trabalho:1").as_deref(), Some(step), "parado, espera");
+        assert_eq!(
+            kept("trabalho:2").as_deref(),
+            Some(step),
+            "o outro parado, espera"
+        );
         job("trabalho:1", "pronto");
+        let turn = (0..500)
+            .find_map(|_| {
+                std::thread::sleep(Duration::from_millis(10));
+                actions::read_at(&actions::turn_file(&cfg, "geral")).filter(|t| t["volta"] == true)
+            })
+            .expect("o turno do passo");
+        assert_eq!(
+            turn["pedido"], step,
+            "a mensagem antiga não vale de novo como ordem"
+        );
         assert!(done(), "o resultado do trabalho é texto não conferido");
         itx.send(line("obrigado")).unwrap();
         done();
@@ -11399,12 +11443,12 @@ pub mod tests {
         let prompts: Vec<String> = all.unwrap().lines().map(String::from).collect();
         assert_eq!(prompts.len(), 4, "{prompts:#?}");
         for want in [
-            "o que fazer depois: «depois me propõe uma mensagem»",
+            "o que fazer depois: «depois me propõe uma mensagem DEMORA»",
             "o lote parou na linha 7",
         ] {
             assert!(prompts[2].contains(want), "{want}: {}", prompts[2]);
         }
-        assert_eq!(kept("trabalho:1"), None);
+        assert_eq!((kept("trabalho:1"), kept("trabalho:2")), (None, None));
         itx.send(In::Quit).unwrap();
         engine.join().unwrap().unwrap();
         let _ = std::fs::remove_dir_all(&cfg.data_dir);

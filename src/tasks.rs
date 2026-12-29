@@ -636,8 +636,12 @@ pub fn tell_with(cfg: &Config, id: &str, text: &str, pics: &str) -> Res<String> 
 pub fn leave(cfg: &Config, id: &str) -> Res<()> {
     let (path, _) = by_id(cfg, id)?;
     edit(&path, |s| {
-        if s.task.kind == "trabalho" && s.task.state == OPEN {
-            s.task.left = s.task.ended_at;
+        if s.task.kind == "trabalho" {
+            if s.task.state == OPEN {
+                s.task.left = s.task.ended_at;
+            }
+            // Deixado como está, o passo de depois não vem.
+            s.task.depois = None;
         }
         Ok(())
     })?;
@@ -1401,6 +1405,15 @@ pub fn jobs_line(cfg: &Config) -> String {
     }
 }
 
+/// Os outros trabalhos que a mesma mensagem abriu.
+pub fn siblings(cfg: &Config, t: &Task) -> Vec<Saved> {
+    let mut all = all(cfg);
+    all.retain(|o| {
+        o.task.kind == "trabalho" && o.task.id != t.id && t.from.is_some() && o.task.from == t.from
+    });
+    all
+}
+
 /// O passo de depois de um trabalho, posto, trocado ou (vazio) tirado pela conversa (`dizer_ao_trabalho`).
 /// Só com as palavras do operador; tirar não precisa delas, que nada passa a acontecer.
 pub fn later(cfg: &Config, turn: &serde_json::Value, id: &str, words: &str) -> Res<String> {
@@ -1411,20 +1424,32 @@ pub fn later(cfg: &Config, turn: &serde_json::Value, id: &str, words: &str) -> R
             "o passo de depois é do operador: passe em depois as palavras dele, literais".into(),
         );
     }
-    edit(&path, |s| {
-        if s.task.kind != "trabalho" {
-            return Err("só um trabalho tem passo de depois".into());
-        }
-        if words.is_empty() {
+    let task = load(&path)?.task;
+    if task.kind != "trabalho" {
+        return Err("só um trabalho tem passo de depois".into());
+    }
+    // Pronto e ainda com o passo, ele espera os outros da mesma mensagem, e dá para trocar.
+    if !words.is_empty() && task.state == "pronto" && task.depois.is_none() {
+        return Err("esse trabalho já acabou: faça o passo agora".into());
+    }
+    let words = crate::actions::plain_text(words)?;
+    // O passo é um só para os trabalhos da mesma mensagem: nos outros ele sai.
+    for o in siblings(cfg, &task) {
+        edit(&self::path(cfg, &o.task.id), |s| {
             s.task.depois = None;
-            return Ok("O passo de depois saiu: nada volta sozinho.".into());
-        }
-        if s.task.state == "pronto" {
-            return Err("esse trabalho já acabou: faça o passo agora".into());
-        }
-        s.task.depois = Some(crate::actions::plain_text(words)?.to_string());
+            Ok(())
+        })?;
+    }
+    edit(&path, |s| {
+        s.task.depois = Some(words.to_string()).filter(|w| !w.is_empty());
         s.idas_depois = 0;
-        Ok("Guardado: quando ele terminar, o leme volta a isso.".into())
+        Ok(())
+    })?;
+    const ONLY: &str =
+        "Nada foi ao trabalho: se a mensagem também o corrige, chame de novo sem depois.";
+    Ok(match words.is_empty() {
+        true => format!("O passo de depois saiu: nada volta sozinho. {ONLY}"),
+        false => format!("Guardado: quando ele terminar, o leme volta a isso. {ONLY}"),
     })
 }
 

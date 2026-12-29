@@ -44,9 +44,9 @@ export async function afterStep(demo: string, row: Locator) {
   // O núcleo grava o mesmo arquivo: grave de novo até a barra mostrar.
   await expect(async () => {
     const task = JSON.parse(fs.readFileSync(file, 'utf8'))
-    task.depois = 'depois me propõe uma mensagem para o Slack'
+    task.depois = 'depois me propõe o resumo'
     fs.writeFileSync(file, JSON.stringify(task))
-    await expect(row).toContainText('A seguir: «depois me propõe uma mensagem', { timeout: 2_000 })
+    await expect(row).toContainText('A seguir: «depois me propõe o resumo', { timeout: 2_000 })
   }).toPass()
 }
 

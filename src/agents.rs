@@ -5216,8 +5216,11 @@ mod tests {
         assert!(cards().is_empty());
         assert!(start_released(&cfg, &db, &left).is_err());
         assert!(!crate::trust::released(&cfg, &db, &repo).unwrap());
+        // «Deixar como está» também larga o passo de depois; o teste o repõe para seguir.
         tasks::edit(&tasks::path(&cfg, &id), |s| {
+            assert_eq!(s.task.depois, None);
             s.task.left = None;
+            s.task.depois = Some("depois me avisa no Slack".into());
             Ok(())
         })
         .unwrap();

@@ -52,7 +52,7 @@ test('o trabalho com um passo para depois: a barra diz o que vem, e, parado, o p
     await afterStep(demo, jobs)
     await openRow(jobs)
     await page.getByTestId('ficha').getByRole('button', { name: /^parar/i }).click()
-    await expect(page.locator('[data-testid^="bloco-trabalho:"]')).toContainText('Ficou esperando: «depois me propõe uma mensagem', { timeout: 20_000 })
+    await expect(page.locator('[data-testid^="bloco-trabalho:"]')).toContainText('Ficou esperando: «depois me propõe o resumo', { timeout: 20_000 })
   } finally {
     await close()
   }
