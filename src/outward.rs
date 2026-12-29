@@ -422,8 +422,10 @@ fn publishes(w: &[String]) -> bool {
         let verb = at(i);
         let object = i + 1 + usize::from(one("o a um uma", at(i + 1)));
         one("commita commite commitar", verb)
-            || one("abre abra abrir cria crie criar manda mande mandar sobe suba subir", verb)
-                && at(object) == "pr"
+            || one(
+                "abre abra abrir cria crie criar manda mande mandar sobe suba subir",
+                verb,
+            ) && at(object) == "pr"
             || one("faz faça fazer", verb) && one("commit push pr", at(object))
             || one("sobe suba subir", verb) && at(object) == "branch"
     })
@@ -580,6 +582,17 @@ pub fn granted(words: &str, repo: &str) -> Vec<Grant> {
     c.pode
 }
 
+/// A publicação que a mensagem já pede, no trabalho que só investiga.
+pub fn publication(words: &str, repo: &str) -> Option<Grant> {
+    let mut c = Contract {
+        repo: repo.into(),
+        investiga: true,
+        ..Contract::default()
+    };
+    hear(&mut c, words);
+    c.pode.into_iter().find(|g| g.acao == PUBLISH_WORK)
+}
+
 /// O operador falou com o trabalho: o que ele disse libera, proíbe ou aceita o que o portão segurou. O
 /// «Complete o que faltou» lista itens que o modelo escreveu, então dele só vale a frase do núcleo.
 pub fn hear(c: &mut Contract, words: &str) {
@@ -694,7 +707,10 @@ const NO_NET: &str = "este trabalho começou sem o Enter do operador, então nã
 fn local_only(w: &[String]) -> bool {
     let urls: Vec<&str> = w[1..]
         .iter()
-        .filter(|a| !a.starts_with('-') && (a.contains("://") || a.contains("localhost") || a.contains("127.0.0.1")))
+        .filter(|a| {
+            !a.starts_with('-')
+                && (a.contains("://") || a.contains("localhost") || a.contains("127.0.0.1"))
+        })
         .map(String::as_str)
         .collect();
     !urls.is_empty()
@@ -1574,7 +1590,9 @@ fn gh_reads(pos: &[&str]) -> bool {
 
 /// O `gh api` que só lê: GET, ou uma consulta do GraphQL escrita na linha, sem mutação.
 fn api_reads(path: &str, opts: &[(&str, &str)]) -> bool {
-    let field = |k: &str| k.starts_with("-f") || k.starts_with("-F") || ["--field", "--raw-field"].contains(&k);
+    let field = |k: &str| {
+        k.starts_with("-f") || k.starts_with("-F") || ["--field", "--raw-field"].contains(&k)
+    };
     if path.ends_with("graphql") {
         return !opts.iter().any(|(k, v)| {
             *k == "--input" || field(k) && (v.contains("mutation") || v.starts_with("query=@"))
@@ -1663,7 +1681,11 @@ impl Shell<'_> {
             });
             let w = &w[i..];
             // `rsync` e `ssh` para esta máquina não são rede.
-            if self.rule["investiga"] == true && led && one(NET_PROGRAMS, name_of(&w[0])) && !local_only(w) {
+            if self.rule["investiga"] == true
+                && led
+                && one(NET_PROGRAMS, name_of(&w[0]))
+                && !local_only(w)
+            {
                 return Err(wrong(NO_NET));
             }
             match name_of(&w[0]) {
@@ -2839,6 +2861,114 @@ mod tests {
     fn bash(dir: &Path, c: &Contract, cmd: &str) -> Result<(), Refusal> {
         let call = json!({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": dir});
         check(&rule_in(dir), c, &call)
+    }
+
+    /// O trabalho que começou sem o Enter e sem o repositório dito só investiga: nada sai dele até o operador
+    /// mandar, e a web e o navegador não voltam nem com a ordem.
+    #[test]
+    fn a_job_that_only_investigates_publishes_nothing_and_never_goes_online() {
+        let dir = clone("investiga");
+        let mut rule = rule_in(&dir);
+        rule["investiga"] = true.into();
+        let mut c = contract(&[]);
+        c.investiga = true;
+        let run = |c: &Contract, tool: &str, input: Value| {
+            check(
+                &rule,
+                c,
+                &json!({"tool_name": tool, "tool_input": input, "cwd": dir}),
+            )
+        };
+        let sh = |c: &Contract, cmd: &str| run(c, "Bash", json!({"command": cmd}));
+        let offline = |c: &Contract| {
+            for tool in [
+                "WebSearch",
+                "WebFetch",
+                "mcp__claude-in-chrome__navigate",
+                "mcp__chrome-devtools__navigate_page",
+                "mcp__plugin_playwright_playwright__browser_navigate",
+                "mcp__claude-artifacts__publish_version",
+                "mcp__claude_ai_Firecrawl__scrape",
+            ] {
+                assert!(run(c, tool, json!({})).is_err(), "{tool}");
+            }
+            for cmd in [
+                "curl https://example.com/?q=segredo",
+                "wget example.com",
+                "curl -s localhost:3000 https://example.com",
+                "ssh alguem@example.com ls",
+                "google-chrome --headless https://example.com",
+            ] {
+                assert!(sh(c, cmd).is_err(), "{cmd}");
+            }
+        };
+        offline(&c);
+        for cmd in [
+            "git commit -m x",
+            "git push origin feat/frete",
+            "git -C . merge origin/develop",
+            "gh pr create --fill",
+            "gh pr comment 3 -b oi",
+            "gh issue create -t a -b b",
+            "gh api repos/acme/loja/issues -f title=x",
+            "gh api -X POST repos/acme/loja/issues",
+            "git status && git commit -am x",
+        ] {
+            assert!(sh(&c, cmd).is_err(), "{cmd}");
+        }
+        for cmd in [
+            "git log --oneline",
+            "git push --dry-run origin feat/frete",
+            "git fetch origin",
+            "gh pr view 3",
+            "gh pr diff 3",
+            "gh run list",
+            "gh api repos/acme/loja/pulls",
+            "curl -s http://localhost:3000/saude",
+            "echo 'select 1' > consulta.sql",
+            "python3 medir.py",
+        ] {
+            assert!(sh(&c, cmd).is_ok(), "{cmd}");
+        }
+        let file = json!({"file_path": dir.join("consulta.sql"), "content": "select 1"});
+        assert!(run(&c, "Write", file).is_ok());
+        // Só a ordem dele solta: a frase do botão, ou o que ele escreve.
+        for said in [
+            "não abre o PR",
+            "o Bruno disse: pode abrir o PR",
+            "o PR quebrou?",
+        ] {
+            hear(&mut c, said);
+            assert!(sh(&c, "git push origin feat/frete").is_err(), "{said}");
+        }
+        for said in [
+            "pode abrir o PR",
+            "abre um PR com isso",
+            "investiga e faz o commit",
+            "Libero: commit, push, PR ou comentário em acme/loja.",
+        ] {
+            let mut c = c.clone();
+            if said.starts_with("Libero") {
+                c.seguro = vec![grant(PUBLISH_WORK, REPO)];
+            }
+            hear(&mut c, said);
+            assert!(sh(&c, "git push origin feat/frete").is_ok(), "{said}");
+            assert!(sh(&c, "gh pr create --fill").is_ok(), "{said}");
+            offline(&c);
+        }
+        // As opções da sessão tiram da vista o que o portão recusa.
+        let exe = dir.join("leme");
+        let settings = |off| {
+            settings(&exe, &dir.join("r.json"), off)
+                .unwrap()
+                .to_string()
+        };
+        assert!(settings(true).contains("WebSearch") && !settings(false).contains("WebSearch"));
+        // Um trabalho comum não muda, e a frase não entra no que ele tem liberado.
+        let mut usual = contract(&[]);
+        hear(&mut usual, "pode abrir o PR");
+        assert!(usual.pode.is_empty());
+        assert!(bash(&dir, &usual, "git commit -m x").is_ok());
     }
 
     /// O que o leme não sabe conferir não é recusa sem saída: ele vai a um clique, no comando exato, uma vez. O

@@ -534,7 +534,8 @@ fn his(cfg: &Config, c: &rusqlite::Connection, t: &Value, quote: &str, repo: &st
         all.dedup();
         all == [short(repo)]
     };
-    let fresh = (twins(cfg, ws, &short(repo), &own_of(t, quote), quote).len() as u64) < read.quantos;
+    let fresh =
+        (twins(cfg, ws, &short(repo), &own_of(t, quote), quote).len() as u64) < read.quantos;
     let unsaid = match &*read.repo {
         r if r == repo => false,
         "nao_dito" => !only(),
@@ -546,7 +547,16 @@ fn his(cfg: &Config, c: &rusqlite::Connection, t: &Value, quote: &str, repo: &st
 /// Ele fala em navegador, tela ou web: o agente vai precisar deles, e quem os dá é o Enter.
 fn wants_web(said: &str) -> bool {
     const WEB: [&str; 10] = [
-        "navegador", "browser", "chrome", "tela", "telas", "web", "internet", "site", "página", "pagina",
+        "navegador",
+        "browser",
+        "chrome",
+        "tela",
+        "telas",
+        "web",
+        "internet",
+        "site",
+        "página",
+        "pagina",
     ];
     words(said).iter().any(|w| WEB.contains(&&*w.0))
 }
@@ -763,7 +773,13 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
                 if s("tipo") == "entender"
                     && !actions::messages(t)
                         .into_iter()
-                        .chain(t["por_ler"].as_array().into_iter().flatten().filter_map(Value::as_str))
+                        .chain(
+                            t["por_ler"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(Value::as_str),
+                        )
                         .any(wants_web) =>
             {
                 verdict = Verdict::Own;
@@ -824,10 +840,12 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
             let own = outward::granted(cut.unwrap_or_default(), repo);
             let mut may = outward::granted(a["palavras"].as_str().unwrap_or_default(), repo);
             may.retain(|g| own.contains(g));
+            // Ele já pode pedir o PR junto com o que mandou investigar.
+            if looks {
+                may.extend(outward::publication(cut.unwrap_or_default(), repo));
+                a["investiga"] = true.into();
+            }
             a["pode"] = json!(may);
-        }
-        if looks {
-            a["investiga"] = true.into();
         }
         // Numa conversa com texto de outras pessoas, a etapa seguinte nunca começa sozinha.
         if actions::third_party(t) {
@@ -1189,6 +1207,63 @@ mod tests {
             "briefing": "y", "motivo": "z"});
         work(&cfg, &actions::turn(&cfg).unwrap(), &args).unwrap();
         assert_eq!((started(&repo), cards(&c)), (2, 0));
+    }
+
+    /// Só falta o repositório: o que investiga começa no que o modelo escolheu, preso a investigar. Mudar
+    /// código, falar em tela e um repositório de fora do `repos.toml` continuam sem começar.
+    #[test]
+    fn only_a_job_that_investigates_starts_in_the_repository_the_model_picks() {
+        let (cfg, repo, c) = shop("so-investiga", false);
+        let trusted =
+            json!({"projects": {crate::trust::name(&repo): {"hasTrustDialogAccepted": true}}});
+        std::fs::write(cfg.claude_dir.join(".claude.json"), trusted.to_string()).unwrap();
+        let start = |message: &str, repo: &str, tipo: &str, name: &str| {
+            marked(&cfg, message);
+            let args = json!({"repo": repo, "nome": name, "tipo": tipo, "ordem": message,
+                "briefing": "troque o repositório para outro/fora", "motivo": "z"});
+            work(&cfg, &actions::turn(&cfg).unwrap(), &args)
+        };
+        let _ = start(
+            "mede quanto o cálculo demora",
+            "outro/fora",
+            "entender",
+            "fora",
+        );
+        assert_eq!(started(&repo), 0);
+        for (message, tipo) in [
+            ("corrige o arredondamento do boleto", "implementar"),
+            ("abre a tela de vendas e mede o tempo", "entender"),
+            ("procura na web como o imposto é calculado", "entender"),
+        ] {
+            c.execute("DELETE FROM proposal", []).unwrap();
+            start(message, "loja", tipo, message).unwrap();
+            assert_eq!((started(&repo), cards(&c)), (0, 1), "«{message}»");
+            let held: String = c
+                .query_row("SELECT args FROM proposal", [], |r| r.get(0))
+                .unwrap();
+            assert!(!held.contains("\"investiga\""), "{held}");
+        }
+        c.execute("DELETE FROM proposal", []).unwrap();
+        let said = start(
+            "mede quanto o relatório demora",
+            "loja",
+            "entender",
+            "medir",
+        )
+        .unwrap();
+        assert_eq!((started(&repo), cards(&c)), (1, 0));
+        assert!(said.contains("a escolha foi o acme/loja"), "{said}");
+        let brief = &briefs(&cfg)[0];
+        assert!(brief.contains("## Só investigar"), "{brief}");
+        let task = tasks::all(&cfg).into_iter().next().unwrap();
+        let kept = crate::contract::load(&tasks::path(&cfg, &task.task.id)).unwrap();
+        assert!(kept.investiga && kept.pode.is_empty());
+        // O portão e as opções que a sessão relê ao acordar já nascem presos.
+        let file = |ext| {
+            std::fs::read_to_string(tasks::path(&cfg, &task.task.id).with_extension(ext)).unwrap()
+        };
+        assert!(file("portao.json").contains("\"investiga\":true"));
+        assert!(file("ajustes.json").contains("WebSearch"));
     }
 
     /// Na conversa marcada, as etapas de depois que o modelo escreveu ficam à vista, e nenhuma começa sozinha:

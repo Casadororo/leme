@@ -1052,8 +1052,8 @@ pub fn briefing(cfg: &Config, c: &Connection, args: &Value, copy: Option<&str>) 
 }
 
 const ONLY_LOOKS: &str = "\n## Só investigar\n\nEste trabalho começou sem o Enter do operador: é para \
-     descobrir, medir e contar. O leme recusa commit, push, PR, comentário e qualquer escrita pelo `gh`, até ele \
-     mandar numa mensagem, e a web e o navegador o tempo todo. Escrever arquivos de trabalho (um SQL, uma tabela, \
+     descobrir, medir e contar. O leme recusa commit, push, PR, comentário e qualquer escrita pelo `gh`, sem a ordem \
+     dele (a do pedido acima vale, se ele a deu), e a web e o navegador o tempo todo. Escrever arquivos de trabalho (um SQL, uma tabela, \
      um rascunho da correção) pode. Se o que ele pediu precisa de algo disso, entregue o que dá e diga em `falta`, \
      sem perguntar.\n";
 

@@ -245,6 +245,12 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
   tendo proposto algo da mesma espécie volta ao modelo uma vez, na mesma gravação do banco, para ele dizer se é o mesmo
   pedido. A mensagem que completa ou corrige um pedido em andamento vai a quem o atende: quem diz isso é o modelo, e na
   dúvida ela se junta, porque agir duas vezes é pior do que demorar.
+- **Só falta o repositório, e é para investigar** (`order::his`, `Contract::investiga`): na conversa marcada, o
+  trabalho de tipo «entender» começa sem Enter no repositório que o modelo escolher entre os do `repos.toml`, com a
+  pasta já liberada, e a resposta diz qual foi. O resto da conferência continua: as palavras são dele, mandam, e a
+  leitura à parte confirma. Se a mensagem fala em navegador, tela ou web, é cartão, e com o Enter o trabalho tem os
+  dois. Ele nasce preso («As travas de um trabalho»). O tipo quem escolhe é o modelo: um pedido de mudar código
+  marcado como «entender» começa, mas não publica nada.
 - **Na conversa marcada** (`actions::third_party`), o texto que o modelo escreve pode ter saído do que outra
   pessoa escreveu. A análise não vira cartão: perde a web (abaixo, «Análise na pasta»). Um trabalho só começa
   sem Enter com a **ordem completa** dele (`order::his`); o resto vira cartão, e o operador lê o texto.
@@ -281,6 +287,15 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
 
 O que elas cobrem, as medidas e o que fica de fora estão em `docs/desenho.md`, «As travas de um trabalho».
 
+- **O trabalho que só investiga** (`Contract::investiga`, o que começou sem Enter e sem o repositório dito) tem duas
+  travas a mais, no portão:
+  - **Sem rede pelo modelo,** enquanto viver e também ao acordar: WebSearch, WebFetch, os conectores de navegador, de
+    busca na web e de página publicada, e `curl`, `wget`, `ssh`, um navegador e afins no terminal, a não ser para esta
+    máquina. As opções da sessão também os negam.
+  - **Sem publicar até ele mandar:** commit, push, merge local, PR, comentário e qualquer escrita pelo `gh` vão para a
+    lista do que o leme segurou. A frase do botão ou uma ordem dele («pode abrir o PR», «faz o commit») solta, e um
+    merge liberado também. A etapa seguinte, que começa pelo clique, não herda a trava.
+  - O que ela não vê: um script que abre um socket. É o mesmo limite das outras travas.
 - **O trabalho não faz sozinho** merge, escrita na branch principal, release, tag, deploy nem escrita por
   conector, e não lê segredo. Quem recusa é o portão, em toda chamada, também na dos subagentes e depois de acordar.
 - **A permissão nasce só das palavras do operador,** com a ação e o alvo, e quem a grava é o núcleo. O texto do
