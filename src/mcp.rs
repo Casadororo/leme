@@ -145,7 +145,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "comecar_trabalho",
-            "description": "Começa um trabalho de várias etapas na pasta de um repositório, que roda sozinho fora da conversa: código e PR, uma investigação longa, um lote. Nunca para ler ou pesquisar: isso você faz com as suas leituras (código, git, gh) ou com o aprofundar. O leme grava o briefing com o contexto da frente e as rotinas de trabalho, e o trabalho segue as regras do repositório. Só quando o operador pediu: passe em ordem as palavras dele neste turno, literais, ou as palavras com que ele aceitou a oferta que você fez no turno anterior, quaisquer que sejam; o trabalho começa na hora e aparece na barra, ou aparece um cartão que ele confirma com Enter. Um pedido dele que não começou (a pasta ainda fechada, uma falha de fora) fica guardado: quando ele disser que resolveu, chame de novo com as palavras dele, sem perguntar outra vez. Nunca peça a ele uma palavra certa nem explique regra de confirmação. Ideia sua nunca chama esta ferramenta: vai numa frase no fim da resposta. Se o trabalho precisar do operador, a pergunta aparece na barra e ele responde pela conversa da tarefa.",
+            "description": "Começa um trabalho de várias etapas na pasta de um repositório, que roda sozinho fora da conversa: código e PR, uma investigação longa, um lote. É o agente do operador: quando ele pede um agente, com qualquer palavra («sobe», «abre», «manda», «bota um agente», «em paralelo»), é esta, também para investigar, ler ou medir (tipo «entender»): uma sessão própria, que aparece na barra, em que ele entra para conversar e que segue enquanto ele faz outra coisa. Sem ele pedir agente nem trabalho, o que é só ler ou pesquisar você faz com as suas leituras (código, git, gh) ou com o aprofundar. O leme grava o briefing com o contexto da frente e as rotinas de trabalho, e o trabalho segue as regras do repositório. Só quando o operador pediu: passe em ordem as palavras dele neste turno, literais, ou as palavras com que ele aceitou a oferta que você fez no turno anterior, quaisquer que sejam; o trabalho começa na hora e aparece na barra, ou aparece um cartão que ele confirma com Enter. Um pedido dele que não começou (a pasta ainda fechada, uma falha de fora) fica guardado: quando ele disser que resolveu, chame de novo com as palavras dele, sem perguntar outra vez. Nunca peça a ele uma palavra certa nem explique regra de confirmação. Ideia sua nunca chama esta ferramenta: vai numa frase no fim da resposta. Se o trabalho precisar do operador, a pergunta aparece na barra e ele responde pela conversa da tarefa.",
             "inputSchema": {"type": "object", "properties": {
                 "repo": repos,
                 "nome": {"type": "string", "description": "nome curto do trabalho, como aparece na barra"},
@@ -222,7 +222,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "abrir_analise",
-            "description": "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela trabalha lá como o operador trabalharia, com as instruções, as regras, os procedimentos e os conectores daquela pasta; lê código e dados, roda comandos, testa localmente e itera. Use só quando o pedido exige rodar ou testar algo dentro de um repositório: rodar uma consulta no banco local, medir um relatório lento com dados, testar ajustes, montar um lote. Ela custa várias vezes um turno seu: ler código, diagnosticar e escrever uma consulta ou um texto pelas regras de lá, você faz aqui. Ela roda fora da conversa: a ferramenta volta na hora, e quando ela acaba o leme abre outro turno do mesmo pedido com o resultado, em que você responde ao operador na sua voz.  Não peça confirmação: só passe em ordem as palavras do operador neste turno. Mudar código para um PR continua sendo trabalho (comecar_trabalho).",
+            "description": "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela trabalha lá como o operador trabalharia, com as instruções, as regras, os procedimentos e os conectores daquela pasta; lê código e dados, roda comandos, testa localmente e itera. Use só quando o pedido exige rodar ou testar algo dentro de um repositório: rodar uma consulta no banco local, medir um relatório lento com dados, testar ajustes, montar um lote. Ela custa várias vezes um turno seu: ler código, diagnosticar e escrever uma consulta ou um texto pelas regras de lá, você faz aqui. Ela roda fora da conversa: a ferramenta volta na hora, e quando ela acaba o leme abre outro turno do mesmo pedido com o resultado, em que você responde ao operador na sua voz.  Não peça confirmação: só passe em ordem as palavras do operador neste turno. Mudar código para um PR continua sendo trabalho (comecar_trabalho). E uma análise não é um agente: quando ele pede um agente, é comecar_trabalho, também para investigar, ler ou medir (tipo «entender»).",
             "inputSchema": {"type": "object", "properties": {
                 "repositorio": repos,
                 "assunto": {"type": "string", "description": "o assunto em poucas palavras, como a barra mostra e o operador chama («relatório de rastreio lento»)"},
@@ -459,6 +459,27 @@ fn replaces(args: &Value) -> Res<Option<i64>> {
     }
 }
 
+/// A `ordem` de uma análise que fala em agente volta ao modelo, uma vez no turno: para o operador, agente é um
+/// trabalho. Não é trava: se o agente ali é o assunto, a mesma chamada passa. Sem trabalho em segundo plano
+/// (`agy`), não há o que oferecer.
+fn asked_for_agent(cfg: &Config, args: &Value) -> Res<()> {
+    let quote = args["ordem"].as_str().unwrap_or_default();
+    let named = ["agente", "agentes"]
+        .iter()
+        .any(|w| crate::order::quotes(quote, w));
+    if !named
+        || crate::agents::jobs_on(cfg).is_err()
+        || actions::require_turn(cfg)?["agente"].is_array()
+    {
+        return Ok(());
+    }
+    actions::push_turn(cfg, "agente", &true.into())?;
+    Err("nada foi para uma análise ainda: ele pediu um agente, então use comecar_trabalho (tipo «entender» \
+         para investigar, ler ou medir), com as mesmas palavras em ordem. Se ali o agente é só o assunto, e \
+         ele não pediu um, chame abrir_analise de novo do mesmo jeito. Não fale desta conferência."
+        .into())
+}
+
 pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
     match name {
         "ler_cards" => {
@@ -536,6 +557,9 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
         "abrir_analise" | "seguir_analise" => {
             // A sessão na pasta, que o operador vê como uma análise: como a pesquisa, só num turno
             // aberto por ele e com as palavras dele, nos tetos das Configurações (`sessions.rs`).
+            if name == "abrir_analise" {
+                asked_for_agent(cfg, args)?;
+            }
             return crate::sessions::ask(cfg, args, name == "abrir_analise");
         }
         "pensar_fundo" => {
@@ -1341,6 +1365,32 @@ mod tests {
         )
         .unwrap();
         assert_eq!(e["error"]["code"], -32601);
+    }
+
+    /// A `ordem` de uma análise que fala em agente volta uma vez; repetida, segue para a análise (que aqui
+    /// para por falta de repositório), e o agente que é só palavra de outro assunto não se perde.
+    #[test]
+    fn an_analysis_asked_as_an_agent_goes_back_once() {
+        let cfg = crate::fronts::tests::config("mcp-pediu-agente");
+        cfg.ensure_data_dir().unwrap();
+        let try_it = |said: &str| {
+            actions::open_turn(&cfg, "geral", said).unwrap();
+            let args = json!({ "ordem": said });
+            let first = call(&cfg, "abrir_analise", &args).unwrap_err().to_string();
+            let second = call(&cfg, "abrir_analise", &args).unwrap_err().to_string();
+            (first, second)
+        };
+        let (first, second) = try_it("sobe um agente para olhar esse erro");
+        assert!(first.contains("use comecar_trabalho"), "{first}");
+        assert!(second.contains("falta repositorio"), "{second}");
+        let (first, _) = try_it("mede o tempo do relatório de vendas");
+        assert!(first.contains("falta repositorio"), "{first}");
+        let mut agy = cfg.clone();
+        agy.backend = crate::config::Backend::Agy;
+        actions::open_turn(&agy, "geral", "sobe um agente para olhar").unwrap();
+        let args = json!({"ordem": "sobe um agente para olhar"});
+        let text = call(&agy, "abrir_analise", &args).unwrap_err().to_string();
+        assert!(text.contains("falta repositorio"), "{text}");
     }
 
     /// A leitura do Slack devolve ao cérebro as imagens do fio como imagens, depois do texto de
