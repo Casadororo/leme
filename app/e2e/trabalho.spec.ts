@@ -41,6 +41,21 @@ test('começar um trabalho: direto quando o operador pede; a ideia do leme é um
   }
 })
 
+test('o trabalho de resposta longa: o resumo com «Abrir», e a pergunta dele à vista', async () => {
+  const { page, close } = await launch()
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await say(page, 'começa um trabalho para olhar arquivo por arquivo na loja')
+    const result = page.locator('section[data-testid^="bloco-trabalho:"]')
+    await expect(result).toContainText('Quer que eu olhe também as pastas?', { timeout: 30_000 })
+    await expect(result.getByRole('button', { name: 'Abrir' })).toBeVisible()
+    // O relatório inteiro, doze vezes a mesma frase, fica para «Abrir».
+    expect((await result.innerText()).match(/olhei um por um/g)?.length ?? 0).toBeLessThan(6)
+  } finally {
+    await close()
+  }
+})
+
 test('o trabalho que terminou: pronto na barra, e um resultado só na conversa, com o resumo', async () => {
   const { page, close } = await launch()
   try {
@@ -51,13 +66,14 @@ test('o trabalho que terminou: pronto na barra, e um resultado só na conversa, 
     await expect(job.locator('b')).toHaveText('contar os arquivos')
     await is(job, 'pronto', 30_000)
     await expect(job.getByRole('button', { name: 'parar' })).toHaveCount(0)
-    // Na conversa, o resultado com o resumo, sem outra linha.
+    // Na conversa, a resposta curta inteira, sem outra linha.
     const result = page.locator(block)
     await expect(result.locator('header')).toHaveText(/^contar os arquivosem \d+ s$/)
-    await expect(result.locator('.summary')).toHaveText('Contou 3 itens na raiz da loja (README.md, src/ e docs/), sem mudar nada.')
+    await expect(result.locator('.summary')).toHaveText('Pronto: a raiz da loja tem 3 itens (README.md, src/ e docs/). Não mudei nada.')
+    await expect(result.getByRole('button', { name: 'Abrir' })).toHaveCount(0)
     await expect(page.locator('.event').filter({ hasText: 'trabalho terminou' })).toHaveCount(0)
     // Aberto: o resumo, o modelo e a última mensagem inteira.
-    await result.getByRole('button', { name: 'Abrir' }).click()
+    await job.click()
     const sheet = page.getByTestId('ficha')
     await expect(sheet.locator('.forte')).toHaveText('Contou 3 itens na raiz da loja (README.md, src/ e docs/), sem mudar nada.')
     await expect(sheet.getByTestId('custo')).toContainText('modelo sonnet')
@@ -257,7 +273,7 @@ test('o trabalho em parte: pedir o que falta uma vez só, ou deixar como está, 
       await line.click()
       const open = page.locator(`section${block}`)
       await expect(open.locator('header .dim')).toHaveText('pronto em parte, fica como está')
-      await expect(open.getByRole('button', { name: 'Abrir' })).toBeVisible()
+      await expect(open.getByRole('button', { name: 'Abrir' })).toHaveCount(0)
       await expect(open.getByRole('button', { name: /Pedir o que falta|Deixar como está/ })).toHaveCount(0)
     }
     await kept(page)

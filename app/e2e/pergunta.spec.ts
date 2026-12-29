@@ -71,7 +71,7 @@ test('o trabalho que precisa de você: a pergunta na barra e na conversa, a resp
     // Na conversa, as duas perguntas ficaram respondidas, e o resultado dele chegou.
     await expect(open).toHaveCount(0)
     await expect(past).toHaveCount(2)
-    await expect(page.locator('[data-testid^="bloco-trabalho:"] .summary')).toHaveText('Conferiu só as pastas visíveis da raiz (README.md, src/ e docs/), como pedido, sem mudar nada.')
+    await expect(page.locator('[data-testid^="bloco-trabalho:"] .summary')).toHaveText(/^Anotado: Só as visíveis\. Conferi só as pastas visíveis/)
 
     // Nada na tela fala do programa por baixo nem mostra o id dele.
     const body = await page.locator('body').innerText()

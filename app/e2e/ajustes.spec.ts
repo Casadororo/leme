@@ -133,7 +133,7 @@ test('as configurações: abrir pelo botão e por Ctrl+,, mudar cada uma, e fica
       await quick.getByRole('button', { name: 'Todas as configurações' }).click()
       const dialog = page.getByRole('dialog', { name: 'Configurações' })
       await expect(dialog).toBeVisible()
-      await expect(dialog.getByRole('navigation').getByRole('button')).toHaveText(['Aparência', 'Conversa', 'Leitura', 'Editor', 'Sons', 'Voz', 'Notificações', 'Agenda', 'Análises', 'Regras', 'Atalho', 'Sobre'])
+      await expect(dialog.getByRole('navigation').getByRole('button')).toHaveText(['Aparência', 'Conversa', 'Leitura', 'Editor', 'Sons', 'Voz', 'Notificações', 'Agenda', 'Regras', 'Atalho', 'Sobre'])
       await page.keyboard.press('Escape')
       await expect(dialog).toBeHidden()
 

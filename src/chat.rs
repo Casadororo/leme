@@ -490,6 +490,10 @@ pub enum Out {
     /// grava em `tela.jsonl`, e o app guarda a última para a tela que recarrega.
     Settings {
         settings: Settings,
+        /// Presente quando o motor é o `agy`: só com ele há análise, e a aba dela.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        agy: Option<bool>,
     },
     /// As regras de trabalho (`rules.rs`), a lista inteira ao subir e a cada mudança. Estado, como as
     /// configurações: não se grava em `tela.jsonl`, e o app guarda a última.
@@ -1127,6 +1131,7 @@ pub fn core(cfg: &Config, rx: Receiver<In>, tx: Sender<Out>, keys: bool) -> Res<
     // abertura viria repetida a cada vez que o leme abre). O que vem depois da abertura é novo.
     chat.tx.show(Out::Settings {
         settings: settings::load(&cfg.conf_dir),
+        agy: (cfg.backend == crate::config::Backend::Agy).then_some(true),
     });
     chat.rules_panel();
     if !keys && let Some(first) = first::welcome(cfg, &chat.c)? {
@@ -1585,7 +1590,8 @@ impl<'a> Chat<'a> {
             }
             In::Settings { settings } => {
                 let settings = settings::save(&self.cfg.conf_dir, settings)?;
-                self.out(Out::Settings { settings });
+                let agy = (self.cfg.backend == crate::config::Backend::Agy).then_some(true);
+                self.out(Out::Settings { settings, agy });
                 Ok(false)
             }
             In::Rule { change } => {

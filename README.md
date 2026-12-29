@@ -474,9 +474,10 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
   vezes; o que passa sozinho (um ambiente ocupado, um CI rodando) espera e tenta de novo; e o que não
   deu chega como «pronto em parte», com o que ficou de fora e por quê (`docs/protocolo.md`). «Pedir o que falta» manda
   os itens que faltaram ao próprio trabalho, e ele continua; «Deixar como está» recolhe o resultado, que fica assim
-  também quando você reabre o leme.
+  também quando você reabre o leme. A resposta curta do trabalho aparece inteira no resultado; a comprida vem em
+  resumo, com «Abrir», e a pergunta para você fica à vista.
 
-  ![O resultado de um trabalho «pronto em parte»: o resumo, a lista do pedido, com dois itens feitos e, em âmbar, o que faltou e por quê, e os botões «Pedir o que falta» e «Deixar como está»](docs/trabalho-em-parte.png)
+  ![O resultado de um trabalho «pronto em parte»: a resposta, a lista do pedido, com dois itens feitos e, em âmbar, o que faltou e por quê, e os botões «Pedir o que falta» e «Deixar como está»](docs/trabalho-em-parte.png)
 - **O leme se conserta.** Reclame dele como de qualquer programa, com um print e meia frase («isso aqui poderia
   recolher»): se o repositório do leme está nas suas pastas, aparece o cartão «Melhorar o leme», com o que vai
   mudar e a foto. O Enter leva até o merge, e uma trava confere o que sai, porque o repositório é público e a
@@ -625,7 +626,7 @@ Como desenvolver está em [`.claude/rules/app.md`](.claude/rules/app.md); tudo r
     espera o seu Enter, uma tarefa terminou, a agenda chama você) e «só com a janela fora de foco»,
     tudo ligado de começo;
   - **Agenda:** os tetos de custo das ordens agendadas, por vez e por dia (a agenda, abaixo);
-  - **Análises:** quanto tempo parada uma análise na pasta fica antes de parar (padrão 15 min), os
+  - **Análises** (só com o `agy`): quanto tempo parada uma análise na pasta fica antes de parar (padrão 15 min), os
     tetos de custo de cada uma (US$ 10) e do dia (US$ 30) e quantas ficam abertas ao mesmo tempo (3)
     (a análise na pasta, acima);
   - **Atalho:** a tecla do sistema que abre o leme (abaixo) e, quando o leme não a ouve, como ligá-la

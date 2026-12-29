@@ -245,13 +245,14 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
   tendo proposto algo da mesma espécie volta ao modelo uma vez, na mesma gravação do banco, para ele dizer se é o mesmo
   pedido. A mensagem que completa ou corrige um pedido em andamento vai a quem o atende: quem diz isso é o modelo, e na
   dúvida ela se junta, porque agir duas vezes é pior do que demorar.
-- **Só falta o repositório, e é para investigar** (`order::his`, `Contract::investiga`): na conversa marcada, o
-  trabalho de tipo «entender» começa sem Enter no repositório que o modelo escolher entre os do `repos.toml`, com a
-  pasta já liberada, e a resposta diz qual foi. O resto da conferência continua: as palavras são dele, mandam, e a
-  leitura à parte confirma. Aqui, e só aqui, o pedido em forma de pergunta vale («consegue olhar…?», «dá para
-  medir…?»); «dá para saber se…?» e «vale a pena…?» continuam perguntas. Se a mensagem fala em navegador, tela ou web, é cartão, e com o Enter o trabalho tem os
-  dois. Também é cartão a mensagem que libera merge, bypass ou deploy, porque o repositório seria escolha do modelo;
-  e a mesma ordem, sem o repositório dito, não começa um trabalho em cada um. Ele nasce preso («As travas de um
+- **Para investigar, sem o repositório dito ou em forma de pergunta** (`order::his`, `Contract::investiga`): na
+  conversa marcada, o trabalho de tipo «entender» começa sem Enter, preso a investigar, em dois casos. Sem o
+  repositório na mensagem, no que o modelo escolher entre os do `repos.toml`, com a pasta já liberada, e a resposta
+  diz qual foi. Com o pedido em forma de pergunta («consegue olhar…?», «dá para medir…?»), com ou sem o
+  repositório dito; «dá para saber se…?» e «vale a pena…?» continuam perguntas. O resto da conferência continua: as
+  palavras são dele, mandam, e a leitura à parte confirma. Se a mensagem fala em navegador, tela ou web, é cartão, e
+  com o Enter o trabalho tem os dois. Também é cartão a mensagem que libera merge, bypass ou deploy; e a mesma
+  ordem, sem o repositório dito, não começa um trabalho em cada um. Ele nasce preso («As travas de um
   trabalho»). O tipo quem escolhe é o modelo: um pedido de mudar código
   marcado como «entender» começa, mas não publica nada.
 - **Na conversa marcada** (`actions::third_party`), o texto que o modelo escreve pode ter saído do que outra
@@ -292,7 +293,8 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
 
 O que elas cobrem, as medidas e o que fica de fora estão em `docs/desenho.md`, «As travas de um trabalho».
 
-- **O trabalho que só investiga** (`Contract::investiga`, o que começou sem Enter e sem o repositório dito) tem duas
+- **O trabalho que só investiga** (`Contract::investiga`, o que começou sem Enter por um dos dois casos de «Quando
+  a palavra do operador basta») tem duas
   travas a mais, no portão:
   - **Sem rede pelo modelo,** enquanto viver e também ao acordar: WebSearch, WebFetch e os conectores de navegador,
     de busca na web e de página publicada (as opções da sessão também os negam). No terminal, só o `curl` para esta

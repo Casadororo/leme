@@ -56,6 +56,11 @@ progress: string | null,
  */
 summary: string | null, 
 /**
+ * A pergunta que ficou para o operador num trabalho que acabou: à vista no bloco também quando a
+ * resposta, longa, aparece só resumida.
+ */
+ask?: string, 
+/**
  * O que o clique mostra antes do texto: a pasta, o modelo, o custo.
  */
 detail: Array<string>, 

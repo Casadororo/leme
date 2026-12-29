@@ -637,7 +637,8 @@ const ANSWER: &str = "Agora responda ao operador na conversa: é a sua última m
     dele). Como você chegou lá fica com você, porque ele pergunta se quiser, e os itens do pedido ele já \
     vê ao lado. Deste tamanho:\n\n«O exportador já gera CSV, no PR #12. Um teste antigo de datas continua \
     falhando, e não testei com arquivo grande.\n\nEu iria de «;», que a planilha daqui já abre. Subo assim?»\n\nSe há pergunta para \
-    ele, diga o que você recomenda e feche a resposta com ela, numa linha que termina em «?», com as \
+    ele, diga o que você recomenda e feche a resposta com ela, com as mesmas palavras que você pôs \
+    em `decisao`, numa linha que termina em «?», com as \
     opções, se houver, uma por linha começando com «- ». Um relatório, uma análise, uma explicação ou um \
     texto que ele pediu para ler na conversa sai inteiro.";
 

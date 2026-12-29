@@ -1376,7 +1376,7 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
             (contract.repo, contract.desde) = (s("repo").into(), now);
             contract.pode = serde_json::from_value(args["pode"].clone()).unwrap_or_default();
             contract.investiga = args["investiga"] == true;
-            contract.escolhido = contract.investiga || args["escolhido"] == true;
+            contract.escolhido = args["escolhido"] == true;
             // Com o que se abre a etapa seguinte, também a que o trabalho ainda vai descobrir.
             contract.seguir = args.clone();
             contract::save(&path, &contract)?;
@@ -2280,7 +2280,7 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
             // Sem nada escrito, a pergunta é o que ele tem a dizer.
             let answer = match answer {
                 "" => q.text(),
-                said => said.to_string(),
+                said => with_question(said, Some(&q)),
             };
             tell(source, answer.clone())?;
             update(path, seen, |s| {
@@ -2290,6 +2290,7 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
                 t.progress = None;
                 t.text = Some(answer);
                 t.summary = Some(q.text());
+                t.ask = None;
                 t.options = q.opcoes.iter().map(|o| o.rotulo.clone()).collect();
                 t.options.extend(outward::line(&held));
                 t.wanted = wanted;
@@ -2320,19 +2321,18 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         );
         text += &warning;
     }
-    // ponytail: se a resposta fecha numa linha que termina em «?» (as opções vêm depois), ele já
-    // perguntou lá, e repetir embaixo só duplica. O «?» de um título ou no meio de um link não conta.
-    let asked = (answer.lines().rev().map(str::trim))
-        .find(|l| !l.is_empty() && !l.starts_with("- ") && !l.starts_with("* "))
-        .is_some_and(|l| {
-            l.trim_end_matches([' ', '*', '_', '»', '"', ')'])
-                .ends_with('?')
-        });
-    if let Some(q) = d.and_then(|d| d.decisao.as_ref())
-        && !asked
-    {
-        text += &format!("\n\n**Ficou uma pergunta:**\n\n{}", q.text());
-    }
+    let decision = d.and_then(|d| d.decisao.as_ref());
+    text = with_question(&text, decision);
+    // A pergunta para ele: a da entrega, ou a que fecha a resposta.
+    let ask = decision.map(contract::Decision::text).or_else(|| {
+        (answer.lines().rev().map(str::trim))
+            .find(|l| !l.is_empty() && !l.starts_with("- ") && !l.starts_with("* "))
+            .filter(|l| {
+                l.trim_end_matches([' ', '*', '_', '»', '"', ')'])
+                    .ends_with('?')
+            })
+            .map(String::from)
+    });
     // O que não deu para conferir não é defeito do trabalho: fica no registro, fora da conversa.
     if !unseen.is_empty() {
         eprintln!(
@@ -2369,9 +2369,9 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         let stays = if c.abrindo {
             Some(" O leme fechou enquanto a começava: veja na barra se ela já está rodando.".into())
         } else if let Some(q) = asks {
-            // A pergunta própria da etapa vai no botão; a da entrega, sem uma na resposta, vai embaixo
-            // dela. Nesses casos, aqui ela só entra no registro.
-            waits = c.depois[0]["pergunta"].is_string() || !asked;
+            // A pergunta própria da etapa vai no botão, e a da entrega já está na resposta ou embaixo dela:
+            // aqui ela só entra no registro.
+            waits = true;
             Some(format!(" Antes, preciso de você: {}", q.trim()))
         } else if back || crate::improve::is(&c.seguir) {
             Some(String::new())
@@ -2444,6 +2444,7 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     finish(cfg, path, seen, &s, state, summary, |t| {
         t.done_at = a.heard.end.as_ref().map(|(m, _)| m.at);
         t.text = Some(text);
+        t.ask = ask;
         t.wanted = shown;
     })?;
     let merge = held.iter().find(|g| outward::merges(g)).cloned();
@@ -2453,6 +2454,14 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         failed(&s.task.id, offer_merge(cfg, path, &g));
     }
     Ok(())
+}
+
+/// A resposta com a pergunta da entrega embaixo, que só sai quando ela já a traz com as mesmas palavras.
+fn with_question(answer: &str, decision: Option<&contract::Decision>) -> String {
+    match decision.filter(|q| !crate::order::quotes(answer, &q.pergunta)) {
+        Some(q) => format!("{answer}\n\n**Ficou uma pergunta:**\n\n{}", q.text()),
+        None => answer.to_string(),
+    }
 }
 
 /// O registro de cada etapa, a que começou e a que ficou esperando (`why`).
@@ -2725,9 +2734,7 @@ fn next_stage(c: &Contract) -> Value {
         o.remove("liberou");
         // A etapa seguinte começa pelo clique dele, como um trabalho com o Enter, mas o repositório continua
         // sendo o que o modelo escolheu.
-        if o.remove("investiga").is_some() {
-            o.insert("escolhido".into(), true.into());
-        }
+        o.remove("investiga");
     }
     a
 }
@@ -5694,7 +5701,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
-    /// Só a linha que termina em «?» é pergunta já feita: o «?» de um link não esconde a que ficou.
+    /// A pergunta da entrega só não se repete quando a resposta já a traz: o «?» de um link, ou outra
+    /// pergunta no fim, não a escondem. E ela fica à parte, para o bloco.
     #[test]
     fn the_question_mark_of_a_link_does_not_hide_the_pending_question() {
         let link = "REVISOR_COMPLETO: veja https://exemplo.test/busca?q=1 antes.";
@@ -5705,6 +5713,11 @@ mod tests {
                 "REVISOR_COMPLETO\n\n**Publico hoje?**",
                 false,
             ),
+            (
+                "outra-pergunta",
+                "REVISOR_COMPLETO\n\nFiz. Quer ver o log?",
+                true,
+            ),
         ] {
             let (cfg, repo, path) = contract_job(name);
             let ask = json!({"pergunta": "Publico hoje?", "recomendacao": "Sim", "opcoes": []});
@@ -5712,11 +5725,13 @@ mod tests {
             let d = json!({"decisao": ask, "itens": [{"id": 1, "estado": "feito", "prova": "x"},
                 {"id": 2, "estado": "feito", "prova": "a saída"}]});
             contract::deliver(&path, turn, &d).unwrap();
-            let text = finish_turn(&cfg, &path, ended(&repo, said))
-                .task
-                .text
-                .unwrap();
+            let task = finish_turn(&cfg, &path, ended(&repo, said)).task;
+            let text = task.text.unwrap();
             assert_eq!(text.contains("**Ficou uma pergunta:**"), asked, "{text}");
+            assert!(
+                task.ask.is_some_and(|q| q.starts_with("Publico hoje?")),
+                "{text}"
+            );
             let _ = std::fs::remove_dir_all(&cfg.data_dir);
         }
     }
