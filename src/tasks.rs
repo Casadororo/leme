@@ -1423,6 +1423,15 @@ pub fn lines(cfg: &Config, pick: &str, now: i64) -> Vec<String> {
     )];
     out.extend(told_detail(t));
     out.extend(Some(next_stages(cfg, t)).filter(|l| !l.is_empty()));
+    // O terminal não tem o resultado com a lista e o botão: o que eles mostram vai no detalhe.
+    let missing = t.wanted.iter().filter(|w| w.state == "falhou");
+    out.extend(missing.map(|w| format!("falta: {}", w.label)));
+    out.extend(
+        all(cfg)
+            .iter()
+            .find(|s| s.task.id == t.id)
+            .and_then(|s| stage_note(cfg, s)),
+    );
     out.extend(t.summary.iter().cloned());
     out.push(t.text.clone().unwrap_or_else(|| "sem texto ainda".into()));
     out

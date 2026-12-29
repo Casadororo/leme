@@ -322,10 +322,11 @@ test('a ficha tem o mesmo botão da próxima etapa, com a pergunta e o merge', a
     await page.locator('.meio').getByRole('button', { name: 'Abrir' }).click()
     const sheet = page.getByTestId('ficha')
     await expect(sheet.getByText('Antes, você decide: em dias úteis ou corridos? · Vai até o merge.')).toBeVisible()
+    // O botão diz o que falta, e a resposta acima não repete.
+    await expect(sheet.getByText('Falta a próxima etapa:')).toHaveCount(0)
     // Embaixo da conversa dele, onde a ficha abre: acima, cada resposta o empurraria para fora de vista.
-    await expect(sheet.getByText('Falta a próxima etapa:')).toBeVisible()
     const top = async (l: Locator) => (await l.boundingBox())!.y
-    await expect.poll(async () => (await top(sheet.getByRole('button', { name }))) - (await top(sheet.getByText('Falta a próxima etapa:')))).toBeGreaterThan(0)
+    await expect.poll(async () => (await top(sheet.getByRole('button', { name }))) - (await top(sheet.locator('.text').last()))).toBeGreaterThan(0)
     await sheet.getByRole('button', { name }).click()
     await expect(row(page, 'trabalho')).toHaveCount(2, { timeout: 20_000 })
     await expect(page.getByRole('button', { name })).toHaveCount(0)

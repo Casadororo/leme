@@ -2225,8 +2225,6 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     let answer = said.trim();
     let back;
     let mut seen = seen;
-    // Devolvido ao trabalho, e ele não voltou.
-    let mut lost = false;
     let (missing, unseen) = match next {
         Next::Wait => {
             if keep(&c)? {
@@ -2256,7 +2254,6 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
             }
             seen = &back;
             eprintln!("leme: o trabalho {} não voltou: {e}", s.task.id);
-            lost = true;
             let r = review.unwrap_or_else(|| contract::unreviewed(&c, d, "ele não voltou"));
             wanted = [contract::steps(&c, Some(&r)), c.later()].concat();
             match contract::settled(&c, &r) {
@@ -2303,11 +2300,13 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         Some(_) => "O botão do fim",
         None => "«Pedir o que falta»",
     };
+    let mut warning = String::new();
     if !held.is_empty() {
         let what = outward::list(&held);
-        text += &format!(
+        warning = format!(
             "\n\n**O leme segurou, porque não estava no seu pedido:** {what}. {button} libera."
         );
+        text += &warning;
     }
     // ponytail: com uma linha que termina em «?», ele já perguntou lá, e repetir as opções embaixo só
     // duplica. O «?» no meio de um link não conta.
@@ -2319,13 +2318,6 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         && !asked
     {
         text += &format!("\n\n**Ficou uma pergunta:**\n\n{}", q.text());
-    }
-    let left: Vec<&str> = (wanted.iter())
-        .filter(|w| lost && w.state == "falhou")
-        .map(|w| w.label.trim_end_matches('.'))
-        .collect();
-    if !left.is_empty() {
-        text += &format!("\n\n**Ficou sem fazer:** {}.", left.join("; "));
     }
     // O que não deu para conferir não é defeito do trabalho: fica no registro, fora da conversa.
     if !unseen.is_empty() {
@@ -2347,7 +2339,8 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
     // Com uma fala dele ainda por ler, quem decide é a vez que a ler: a etapa continua para depois.
     let unread = (tasks::told(path).iter())
         .any(|t| t.from.is_none() && t.read.is_none() && t.error.is_none());
-    let mut why = String::new();
+    // Só o que o botão da etapa não diz: por que o leme não conseguiu começá-la.
+    let (mut why, mut waits) = (String::new(), false);
     if done && !unread && !c.depois.is_empty() && c.depois[0]["clique"] != true {
         let asks = (c.depois[0]["pergunta"].as_str()).or(d
             .and_then(|d| d.decisao.as_ref())
@@ -2362,6 +2355,8 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         let stays = if c.abrindo {
             Some(" O leme fechou enquanto a começava: veja na barra se ela já está rodando.".into())
         } else if let Some(q) = asks {
+            // A pergunta já vai no botão ou na resposta acima: fica só no registro da etapa.
+            waits = true;
             Some(format!(" Antes, preciso de você: {}", q.trim()))
         } else if back || crate::improve::is(&c.seguir) {
             Some(String::new())
@@ -2388,19 +2383,18 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         // A que ele viu esperando não começa mais sozinha, nem numa vez seguinte.
         if let Some(said) = stays {
             stage_log(cfg, path, &c, Some(&said))?;
-            why = said;
+            if !waits {
+                why = said;
+            }
             c.depois[0]["clique"] = true.into();
         }
     }
-    if let Some((first, more)) = c.later().split_first()
-        && !unread
+    // A etapa que espera o clique está no botão e na lista: aqui, só a que não pôde começar.
+    if let Some(first) = c.later().first()
+        && !why.is_empty()
     {
-        let name = |w: &Step| w.label.trim_end_matches('.').to_string();
-        text += &format!("\n\n**Falta a próxima etapa:** {}.{why}", name(first));
-        if !more.is_empty() {
-            let names: Vec<String> = more.iter().map(name).collect();
-            text += &format!(" Depois dela: {}.", names.join("; "));
-        }
+        let name = first.label.trim_end_matches('.');
+        text += &format!("\n\n**Falta a próxima etapa:** {name}.{why}");
     }
     let mut shown: Vec<Step> = c.antes.iter().chain(&fresh).cloned().collect();
     shown.extend(c.later());
@@ -2424,7 +2418,9 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
         });
     }
     // O que o merge pulou quem diz é o leme.
-    let mut summary = summarize(cfg, path, &s.task.title, state, Some(&text));
+    // O resumo vai no resultado ao lado do que ficou segurado, na lista: sem o aviso, não o repete.
+    let told = text.replacen(&warning, "", 1);
+    let mut summary = summarize(cfg, path, &s.task.title, state, Some(&told));
     for line in skipped(cfg, path, &c) {
         text += &format!("\n\n{line}");
         summary += &format!(" · {line}");
@@ -4977,9 +4973,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
 
         let asks = json!({"pergunta": "Publico em qual loja?"});
-        let (cfg, _, done, next, said) = run("etapa-pergunta", asks, "feito", "");
+        let (cfg, path, done, next, said) = run("etapa-pergunta", asks, "feito", "");
         assert_eq!((done.task.state.as_str(), next.len()), (tasks::OPEN, 0));
-        assert!(said.contains("Publico em qual loja?"), "{said}");
+        // Uma vez, no botão que a começa: a resposta não a repete.
+        let note = tasks::stage_note(&cfg, &tasks::load(&path).unwrap());
+        assert!(note.unwrap().contains("Publico em qual loja?"), "{said}");
+        assert!(!said.contains("Falta a próxima etapa"), "{said}");
+        let detail = tasks::lines(&cfg, &done.task.id, time::now_ms()).join("\n");
+        assert!(detail.contains("Publico em qual loja?"), "{detail}");
         assert_eq!(done.task.wanted[1].state, "depois");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
 
@@ -5193,12 +5194,14 @@ mod tests {
         assert_eq!(done.task.state, tasks::OPEN, "não é «pronto»");
         assert!(others(&cfg, &id).is_empty(), "nada começa sozinho");
         let said = done.task.text.unwrap();
-        assert!(
-            said.contains(
-                "**Falta a próxima etapa:** Mostrar o frete. Depois dela: Avisar por e-mail."
-            ),
-            "{said}"
-        );
+        // O botão e a lista do resultado já dizem o que falta: a resposta não repete.
+        assert!(!said.contains("próxima etapa"), "{said}");
+        assert!(!said.contains("Depois dela"), "{said}");
+        let later: Vec<&str> = (done.task.wanted.iter())
+            .filter(|w| w.state == "depois")
+            .map(|w| w.label.as_str())
+            .collect();
+        assert_eq!(later, ["Mostrar o frete", "Avisar por e-mail"]);
         assert_eq!(next(&cfg, &id).as_deref(), Some("Mostrar o frete"));
         assert_eq!(
             tasks::rest(&cfg, &tasks::load(&tasks::path(&cfg, &id)).unwrap()),
@@ -5440,7 +5443,6 @@ mod tests {
         let said = tasks::told(&path).last().unwrap().text.clone();
         assert!(said.starts_with("Porque a base estava ocupada."), "{said}");
         // Sem devolução que falhou, a conversa não repete o que ficou de fora.
-        assert!(!said.contains("Ficou sem fazer"), "{said}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
 
         // O processo morreu com a espera gravada e o CLI em `working`: ela continua, e volta na hora. O
@@ -5575,7 +5577,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
-    /// A conferência devolve o trabalho e ele não volta: a conversa dele diz o que ficou sem fazer.
+    /// A conferência devolve o trabalho e ele não volta: a lista diz o que ficou sem fazer, e a resposta não a repete.
     #[test]
     fn a_job_that_does_not_come_back_says_what_was_left() {
         let (cfg, repo, path) = contract_job("nao-voltou");
@@ -5587,10 +5589,10 @@ mod tests {
         let s = finish_turn(&cfg, &path, ended(&repo, "Revisei o export."));
         assert_eq!(s.task.state, tasks::OPEN);
         let said = tasks::told(&path).last().unwrap().text.clone();
-        assert_eq!(
-            said,
-            "Revisei o export.\n\n**Ficou sem fazer:** Rodar a conferência."
-        );
+        assert_eq!(said, "Revisei o export.");
+        assert_eq!(s.task.wanted[1].state, "falhou");
+        let detail = tasks::lines(&cfg, &s.task.id, time::now_ms()).join("\n");
+        assert!(detail.contains("falta: Rodar a conferência"), "{detail}");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 
