@@ -2523,7 +2523,10 @@ impl<'a> Chat<'a> {
         }
         // De um pedido que abriu mais de um, o passo espera todos.
         let siblings = tasks::siblings(cfg, t);
-        let waits = |o: &tasks::Task| o.state != "pronto" && o.left.is_none();
+        // Segura o que ainda roda, e o que parou com o passo: o que já o passou à etapa seguinte, não.
+        let waits = |o: &tasks::Task| {
+            o.ended_at.is_none() || o.depois.is_some() && o.state != "pronto" && o.left.is_none()
+        };
         // E um só o leva, o de menor id entre os que o têm: senão cada um abriria o seu turno.
         let first = |o: &tasks::Task| o.depois.is_some() && o.state == "pronto" && o.id < t.id;
         if siblings.iter().any(|o| waits(&o.task) || first(&o.task)) {
@@ -11425,6 +11428,13 @@ pub mod tests {
             Some(step),
             "o outro parado, espera"
         );
+        // A etapa começada pelo clique: a de antes fica em parte para sempre, já sem o passo.
+        job("trabalho:0", tasks::OPEN);
+        tasks::edit(&tasks::path(&cfg, "trabalho:0"), |s| {
+            s.task.depois = None;
+            Ok(())
+        })
+        .unwrap();
         job("trabalho:1", "pronto");
         let turn = (0..500)
             .find_map(|_| {
