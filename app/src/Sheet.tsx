@@ -87,7 +87,8 @@ export default function Sheet({ t, opened, note, ask, talk, talked, box, close, 
             </p>
           )}
           {over && !result && t.summary && <Summary className="forte" text={t.summary} />}
-          <Parts list={t.wanted} />
+          {/* Na do trabalho, o que o leme segurou já está dito na resposta dele, embaixo. */}
+          <Parts list={talked && t.kind === 'trabalho' ? t.wanted.filter((s) => !s.note?.startsWith('não estava no seu pedido')) : t.wanted} />
           {!talked && stage}
           {result && <Summary className="" text={result} />}
           {!over && <Steps plan={t.plan} />}

@@ -609,7 +609,30 @@ embaixo da resposta nas três vezes, porque ela não terminava a linha em «?».
 Depois da revisão, a instrução passou a pedir a recomendação junto da pergunta e a deixar sair inteiras a
 análise e a explicação pedidas, além do relatório. Repetido com o texto final, em sessões novas: a revisão
 ficou em 66, 67 e 70 palavras; a decisão registrada de propósito, em 89, 91 e 94, com a recomendação nas três;
-e uma explicação pedida saiu inteira (433 palavras). Só o Sonnet foi medido.
+e uma explicação pedida saiu inteira (433 palavras).
 
 A instrução vai no recibo da entrega, que é o que o modelo lê logo antes de responder.
+
+**No Opus** (29/12/2026), com os tipos «revisar» (esforço alto) e «planejar» (esforço máximo do tipo, `xhigh`),
+duas rodadas de cada, com o recibo de antes e o de agora:
+
+| Palavras na resposta | Antes | Depois |
+|:-|-:|-:|
+| revisar (mediana de 2) | 180 | 79 |
+| planejar | 296 | 99 |
+| **mediana das 4** | **237** | **84** |
+
+**O que depende do operador vai em `decisao`** (29/12/2026, Sonnet). O núcleo mostra a decisão mesmo quando a
+resposta não a cita, e a descrição do campo dizia só «uma escolha, uma credencial, uma autorização». Com ela,
+em seis rodadas do pedido de proposta e seis do de implementar, nenhuma registrou decisão e nenhuma resposta
+perguntou nada. Ela passou a dizer que vale o que fica em aberto no pedido, mesmo com o resto pronto, incluindo
+um gasto a autorizar e um dado que só ele tem.
+
+- **Proposta:** o trabalho perguntou em 10 de 10 rodadas, sobre o ambiente de teste em 5 e sobre a data em 5,
+  conforme o que aquela sessão deixou em aberto.
+- **Rodada paga:** saiu em 2 de 9. O pedido não manda rodar nada pago (o script chama um modelo de mentira), e o
+  trabalho não a trata como pendência. Exigir o campo na ferramenta, com `null` permitido, deu 0 de 3 e ficou de
+  fora.
+- **O custo:** num pedido sem nada a decidir, o trabalho ofereceu juntar na principal em 1 de 3 (antes 0 de 3),
+  apesar de a descrição dizer que oferta não é decisão. As sessões não são a mesma, e a amostra é pequena.
 

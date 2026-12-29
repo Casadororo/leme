@@ -398,6 +398,12 @@ scene('o trabalho em parte, com o que o leme segurou e um clique libera', async 
   await is(row(page, 'trabalho'), 'pronto em parte', 45_000)
   await expect(page.getByText('Liberar o deploy de acme/loja em homologação')).toBeVisible()
   await take('trabalho-segurado')
+  // Na ficha, o aviso vem na resposta dele: a lista não o repete.
+  await page.locator('.meio').getByRole('button', { name: 'Abrir' }).click()
+  const sheet = page.getByTestId('ficha')
+  await expect(sheet.getByText('O leme segurou')).toBeVisible()
+  await expect(sheet.getByText('Liberar o deploy de acme/loja em homologação')).toHaveCount(0)
+  await take('ficha-segurado')
 })
 
 scene('o trabalho que só espera a aprovação: um clique faz o merge com bypass', async ({ page, demo, take }) => {
