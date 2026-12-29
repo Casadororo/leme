@@ -446,7 +446,8 @@ sessão.
 
 **Em 28/12 a linha de formato saiu.** Na conta que o leme usa não há mais plugin ligado pela organização, e
 nada dele chega à sessão (conferido no registro, Claude Code 2.1.358): o jeito de responder ficou só em
-`diretrizes/sessao.md`. Numa conta que volte a ter um estilo forçado, a medida acima volta a valer.
+`diretrizes/sessao.md`. Numa conta que volte a ter um estilo forçado, a medida acima volta a valer. Nos trabalhos ele volta por outro caminho, um
+plugin ligado pelo próprio operador (seção 12).
 
 ### A avaliação com o cérebro de verdade
 
@@ -576,3 +577,39 @@ abrir, as mensagens 2 a 5 aparecem em menos de 0,1 s; antes, em 2 a 3 s, porque 
 **O enchimento.** Ao retomar uma conversa com um turno cortado, o Claude Code põe nela «No response requested.» no lugar da
 resposta. Depois de alguns, o Sonnet às vezes responde isso a um pedido de verdade: 5 vezes em umas 100 respostas da
 prova, uma delas depois de três cortes. O leme trata como não ter respondido (`brain::FILLER`).
+
+## 12. A resposta de um trabalho contra o estilo de resposta forçado
+
+Medido em 28 e 29/12/2026, Claude Code 2.1.358, Sonnet com esforço alto. Um trabalho roda com os plugins da
+conta, e um deles trazia um estilo de resposta forçado (seção 8), com títulos e seções. O «como falar com o
+operador» ia só no briefing, um arquivo que o trabalho lê no começo, e perdia para o estilo.
+
+A prova: cinco pedidos inventados (implementar uma opção, propor uma medição, três ações num quadro, revisar
+uma branch, confirmar um alcance), com o briefing, a ferramenta de entrega e os ganchos que o leme gera. O
+trabalho rodou uma vez por pedido; o fim (registrar e responder) saiu três vezes com o recibo de antes e três
+com o de agora, em ramos da mesma sessão (`--resume --fork-session`).
+
+| Palavras na resposta, com o que o núcleo acrescenta | Antes | Depois |
+|:-|-:|-:|
+| implementar (mediana de 3) | 119 | 63 |
+| propor | 190 | 64 |
+| quadro | 54 | 49 |
+| revisar | 223 | 70 |
+| confirmar | 89 | 58 |
+| **mediana das 15** | **119** | **60** |
+| maior das 15 | 234 | 76 |
+
+O que se precisava saber continuou nas 15: o resultado, o teste que falha e o que só foi lido no código, o
+conflito, a loja no ar no teste de carga, a pausa que nada faz valer. Saíram em parte dois pontos: a pergunta
+sobre um ambiente de teste (2 de 3, antes 3 de 3) e o custo de uma rodada paga que ninguém pediu (0 de 3, antes
+1 de 3). Com uma decisão registrada de propósito, três vezes, a resposta ficou entre 67 e 85 palavras, fechou na
+pergunta com as opções, e o núcleo não a repetiu. Antes, no pedido de revisão, o núcleo repetia a pergunta
+embaixo da resposta nas três vezes, porque ela não terminava a linha em «?».
+
+Depois da revisão, a instrução passou a pedir a recomendação junto da pergunta e a deixar sair inteiras a
+análise e a explicação pedidas, além do relatório. Repetido com o texto final, em sessões novas: a revisão
+ficou em 66, 67 e 70 palavras; a decisão registrada de propósito, em 89, 91 e 94, com a recomendação nas três;
+e uma explicação pedida saiu inteira (433 palavras). Só o Sonnet foi medido.
+
+A instrução vai no recibo da entrega, que é o que o modelo lê logo antes de responder.
+

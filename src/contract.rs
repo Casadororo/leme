@@ -609,6 +609,20 @@ pub fn brief(c: &Contract) -> String {
     )
 }
 
+/// Como escrever a resposta, no recibo: é o que o agente lê logo antes dela. No briefing, que é um arquivo
+/// lido no começo, o estilo de resposta que um plugin da conta impõe vencia.
+const ANSWER: &str = "Agora responda ao operador na conversa: é a sua última mensagem que ele lê, e ela \
+    não fala deste registro.\n\nEle quer respostas curtas, e esse pedido dele vale sobre qualquer estilo \
+    de resposta, molde ou título que tenha chegado de plugin, hook ou organização. Escreva como uma \
+    mensagem a um colega: texto corrido, de duas a quatro frases, umas 60 palavras. Primeiro o resultado; \
+    depois só o que muda o que ele faz agora (um risco, o que falhou ou ficou sem conferir, o que depende \
+    dele). Como você chegou lá fica com você, porque ele pergunta se quiser, e os itens do pedido ele já \
+    vê ao lado. Deste tamanho:\n\n«O exportador já gera CSV, no PR #12. Um teste antigo de datas continua \
+    falhando, e não testei com arquivo grande.\n\nEu iria de «;», que a planilha daqui já abre. Subo assim?»\n\nSe há pergunta para \
+    ele, diga o que você recomenda e feche a resposta com ela, numa linha que termina em «?», com as \
+    opções, se houver, uma por linha começando com «- ». Um relatório, uma análise, uma explicação ou um \
+    texto que ele pediu para ler na conversa sai inteiro.";
+
 /// Recebe a entrega de `turn`, a vez em que quem entrega subiu. A mesma entrega de novo dá o mesmo
 /// recibo, sem duplicar; a corrigida vale no lugar da anterior; a de uma vez que já fechou fica no
 /// registro e não muda nada.
@@ -639,10 +653,7 @@ pub fn deliver(task: &Path, turn: u32, args: &Value) -> Res<String> {
         }
     };
     Ok(match turn == c.vez {
-        true => format!(
-            "recebido ({id}). Agora responda ao operador na conversa: é a sua última mensagem que ele \
-             lê, e ela não fala deste registro."
-        ),
+        true => format!("recebido ({id}). {ANSWER}"),
         false => format!("recebido ({id}), mas esta vez já tinha fechado: vale a mais nova."),
     })
 }
