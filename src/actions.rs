@@ -1394,8 +1394,22 @@ pub fn from_jobs(c: &Connection) -> Res<Vec<(i64, String)>> {
 /// O operador liberou o merge ao próprio trabalho: o cartão dele não espera mais.
 pub fn drop_merge(c: &Connection, cfg: &Config, job: &str) -> Res<()> {
     for (id, _) in from_jobs(c)?.into_iter().filter(|(_, j)| j == job) {
+        // O da etapa seguinte que espera a pasta não é o do merge.
+        if get(c, id)?.kind != "merge" {
+            continue;
+        }
         let why = "você liberou o merge ao trabalho, e quem o faz é ele";
         decide_as(c, cfg, id, "recusada", None, Some(why))?;
+    }
+    Ok(())
+}
+
+/// Ele deixou o trabalho como está: o cartão que liberaria a pasta para a etapa seguinte não espera mais.
+pub fn drop_stage(c: &Connection, cfg: &Config, job: &str) -> Res<()> {
+    for (id, _) in from_jobs(c)?.into_iter().filter(|(_, j)| j == job) {
+        if !get(c, id)?.args["etapa"].is_null() {
+            decide_as(c, cfg, id, "recusada", None, Some("você deixou como está"))?;
+        }
     }
     Ok(())
 }
@@ -1500,7 +1514,8 @@ pub const NOT_EDITABLE: &str = "este cartão não se edita: recuse e peça outro
 pub fn editable(p: &Proposal) -> bool {
     // Num card, só a resposta se edita: sem ela, o cartão é só o destino.
     let silent = p.kind == cards::CHANGE && p.args["texto"].is_null();
-    confirm(p).is_none() && p.kind != "regra" && !silent
+    // O de uma etapa: o pedido é montado de novo ao começar, e o que se editasse aqui se perderia.
+    confirm(p).is_none() && p.kind != "regra" && !silent && p.args["etapa"].is_null()
 }
 
 /// Nas pré-condições de um cartão de liberar: o operador escolheu «Só desta vez».
@@ -1549,9 +1564,19 @@ pub fn edit_text(c: &Connection, cfg: &Config, id: i64, text: &str) -> Res<()> {
 pub fn shown(p: &Proposal) -> String {
     let text = p.args["texto"].as_str().unwrap_or_default();
     let mut out = match p.args["itens"].as_array().is_some_and(|i| !i.is_empty()) {
+        // `Contract::list` fala com o agente; o que fica para depois ele lê em poucas palavras.
         true => {
-            let list = crate::contract::Contract::new("", &p.args["itens"]).list();
-            format!("{text}\n\nO que entregar:\n{}", list.trim_end())
+            let mut k = crate::contract::Contract::new("", &p.args["itens"]);
+            let later = std::mem::take(&mut k.depois);
+            let mut out = format!("{text}\n\nO que entregar:\n{}", k.list().trim_end());
+            for (n, i) in later.iter().enumerate() {
+                out += if n == 0 { "\n\nDepois:" } else { "" };
+                out += &format!("\n- {}", i["texto"].as_str().unwrap_or_default().trim());
+                if let Some(q) = i["pergunta"].as_str() {
+                    out += &format!(" (antes, você decide: {})", q.trim());
+                }
+            }
+            out
         }
         false => text.into(),
     };
@@ -1727,8 +1752,12 @@ pub fn waiting_work(c: &Connection, ws: &str) -> Res<Vec<Proposal>> {
         .into_iter()
         .map(|id| get(c, id))
         .filter(|p| {
-            p.as_ref()
-                .is_ok_and(|p| p.ws == ws && matches!(p.kind.as_str(), "trabalho" | "liberar"))
+            // O de uma etapa não é pedido que o modelo comece: ele passaria por fora do registro dela.
+            p.as_ref().is_ok_and(|p| {
+                p.ws == ws
+                    && matches!(p.kind.as_str(), "trabalho" | "liberar")
+                    && p.args["etapa"].is_null()
+            })
         })
         .collect()
 }
@@ -1851,6 +1880,10 @@ pub fn swap(p: &Proposal) -> Option<crate::chat::Swap> {
 pub fn target(p: &Proposal) -> String {
     if matches!(p.kind.as_str(), "trabalho" | "liberar") {
         let s = |k: &str| p.args[k].as_str().unwrap_or("?");
+        // O nome de uma etapa é o próprio texto, que o cartão já mostra inteiro.
+        if !p.args["etapa"].is_null() {
+            return s("repo").into();
+        }
         if crate::improve::is(&p.args) {
             return s("nome").into();
         }
@@ -1920,7 +1953,8 @@ pub fn card_lines(p: &Proposal) -> Vec<String> {
     } else if p.kind == "trabalho" {
         "Enter começa · x recusa · e edita".into()
     } else if p.kind == "liberar" {
-        "Enter libera e começa · x recusa · e edita".into()
+        let edit = if editable(p) { " · e edita" } else { "" };
+        format!("Enter libera e começa · x recusa{edit}")
     } else if p.kind == "regra" {
         "Enter muda · x recusa".into()
     } else if p.kind == "conferencia" {

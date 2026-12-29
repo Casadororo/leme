@@ -4624,6 +4624,10 @@ impl Chat<'_> {
                     "trabalho" => {
                         agents::launch(&cfg, &p.args).map(|s| actions::Done::new(s, None))
                     }
+                    // A etapa que o botão mostrava: confere que ainda espera, abre a pasta e começa.
+                    "liberar" if p.args.get("etapa").is_some() => {
+                        agents::start_released(&cfg, &c, p).map(|s| actions::Done::new(s, None))
+                    }
                     "liberar" => {
                         trust::open(&cfg, &c, p)?;
                         if !p.once {

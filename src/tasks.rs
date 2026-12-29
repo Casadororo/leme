@@ -614,7 +614,9 @@ pub fn leave(cfg: &Config, id: &str) -> Res<()> {
             s.task.left = s.task.ended_at;
         }
         Ok(())
-    })
+    })?;
+    // O cartão que libera a pasta para a etapa seguinte sai junto: o Enter nele a começaria.
+    crate::actions::drop_stage(&crate::db::open(&cfg.db_path())?, cfg, id)
 }
 
 /// O pedido do que faltou num trabalho que terminou em parte. Leva só os itens, que são do pedido: o motivo
@@ -649,7 +651,9 @@ pub fn rest(cfg: &Config, s: &Saved) -> Option<String> {
 /// (`agents::start_stage`).
 pub fn waiting_stage(cfg: &Config, s: &Saved) -> Option<String> {
     let t = &s.task;
-    if t.kind != "trabalho" || t.state != OPEN {
+    // A que ele deixou como está não espera: nem o botão nem um cartão velho a começa.
+    let left = t.left.is_some() && t.left == t.ended_at;
+    if t.kind != "trabalho" || t.state != OPEN || left {
         return None;
     }
     let c = crate::contract::load(&path(cfg, &t.id)).ok()?;
