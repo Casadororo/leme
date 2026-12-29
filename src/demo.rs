@@ -1041,7 +1041,12 @@ fn demo_worker(demo_dir: &Path, loja: &Path, args: &[String]) -> Res<()> {
                 &json!({"type":"assistant","message":{"id":format!("wn{id}"),"content":[{"type":"text","text":text}]}}).to_string(),
             );
         };
+        let hold = demo_dir.join("segura-a-pesquisa");
         let tool = |id: usize, name: &str, input: Value, wait_secs: u64| {
+            // O teste segura a pesquisa antes da ferramenta: o que se diz a ela fica na fila até ele soltar.
+            while hold.exists() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
             emit(
                 &json!({"type":"assistant","message":{"id":format!("w{id}"),"content":[{"type":"tool_use","name":name,"input":input}]}}).to_string(),
             );
