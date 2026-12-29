@@ -7139,9 +7139,20 @@ pub mod tests {
             texts.push((p.display().to_string(), code.join("\n")));
         }
         assert!(texts.len() > 8, "{}", texts.len());
+        // «agente» é como o operador chama um trabalho: a persona e as duas ferramentas a dizem para o pedido
+        // dele ser reconhecido.
+        let his = [
+            "prompt do cérebro",
+            "ferramenta \"comecar_trabalho\"",
+            "ferramenta \"abrir_analise\"",
+        ];
         let bad: Vec<(&String, Vec<String>)> = texts
             .iter()
-            .map(|(w, t)| (w, harness(t)))
+            .map(|(w, t)| {
+                let mut found = harness(t);
+                found.retain(|f| f != "agente" || !his.contains(&w.as_str()));
+                (w, found)
+            })
             .filter(|(_, f)| !f.is_empty())
             .collect();
         assert!(bad.is_empty(), "{bad:?}");
