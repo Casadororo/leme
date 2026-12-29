@@ -95,7 +95,8 @@ pub struct Contract {
     /// O que o operador liberou para este trabalho, e o que o portão segurou na última vez (`outward`).
     pub pode: Vec<crate::outward::Grant>,
     pub seguro: Vec<crate::outward::Grant>,
-    /// Começou sem o Enter numa conversa com texto de outras pessoas, sem o repositório dito (`order::his`):
+    /// Começou sem o Enter numa conversa com texto de outras pessoas, sem o repositório dito ou pedido em forma de
+    /// pergunta (`order::his`):
     /// só investiga. Sem web nem navegador enquanto viver, e sem publicar até o operador mandar (`outward`).
     pub investiga: bool,
     /// Foi o modelo, e não o operador, que escolheu o repositório, também nas etapas que vêm depois: ele não

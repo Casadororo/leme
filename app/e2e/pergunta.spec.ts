@@ -7,6 +7,23 @@ import { ASKED, seedLongAsk, SHOWN } from './longo'
 /** Nada do texto fica escondido à direita. */
 const fits = (l: Locator) => l.evaluate((el) => el.scrollWidth <= el.clientWidth)
 
+test('o trabalho parado depois de perguntar: o resultado diz o motivo, e não a resposta de antes', async () => {
+  const { page, close } = await launch()
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await say(page, 'começa um trabalho na loja para conferir a raiz')
+    const open = page.locator('.meio section[data-testid^="pergunta-"]')
+    await expect(open).toBeVisible({ timeout: 20_000 })
+    await open.getByRole('button', { name: 'Abrir' }).click()
+    await page.getByTestId('ficha').getByRole('button', { name: /^parar/i }).click()
+    const result = page.locator('section[data-testid^="bloco-trabalho:"]')
+    await expect(result.locator('.summary')).toHaveText(/parou/, { timeout: 20_000 })
+    await expect(result).not.toContainText('só as visíveis?')
+  } finally {
+    await close()
+  }
+})
+
 test('o trabalho que precisa de você: a pergunta na barra e na conversa, a resposta pela ficha dele, e ele termina', async () => {
   const { page, close } = await launch()
   try {

@@ -2734,7 +2734,10 @@ fn next_stage(c: &Contract) -> Value {
         o.remove("liberou");
         // A etapa seguinte começa pelo clique dele, como um trabalho com o Enter, mas o repositório continua
         // sendo o que o modelo escolheu.
-        o.remove("investiga");
+        // O começado antes de `escolhido` existir guardava só `investiga`: o repositório dele foi escolhido.
+        if o.remove("investiga").is_some() {
+            o.entry("escolhido").or_insert(true.into());
+        }
     }
     a
 }

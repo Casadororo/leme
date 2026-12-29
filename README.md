@@ -755,13 +755,13 @@ no `config.toml` (`comando_stt`, sem shell) e nunca vê o cartão.
   ![O cartão da pasta fechada: o pedido do trabalho, o aviso do que liberar significa e os botões «Liberar de vez», «Só desta vez», «Não», «Editar» e «Ver tudo»](docs/cartao-liberar.png)
 
 - Quando ele termina, a tarefa fica «pronto» com um resumo de duas linhas, o resultado entra na conversa
-  com o resumo, os arquivos e o PR, e a ficha mostra a última mensagem dele inteira. A conversa recebe o
+  com a resposta (ou o resumo, se ela for comprida), os arquivos e o PR, e a ficha mostra a última mensagem dele inteira. A conversa recebe o
   resumo na próxima mensagem. O resumo é de um Sonnet com esforço médio, sem ferramenta nenhuma, que só lê a
   última mensagem.
 - O leme acompanha os trabalhos que começou a cada 3 s, no app e na TUI, só enquanto há um que não
   acabou (~50 ms por leitura, nenhuma chamada ao modelo).
 
-![O mesmo trabalho pronto: a sua resposta com a pergunta citada e o resultado, com o resumo, os dois arquivos que mudou, o PR aberto e o «Abrir»; na barra, ele passou para «Hoje»](docs/trabalho-pronto.png)
+![O mesmo trabalho pronto: a sua resposta com a pergunta citada e o resultado, com a resposta, os dois arquivos que mudou e o PR aberto; na barra, ele passou para «Hoje»](docs/trabalho-pronto.png)
 
 - **Quando o trabalho precisa de você**, ele termina a vez dele com a pergunta e, se couber, até 4
   opções (o briefing pede isso). A tarefa fica «precisa de você» com a pergunta à vista, e a

@@ -75,7 +75,9 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
     )
   }
   // A resposta curta de um agente vai inteira, sem precisar abrir; a longa, no resumo, com a pergunta dele à vista.
-  const whole = t.kind === 'trabalho' && t.text && t.text.split(/\s+/).filter(Boolean).length <= SHORT ? t.text : null
+  // Só de quem acabou: num parado ou que falhou, o texto é o de antes, e o que vale é o motivo.
+  const done = t.state === 'pronto' || part
+  const whole = done && t.kind === 'trabalho' && t.text && t.text.split(/\s+/).filter(Boolean).length <= SHORT ? t.text : null
   return (
     <section className={`resultado r-${look(t)}`} data-testid={id} data-m={`t:${t.id}`} data-home="conversa" data-from={`l:${t.id}`} aria-label={t.title}>
       <header>
@@ -84,7 +86,7 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
         <span className="dim">{t.state === 'pronto' && t.ended_at ? `em ${took(t)}` : named(t.kind, t.state) + (left ? ', fica como está' : '')}</span>
       </header>
       {whole ? <Summary text={whole} /> : t.summary && <Summary text={t.summary} />}
-      {!whole && t.ask && <Summary text={t.ask} />}
+      {done && !whole && t.ask && <Summary text={t.ask} />}
       {part ? <Parts list={t.wanted} /> : <Files list={t.files} />}
       <Prs list={t.prs} />
       {asks && !going && more.lost && <Lost m={more.lost} />}
