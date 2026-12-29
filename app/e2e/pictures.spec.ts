@@ -74,10 +74,15 @@ scene('a resposta', async ({ page, take }) => {
 })
 
 // A análise acaba depois de outra pergunta: a resposta dela vai para o fim, com o pedido citado.
-scene('a resposta que chega depois', async ({ page, take }) => {
+scene('a resposta que chega depois', async ({ page, demo, take }) => {
+  // A análise do demo leva uns 4 s: sem a segurar, numa máquina lenta ela responde antes da segunda mensagem, sem citação.
+  const hold = path.join(demo, 'segura-a-analise')
+  fs.writeFileSync(hold, '')
   await say(page, 'investiga na loja por que a importação está lenta')
   await answered(page, 1)
   await say(page, ASK)
+  await answered(page, 2)
+  fs.rmSync(hold)
   await expect(page.getByTestId('cita')).toBeVisible({ timeout: 40_000 })
   await expect(page.locator('.resposta .text').last()).toContainText('medir com o banco de verdade')
   await answered(page, 3)
