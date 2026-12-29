@@ -7,18 +7,21 @@ import { ASKED, seedLongAsk, SHOWN } from './longo'
 /** Nada do texto fica escondido à direita. */
 const fits = (l: Locator) => l.evaluate((el) => el.scrollWidth <= el.clientWidth)
 
-test('o trabalho parado depois de perguntar: o resultado diz o motivo, e não a resposta de antes', async () => {
+test('o trabalho parado depois de responder: o resultado diz o motivo, e não a resposta de antes', async () => {
   const { page, close } = await launch()
   try {
     await expect(page.getByTestId('link')).toHaveText('ligado')
-    await say(page, 'começa um trabalho na loja para conferir a raiz')
-    const open = page.locator('.meio section[data-testid^="pergunta-"]')
-    await expect(open).toBeVisible({ timeout: 20_000 })
-    await open.getByRole('button', { name: 'Abrir' }).click()
-    await page.getByTestId('ficha').getByRole('button', { name: /^parar/i }).click()
+    await say(page, 'começa um trabalho para a conferência do fechamento')
     const result = page.locator('section[data-testid^="bloco-trabalho:"]')
-    await expect(result.locator('.summary')).toHaveText(/parou/, { timeout: 20_000 })
-    await expect(result).not.toContainText('só as visíveis?')
+    await expect(result).toContainText('Revisei o export', { timeout: 45_000 })
+    await result.getByRole('button', { name: 'Pedir o que falta' }).click()
+    const going = row(page, 'trabalho')
+    await openRow(going)
+    await page.getByTestId('ficha').getByRole('button', { name: /^parar/i }).click()
+    // O resultado parado vira uma linha, que o clique abre.
+    await page.locator('button[data-testid^="bloco-trabalho:"]').click({ timeout: 20_000 })
+    await expect(result.locator('.summary')).toHaveText(/parou/)
+    await expect(result).not.toContainText('Revisei o export')
   } finally {
     await close()
   }
