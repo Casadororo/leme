@@ -612,8 +612,9 @@ fn worker_mode(args: &[String], all: &str) {
         };
         let manda = !said.contains("NAO_MANDA");
         let quantos = if said.contains("dois agentes") { 2 } else { 1 };
+        let etapa = said.contains("etapa");
         out(&format!(
-            "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.001,\"result\":\"{{\\\"manda\\\":{manda},\\\"repo\\\":\\\"{repo}\\\",\\\"quantos\\\":{quantos}}}\"}}"
+            "{{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.001,\"result\":\"{{\\\"manda\\\":{manda},\\\"repo\\\":\\\"{repo}\\\",\\\"quantos\\\":{quantos},\\\"etapa\\\":{etapa}}}\"}}"
         ));
         return;
     }

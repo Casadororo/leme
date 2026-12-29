@@ -5186,15 +5186,17 @@ mod tests {
         };
         let open = |message: &str| crate::actions::open_turn(&cfg, "pedidos", message).unwrap();
         // O que o modelo chama, com a mensagem inteira como ordem.
-        let call = |stage: Option<&str>| {
+        let call_later = |stage: Option<&str>, later: &str| {
             let t = crate::actions::require_turn(&cfg).unwrap();
             let mut args = json!({"repo": "loja", "nome": "mostrar o frete", "briefing": "Mostre.",
-                "itens": [{"texto": "Mostrar o frete"}], "ordem": t["pedido"]});
+                "itens": [{"texto": "Mostrar o frete"}], "ordem": crate::actions::messages(&t)[0]});
             if let Some(stage) = stage {
                 args["etapa"] = stage.into();
             }
+            args["depois"] = later.into();
             crate::order::work(&cfg, &t, &args)
         };
+        let call = |stage: Option<&str>| call_later(stage, "");
         let waits = |id: &str| {
             tasks::waiting_stage(&cfg, &tasks::load(&tasks::path(&cfg, id)).unwrap()).is_some()
         };
@@ -5220,11 +5222,30 @@ mod tests {
         assert!(said.contains("espera no botão"), "{said}");
         assert!(waits(&first) && ids().len() == 1);
 
+        // Uma ordem sobre outra coisa não começa a etapa, mesmo com o modelo dizendo que é ela, na conversa
+        // limpa e na marcada.
+        for marked in [false, true] {
+            open("atualiza o README do projeto");
+            if marked {
+                crate::actions::contaminate(&cfg).unwrap();
+            }
+            let said = call(Some(&first)).unwrap();
+            assert!(said.contains("espera no botão"), "{said}");
+            assert!(waits(&first) && ids().len() == 1);
+        }
+        // O que o portão segurou no anterior continua no botão dele.
+        let mut c = contract::load(&path).unwrap();
+        c.seguro =
+            serde_json::from_value(json!([{"acao": "merge", "alvo": "acme/loja#3"}])).unwrap();
+        contract::save(&path, &c).unwrap();
+
         // Mandada, começa pelo caminho do clique: o botão some, o que ele disse vai junto e o que ele tira sai.
         // Também com texto de outras pessoas na conversa, como depois de qualquer resultado: quem confere a
         // ordem sabe que uma etapa espera, e não vê o texto dela.
-        open("faz a próxima etapa, sem mexer no menu. O merge eu faço");
+        open("faz a próxima etapa, sem mexer no menu");
         crate::actions::contaminate(&cfg).unwrap();
+        // A restrição numa segunda mensagem do mesmo turno também vale.
+        crate::actions::also_at(&crate::actions::turn_path(&cfg), "m2", "o merge eu faço").unwrap();
         let said = call(Some(&first)).unwrap();
         assert!(said.starts_with("comecei"), "{said}");
         assert!(!waits(&first));
@@ -5244,15 +5265,34 @@ mod tests {
         assert!(call(Some(&first)).is_err(), "uma vez só");
         assert_eq!(ids().len(), 2);
 
-        // Duas esperando: mesmo com uma escolhida, o leme manda perguntar antes.
+        assert_eq!(contract::load(&path).unwrap().seguro.len(), 1);
+
+        // Duas esperando: sem o nome na mensagem, o modelo não escolhe, nem na segunda chamada.
         let footer = job("rodapé", "Mostrar o rodapé");
         let header = job("cabeçalho", "Mostrar o cabeçalho");
         let started = ids().len();
         open("faz a próxima etapa");
         let said = call(Some(&footer)).unwrap();
         assert!(said.contains(&footer) && said.contains(&header), "{said}");
-        assert!(said.contains("pergunte a ele"), "{said}");
+        for _ in 0..2 {
+            let said = call(Some(&footer)).unwrap();
+            assert!(said.contains("pelo nome"), "{said}");
+        }
         assert_eq!(ids().len(), started);
+        // Com o nome, começa a dele, e o passo de depois que ele pediu vai junto.
+        open("faz a próxima etapa do rodapé e depois me avisa");
+        let mut said = call_later(Some(&footer), "depois me avisa").unwrap();
+        if !said.starts_with("comecei") {
+            said = call_later(Some(&footer), "depois me avisa").unwrap();
+        }
+        assert!(said.starts_with("comecei"), "{said}");
+        assert!(!waits(&footer) && waits(&header));
+        assert_eq!(ids().len(), started + 1);
+        let later: Vec<String> = tasks::all(&cfg)
+            .into_iter()
+            .filter_map(|t| t.task.depois)
+            .collect();
+        assert_eq!(later, ["depois me avisa"]);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

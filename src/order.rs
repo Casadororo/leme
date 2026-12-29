@@ -353,6 +353,8 @@ struct Read {
     manda: bool,
     repo: String,
     quantos: u64,
+    /// O trecho manda fazer a etapa que espera, e não outra coisa (só quando há uma).
+    etapa: bool,
 }
 
 /// O que se acrescenta a quem lê quando o trecho é uma pergunta e o que ele pede é investigar.
@@ -364,7 +366,9 @@ ou saber se algo é possível («dá para confiar…?», «pode isso?») continu
 /// fazer. O texto da etapa não vai, porque pode ser de outra pessoa.
 const STAGE_WAITS: &str = "Um trabalho dele parou com a próxima etapa esperando. Mandar fazer ou começar essa etapa \
 («faz a próxima etapa», «pode começar a próxima») é ordem que diz o que fazer: `manda` true. A pergunta sobre ela e \
-o aceite solto («sim», «pode ir») continuam false.";
+o aceite solto («sim», «pode ir») continuam false.
+
+`etapa`: true só se o trecho manda fazer ou começar essa etapa. Se manda outra coisa, ou na dúvida, false.";
 
 fn read(
     cfg: &Config,
@@ -396,10 +400,14 @@ fn read(
     if stage {
         prompt += &format!("\n\n{STAGE_WAITS}");
     }
-    let rule = json!({"ferramentas": [], "avulsa": true, "esquema": {"type": "object",
+    let mut rule = json!({"ferramentas": [], "avulsa": true, "esquema": {"type": "object",
         "additionalProperties": false, "required": ["manda", "repo", "quantos"], "properties": {
             "manda": {"type": "boolean"}, "repo": {"enum": repos},
             "quantos": {"type": "integer", "minimum": 1, "maximum": 8}}}});
+    if stage {
+        rule["esquema"]["properties"]["etapa"] = json!({"type": "boolean"});
+        rule["esquema"]["required"] = json!(["manda", "repo", "quantos", "etapa"]);
+    }
     let at = crate::brain::run_dir(cfg)?.join(format!("ordem-{}.json", crate::brain::uuid()?));
     let kind = worker::Kind {
         model: cfg.fast_model(),
@@ -421,6 +429,7 @@ fn read(
         manda: v["manda"] == true,
         repo: v["repo"].as_str().ok_or("sem repo")?.into(),
         quantos: v["quantos"].as_u64().unwrap_or(1),
+        etapa: v["etapa"] == true,
     })
 }
 
@@ -584,7 +593,8 @@ fn his(
         "nao_dito" => cfg.repos.iter().map(|(r, _)| count(r)).sum(),
         _ => count(repo),
     };
-    (read.manda && started < read.quantos).then_some((unsaid, unsaid || polite))
+    let asked_for = !stage || read.etapa;
+    (read.manda && asked_for && started < read.quantos).then_some((unsaid, unsaid || polite))
 }
 
 /// Ele fala em navegador, tela ou web: o agente vai precisar deles, e quem os dá é o Enter.
@@ -792,7 +802,7 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         }
     }
     if !stage.is_empty() {
-        return asked_stage(cfg, &c, t, ws, stage, quote, from);
+        return asked_stage(cfg, &c, t, ws, stage, quote, s("depois").trim(), from);
     }
     // O mesmo pedido com outro nome subiria em dobro, e um «pronto» com o nome errado começaria o que não
     // é: o modelo diz, uma vez, se é o que espera.
@@ -1014,8 +1024,24 @@ fn stages(cfg: &Config, ws: &str, repo: Option<&str>) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Uma mensagem do turno traz uma palavra do nome do trabalho `id` que os nomes dos outros não têm.
+fn names(t: &Value, id: &str, waiting: &[(String, String)]) -> bool {
+    let of = |mine: bool| {
+        (waiting.iter().filter(|(o, _)| (o == id) == mine))
+            .flat_map(|(_, name)| words(name))
+            .map(|w| w.0)
+            .filter(|w| w.chars().count() >= 4)
+            .collect::<Vec<String>>()
+    };
+    let (mine, others) = (of(true), of(false));
+    (actions::messages(t).into_iter())
+        .flat_map(words)
+        .any(|w| mine.contains(&w.0) && !others.contains(&w.0))
+}
+
 /// A etapa que espera o botão, mandada pela conversa: começa pelo mesmo caminho do clique, e o botão some.
-/// Só com a ordem que começaria um trabalho sem Enter; no resto, o botão é o Enter dela.
+/// Só quando quem confere à parte lê que ele mandou fazê-la; no resto, o botão é o Enter dela.
+#[allow(clippy::too_many_arguments)]
 fn asked_stage(
     cfg: &Config,
     c: &rusqlite::Connection,
@@ -1023,6 +1049,7 @@ fn asked_stage(
     ws: &str,
     id: &str,
     quote: &str,
+    later: &str,
     from: Option<String>,
 ) -> Res<String> {
     let (path, job) = tasks::by_id(cfg, id)?;
@@ -1035,21 +1062,25 @@ fn asked_stage(
     if verdict == Verdict::No {
         return Err(format!("{REFUSED} {}", crate::mcp::OFFER).into());
     }
-    // Melhorar o leme é sempre com Enter.
+    // Com mais de uma esperando, só o nome do trabalho na mensagem diz de qual ele fala: o modelo não escolhe.
+    let waiting = stages(cfg, ws, None);
+    if waiting.len() > 1 && !names(t, id, &waiting) {
+        not_started(cfg)?;
+        let all: Vec<String> = waiting.iter().map(|(_, n)| format!("«{n}»")).collect();
+        return Ok(format!(
+            "Não comecei: há mais de uma etapa esperando, e a mensagem não diz de qual trabalho. Pergunte a \
+             ele de qual fala, pelo nome ({}), ou ele clica no botão da que quer.",
+            all.join(" ou ")
+        ));
+    }
+    // Melhorar o leme é sempre com Enter. Fora isso, quem confere à parte tem de ler que ele mandou fazer a
+    // etapa, também na conversa limpa: o texto dela não é do modelo, e uma ordem sobre outra coisa não a começa.
     let next = crate::contract::load(&path)?.seguir;
     let ordered = !improve::is(&next)
-        && match verdict {
-            Verdict::Go => true,
-            // O repositório é o do trabalho. Sem ele dito, só com uma etapa esperando, e num que ele mesmo
-            // tenha escolhido.
-            Verdict::Card { tainted: true } => match his(cfg, c, t, quote, repo, false, true) {
-                Some((unsaid, _)) => {
-                    !unsaid || stages(cfg, ws, None).len() == 1 && !crate::contract::chosen(&path)
-                }
-                None => false,
-            },
-            _ => false,
-        };
+        && matches!(verdict, Verdict::Go | Verdict::Card { tainted: true })
+        // O repositório é o do trabalho; sem ele dito, não vale o que o modelo tinha escolhido.
+        && his(cfg, c, t, quote, repo, false, true)
+            .is_some_and(|(unsaid, _)| !unsaid || !crate::contract::chosen(&path));
     if !ordered {
         not_started(cfg)?;
         return Ok(format!(
@@ -1057,15 +1088,25 @@ fn asked_stage(
              começa. Diga isso a ele, e não abra outro trabalho para ela."
         ));
     }
-    // O que ele disse ao mandar (uma restrição, um detalhe) vai ao trabalho novo com o que já tinha dito, e
-    // o que ele tira ali («o merge eu faço») não passa.
-    if let Some((message, _)) = cited(t, quote) {
-        let message = message.to_string();
-        crate::contract::edit(&path, |c| {
-            outward::hear(c, &message);
-            c.palavras.push(message);
-        })?;
+    if !later.is_empty() {
+        tasks::later(cfg, t, id, later)?;
     }
+    // O que ele disse neste turno (uma restrição, um detalhe) vai ao trabalho novo com o que já tinha dito, e
+    // o que ele tira ali («o merge eu faço») não passa.
+    let coming = t["por_ler"].as_array().into_iter().flatten();
+    let said: Vec<String> = (actions::messages(t).into_iter())
+        .chain(coming.filter_map(Value::as_str))
+        .map(String::from)
+        .collect();
+    crate::contract::edit(&path, |c| {
+        // O que o portão segurou no anterior continua no botão dele, como depois de um clique.
+        let held = c.seguro.clone();
+        for message in &said {
+            outward::hear(c, message);
+            c.palavras.push(message.clone());
+        }
+        c.seguro = held;
+    })?;
     let before: Vec<String> = tasks::all(cfg).into_iter().map(|s| s.task.id).collect();
     let said = agents::start_asked(cfg, &path, &text)?;
     if said.is_empty() {

@@ -183,11 +183,15 @@ núcleo, com teste.
     O clique começa só ela; a permissão não vem do texto, e o botão avisa quando ela leva o merge.
   - **Pedida na conversa, é a mesma etapa** (`order::asked_stage`): um trabalho que o modelo começaria no
     repositório de uma etapa que espera volta a ele uma vez, com o id dela (`etapa`, no `comecar_trabalho`); com
-    duas esperando, a resposta manda perguntar de qual ele fala. Ela começa só com a ordem que começaria um
-    trabalho sem Enter (na conversa marcada, a ordem completa, `order::his`), fora de uma melhoria do leme, pelo
-    caminho do clique: o texto é o que o botão mostra, o nome, o briefing e os itens do modelo não contam, o que
-    ele tirou na mensagem não passa, e o botão some. No resto, a resposta manda ao botão. Fica aberto: um
-    trabalho que o modelo abra em outro repositório sem dizer `etapa`, ou depois de dizer que é outro.
+    duas esperando, a resposta manda perguntar de qual ele fala, e o núcleo só começa a que a mensagem nomeia
+    (uma palavra do nome do trabalho, que os nomes dos outros não têm). Ela começa só quando a leitura à parte
+    diz que o trecho manda fazer essa etapa (`etapa`), também na conversa limpa, porque o texto não é do modelo
+    e uma ordem sobre outro assunto não a começa; e só com o que começaria um trabalho sem Enter, fora de uma
+    melhoria do leme. Começa pelo caminho do clique: o texto é o que o botão mostra, o nome, o briefing e os
+    itens do modelo não contam, todas as mensagens do turno vão ao trabalho, o que ele tirou nelas não passa, o
+    passo pedido para depois vai junto, o que o portão segurou no trabalho anterior continua no botão dele, e o
+    botão da etapa some. No resto, a resposta manda ao botão. Fica aberto: um trabalho que o modelo abra em outro
+    repositório sem dizer `etapa`, ou depois de dizer que é outro.
   - **O clique só vale para o que ele leu:** o «como se confere» de uma etapa que esperou o clique não vai ao
     trabalho novo, e a pergunta dela aparece junto do botão antes de ir ao briefing. A etapa e a pergunta que o
     modelo escreve têm até 300 letras; acima disso, o pedido volta a ele.
