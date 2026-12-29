@@ -290,8 +290,8 @@ fn kind_line(r: &Rule) -> Option<String> {
 /// As regras no prompt da conversa, com o id de cada uma, para ela poder mudar a certa.
 pub fn for_chat(cfg: &Config) -> String {
     let mut out = String::from(
-        "\n## Regras de trabalho\n\nComo o operador quer os trabalhos, as análises e as pesquisas que \
-         você abre; já vão com cada um. Para mudar uma daqui para a frente, `mudar_regra`: só vale com o \
+        "\n## Regras de trabalho\n\nComo o operador quer o que você abre fora da conversa \
+         (trabalhos e pesquisas); já vão com cada um. Para mudar uma daqui para a frente, `mudar_regra`: só vale com o \
              Enter dele no cartão, e regra nenhuma libera o que o leme bloqueia.\n\n",
     );
     for r in list(cfg) {

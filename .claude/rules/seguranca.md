@@ -700,8 +700,10 @@ volta ao modelo:
 
 ## Análise na pasta (`abrir_analise`, `seguir_analise`)
 
-No `agy` ela só lê, como descrito em «O CLI oficial»; o que segue é o do Claude Code, e os
-pontos sobre o pedido do operador, a resposta que contamina o turno e os tetos valem nos dois.
+**Hoje ela é só do `agy`,** onde só lê, como descrito em «O CLI oficial». No Claude Code o cérebro não vê
+as duas ferramentas: o que ia para uma análise é um trabalho, com as conferências e as travas de um
+trabalho, e a análise que já estava aberta termina. O que segue descreve a sessão dela, e os pontos sobre
+o pedido do operador, a resposta que contamina o turno e os tetos valem nos dois.
 
 - Uma sessão do Claude Code na pasta de um repositório do `repos.toml`, com as permissões da conta e
   as da pasta (as mesmas dos trabalhos) e os segredos negados no `--settings`. Nunca com uma flag que

@@ -20,8 +20,6 @@ pub(crate) const OFFER: &str = "Se a mensagem dele é curta demais para citar (�
                      pergunte se é para fazer, dizendo em que repositório, e o «sim» dele começa um \
                         trabalho.";
 
-const AGY_ANALYSIS: &str = "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela lê e procura no código e nos docs daquela pasta e lê o histórico (git e gh, só leitura). As instruções de lá não carregam sozinhas. Aqui ela não roda teste nem comando, não grava arquivo, não consulta banco e não lê Slack nem cards: leia você o que ela precisar e ponha no briefing. Use quando o pedido precisa de várias etapas de leitura dentro de um repositório: achar a causa de um erro, levantar onde algo é usado, escrever uma consulta ou um ajuste que o operador vai rodar. Não use para pergunta simples (responda você) nem para raciocínio difícil que não precisa do repositório (pensar_fundo). Ela roda fora da conversa: a ferramenta volta na hora, e quando ela acaba o leme abre outro turno do mesmo pedido com o resultado, em que você responde ao operador na sua voz. Não peça confirmação: só passe em ordem as palavras do operador neste turno.";
-
 /// O critério do trabalho e da pesquisa que vão no modelo forte (`Config::complex`).
 const COMPLEX: &str = "true quando for complexo: muitas partes que dependem umas das outras, risco alto (dinheiro, dados, segurança, produção), causa desconhecida ou desenho novo. Vai no modelo forte, que custa várias vezes mais: na dúvida, não marque.";
 
@@ -73,6 +71,10 @@ pub(crate) fn tools(cfg: &Config) -> Value {
     if !cfg.repos.is_empty() {
         repos["enum"] = cfg.repos.iter().map(|(k, _)| k.as_str()).collect();
     }
+    let roda = match cfg.backend {
+        crate::config::Backend::Claude => "um trabalho (comecar_trabalho)",
+        crate::config::Backend::Agy => "uma análise (abrir_analise)",
+    };
     let mut list = json!([
         {
             "name": "recall",
@@ -145,7 +147,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "comecar_trabalho",
-            "description": "Começa um trabalho de várias etapas na pasta de um repositório, que roda sozinho fora da conversa: código e PR, uma investigação longa, um lote. É o agente do operador: quando ele pede um agente, com qualquer palavra («sobe», «abre», «manda», «bota um agente», «em paralelo»), é esta, também para investigar, ler ou medir (tipo «entender»): ele aparece na barra, o operador entra nele para conversar, e ele segue enquanto o operador faz outra coisa. Sem ele pedir agente nem trabalho, o que é só ler ou pesquisar você faz com as suas leituras (código, git, gh) ou com o aprofundar. O leme grava o briefing com o contexto da frente e as rotinas de trabalho, e o trabalho segue as regras do repositório. Só quando o operador pediu: passe em ordem as palavras dele neste turno, literais, ou as palavras com que ele aceitou a oferta que você fez no turno anterior, quaisquer que sejam; o trabalho começa na hora e aparece na barra, ou aparece um cartão que ele confirma com Enter. Um pedido dele que não começou (a pasta ainda fechada, uma falha de fora) fica guardado: quando ele disser que resolveu, chame de novo com as palavras dele, sem perguntar outra vez. Nunca peça a ele uma palavra certa nem explique regra de confirmação. Ideia sua nunca chama esta ferramenta: vai numa frase no fim da resposta. Se o trabalho precisar do operador, a pergunta aparece na barra e ele responde pela conversa da tarefa.",
+            "description": "Começa um trabalho de várias etapas na pasta de um repositório, que roda sozinho fora da conversa: código e PR, uma investigação longa, um lote. É o agente do operador: quando ele pede um agente, com qualquer palavra («sobe», «abre», «manda», «bota um agente», «em paralelo»), é esta, também para investigar, ler ou medir (tipo «entender»): ele aparece na barra, o operador entra nele para conversar, e ele segue enquanto o operador faz outra coisa. Também é esta quando o que ele pede exige rodar ou testar algo num repositório (uma consulta no banco local, medir um relatório lento, testar um ajuste, montar um lote), mesmo sem falar em agente (tipo «entender»). Sem ele pedir agente nem trabalho, o que se resolve lendo você faz aqui, com as suas leituras (código, git, gh) ou com o aprofundar. O leme grava o briefing com o contexto da frente e as rotinas de trabalho, e o trabalho segue as regras do repositório. Só quando o operador pediu: passe em ordem as palavras dele neste turno, literais, ou as palavras com que ele aceitou a oferta que você fez no turno anterior, quaisquer que sejam; o trabalho começa na hora e aparece na barra, ou aparece um cartão que ele confirma com Enter. Um pedido dele que não começou (a pasta ainda fechada, uma falha de fora) fica guardado: quando ele disser que resolveu, chame de novo com as palavras dele, sem perguntar outra vez. Nunca peça a ele uma palavra certa nem explique regra de confirmação. Ideia sua nunca chama esta ferramenta: vai numa frase no fim da resposta. Se o trabalho precisar do operador, a pergunta aparece na barra e ele responde pela conversa da tarefa.",
             "inputSchema": {"type": "object", "properties": {
                 "repo": repos,
                 "nome": {"type": "string", "description": "nome curto do trabalho, como aparece na barra"},
@@ -198,7 +200,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "dizer_ao_trabalho",
-            "description": "Deixa uma mensagem do operador para uma pesquisa que está rodando ou para um trabalho num repositório, rodando, esperando resposta ou já acabado: ela vai na próxima pausa dele, sem perder o que ele já fez, e ele responde na conversa dele. Só com as palavras do operador neste turno, literais, em texto: «diz ao trabalho das settings: só o backend» leva «só o backend». Nunca para dizer algo seu. Desistir, adiar ou mudar uma etapa que ainda não começou (a lista de tarefa mostra «depois:») é mensagem ao trabalho que está antes dela, com as palavras dele: sem isso o leme a começa sozinho. O trabalho que parou antes de começar não recebe mensagem: se o operador quer tentar de novo ou desistir, com quaisquer palavras, diga qual em parado. Ache o id com tarefa, sem id.",
+            "description": "Deixa uma mensagem do operador para uma pesquisa que está rodando ou para um trabalho num repositório, rodando, esperando resposta ou já acabado: ela vai na próxima pausa dele, sem perder o que ele já fez, e ele responde na conversa dele. A mensagem que segue o assunto de um trabalho e pede que ele olhe de novo vai a ele, e não a um trabalho novo. Só com as palavras do operador neste turno, literais, em texto: «diz ao trabalho das settings: só o backend» leva «só o backend». Nunca para dizer algo seu. Desistir, adiar ou mudar uma etapa que ainda não começou (a lista de tarefa mostra «depois:») é mensagem ao trabalho que está antes dela, com as palavras dele: sem isso o leme a começa sozinho. O trabalho que parou antes de começar não recebe mensagem: se o operador quer tentar de novo ou desistir, com quaisquer palavras, diga qual em parado. Ache o id com tarefa, sem id.",
             "inputSchema": {"type": "object", "properties": {
                 "id": {"type": "string", "description": "o id da tarefa, como a lista de tarefa o mostra"},
                 "texto": {"type": "string", "description": "o que o operador mandou dizer, com as palavras dele, literais"},
@@ -222,7 +224,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
         },
         {
             "name": "abrir_analise",
-            "description": "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela trabalha lá como o operador trabalharia, com as instruções, as regras, os procedimentos e os conectores daquela pasta; lê código e dados, roda comandos, testa localmente e itera. Use só quando o pedido exige rodar ou testar algo dentro de um repositório: rodar uma consulta no banco local, medir um relatório lento com dados, testar ajustes, montar um lote. Ela custa várias vezes um turno seu: ler código, diagnosticar e escrever uma consulta ou um texto pelas regras de lá, você faz aqui. Ela roda fora da conversa: a ferramenta volta na hora, e quando ela acaba o leme abre outro turno do mesmo pedido com o resultado, em que você responde ao operador na sua voz.  Não peça confirmação: só passe em ordem as palavras do operador neste turno. Mudar código para um PR continua sendo trabalho (comecar_trabalho). E uma análise não é um agente: quando ele pede um agente, é comecar_trabalho, também para investigar, ler ou medir (tipo «entender»).",
+            "description": "Abre uma análise na pasta de um repositório e passa a ela o pedido: ela lê e procura no código e nos docs daquela pasta e lê o histórico (git e gh, só leitura). As instruções de lá não carregam sozinhas. Aqui ela não roda teste nem comando, não grava arquivo, não consulta banco e não lê Slack nem cards: leia você o que ela precisar e ponha no briefing. Use quando o pedido precisa de várias etapas de leitura dentro de um repositório: achar a causa de um erro, levantar onde algo é usado, escrever uma consulta ou um ajuste que o operador vai rodar. Não use para pergunta simples (responda você) nem para raciocínio difícil que não precisa do repositório (pensar_fundo). Ela roda fora da conversa: a ferramenta volta na hora, e quando ela acaba o leme abre outro turno do mesmo pedido com o resultado, em que você responde ao operador na sua voz. Não peça confirmação: só passe em ordem as palavras do operador neste turno.",
             "inputSchema": {"type": "object", "properties": {
                 "repositorio": repos,
                 "assunto": {"type": "string", "description": "o assunto em poucas palavras, como a barra mostra e o operador chama («relatório de rastreio lento»)"},
@@ -287,33 +289,31 @@ pub(crate) fn tools(cfg: &Config) -> Value {
             "description": "Diz para onde foi um pedido do operador, pelo número que o leme deu a ele. Use quando houver mais de um pedido no turno, quando o leme listar um que ficou sem destino ou que esperava o operador, e quando um pedido ficar parado numa decisão dele. Uma chamada por pedido, antes de escrever a resposta. É registro do leme: não fale dele nem do número ao operador.",
             "inputSchema": {"type": "object", "properties": {
                 "pedido": {"type": "integer", "description": "o número do pedido"},
-                "como": {"type": "string", "enum": crate::requests::FATES, "description": "respondido: a resposta já o resolve. trabalho: um trabalho, uma pesquisa ou uma análise está com ele. cartao: um cartão espera o Enter. seguido: foi a um trabalho que já rodava, ou corrige outro pedido. espera: falta uma decisão que só o operador toma"},
+                "como": {"type": "string", "enum": crate::requests::FATES, "description": "respondido: a resposta já o resolve. trabalho: um trabalho ou uma pesquisa (algo que roda fora da conversa) está com ele. cartao: um cartão espera o Enter. seguido: foi a um trabalho que já rodava, ou corrige outro pedido. espera: falta uma decisão que só o operador toma"},
                 "nota": {"type": "string", "description": "em espera, a pergunta ao operador, numa frase"}},
                 "required": ["pedido", "como"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
         },
         {
             "name": "pensar_fundo",
-            "description": "Passa o resto deste turno para um modelo mais forte, nesta mesma conversa e com tudo o que ela já tem. Custa várias vezes um turno seu: chame só quando o operador pede que pense melhor, ou corrige pela segunda vez a mesma coisa. O que exige rodar ou testar dentro de um repositório vai para uma análise (abrir_analise), não para esta. Volta na hora; o turno seguinte começa no modelo de sempre. Nunca para conversa simples, confirmação ou o que a memória responde. Não é a pesquisa: o aprofundar lê muito código fora da conversa; este pensa melhor aqui.",
+            "description": format!("Passa o resto deste turno para um modelo mais forte, nesta mesma conversa e com tudo o que ela já tem. Custa várias vezes um turno seu: chame só quando o operador pede que pense melhor, ou corrige pela segunda vez a mesma coisa. O que exige rodar ou testar dentro de um repositório vai para {roda}, não para esta. Volta na hora; o turno seguinte começa no modelo de sempre. Nunca para conversa simples, confirmação ou o que a memória responde. Não é a pesquisa: o aprofundar lê muito código fora da conversa; este pensa melhor aqui."),
             "inputSchema": {"type": "object", "properties": {
                 "motivo": {"type": "string", "description": "numa frase, o que torna este turno difícil"}},
                 "required": ["motivo"]},
             "annotations": {"readOnlyHint": true, "openWorldHint": false},
         }
     ]);
-    // No `agy` a análise só lê (`agy_read`): a descrição não promete o que ela não faz.
-    if cfg.backend == crate::config::Backend::Agy
-        && let Some(t) = list
-            .as_array_mut()
-            .and_then(|l| l.iter_mut().find(|t| t["name"] == "abrir_analise"))
-    {
-        t["description"] = AGY_ANALYSIS.into();
-    }
     if let Some(t) = list
         .as_array_mut()
         .and_then(|l| l.iter_mut().find(|t| t["name"] == "agendar"))
     {
         offer_wait(cfg, t);
+    }
+    // No Claude Code o que a análise fazia é um trabalho: ela é só do `agy` (`sessions.rs`).
+    if cfg.backend == crate::config::Backend::Claude {
+        list.as_array_mut()
+            .unwrap()
+            .retain(|t| t["name"] != "abrir_analise" && t["name"] != "seguir_analise");
     }
     // O `agy` não tem os conectores da conta: ele lê cards e Slack pelos leitores do leme. E não
     // roda trabalho em segundo plano, nem tem a marca de complexo.
@@ -381,7 +381,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
     if cards::enabled(cfg) {
         list.as_array_mut().unwrap().push(json!({
             "name": "propor_card",
-            "description": "Propõe um card novo em qualquer quadro que o operador alcança. Não cria: o operador vê o cartão com o texto, o quadro e o seu raciocínio, e decide com Enter (pode trocar o quadro antes). Só dentro de um pedido do operador. Você escolhe o quadro: antes, recall com o assunto e «card quadro» (onde cards parecidos foram parar, e os quadros que o operador trocou) e as ferramentas de card com os quadros de agora. Sem um quadro claro, não proponha: pergunte ao operador numa frase, com as opções. A primeira linha do texto é o título; o resto, o que fazer, com o contexto que a memória e a conversa trouxeram. Card de um problema relatado (um fio, um print): antes, descubra a tela, o repositório e a causa geral lendo o código, e o card traz o componente, o arquivo, a causa geral e onde mais se repete; a explicação do fio é o ponto de partida. Se o operador pediu para mapear antes, o leme recusa o card sem leitura de código nem análise no turno.",
+            "description": "Propõe um card novo em qualquer quadro que o operador alcança. Não cria: o operador vê o cartão com o texto, o quadro e o seu raciocínio, e decide com Enter (pode trocar o quadro antes). Só dentro de um pedido do operador. Você escolhe o quadro: antes, recall com o assunto e «card quadro» (onde cards parecidos foram parar, e os quadros que o operador trocou) e as ferramentas de card com os quadros de agora. Sem um quadro claro, não proponha: pergunte ao operador numa frase, com as opções. A primeira linha do texto é o título; o resto, o que fazer, com o contexto que a memória e a conversa trouxeram. Card de um problema relatado (um fio, um print): antes, descubra a tela, o repositório e a causa geral lendo o código, e o card traz o componente, o arquivo, a causa geral e onde mais se repete; a explicação do fio é o ponto de partida. Se o operador pediu para mapear antes, o leme recusa o card sem leitura de código no turno.",
             "inputSchema": {"type": "object", "properties": {
                 "quadro": {"type": "string", "description": "o slug do quadro, como o leitor de cards o devolve"},
                 "coluna": {"type": "string", "description": "só quando o pedido ou o quadro pede outra; sem ela, o card nasce na coluna de entrada do quadro"},
@@ -457,27 +457,6 @@ fn replaces(args: &Value) -> Res<Option<i64>> {
                 .ok_or("substitui é o número do cartão que espera")?,
         )),
     }
-}
-
-/// A `ordem` de uma análise (nova ou seguida) que fala em agente volta ao modelo, uma vez no turno: para o operador, agente é um
-/// trabalho. Não é trava: se o agente ali é o assunto, a mesma chamada passa. Sem trabalho em segundo plano
-/// (`agy`), não há o que oferecer.
-fn asked_for_agent(cfg: &Config, args: &Value) -> Res<()> {
-    let quote = args["ordem"].as_str().unwrap_or_default();
-    let named = ["agente", "agentes"]
-        .iter()
-        .any(|w| crate::order::quotes(quote, w));
-    if !named
-        || crate::agents::jobs_on(cfg).is_err()
-        || actions::require_turn(cfg)?["agente"].is_array()
-    {
-        return Ok(());
-    }
-    actions::push_turn(cfg, "agente", &true.into())?;
-    Err("nada foi para uma análise ainda: ele pediu um agente, então use comecar_trabalho (tipo «entender» \
-         para investigar, ler ou medir), com as mesmas palavras em ordem. Se ali o agente é só o assunto, e \
-         ele não pediu um, faça a mesma chamada de novo. Não fale desta conferência."
-        .into())
 }
 
 pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
@@ -557,7 +536,6 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
         "abrir_analise" | "seguir_analise" => {
             // A sessão na pasta, que o operador vê como uma análise: como a pesquisa, só num turno
             // aberto por ele e com as palavras dele, nos tetos das Configurações (`sessions.rs`).
-            asked_for_agent(cfg, args)?;
             return crate::sessions::ask(cfg, args, name == "abrir_analise");
         }
         "pensar_fundo" => {
@@ -662,7 +640,7 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
             // T2: sempre cartão, com o texto e o quadro exatos, e o Enter.
             let t = actions::require_turn(cfg)?;
             if must_map(&t, actions::reads(cfg)) {
-                return Err(MAP_FIRST.into());
+                return Err(map_first(cfg).into());
             }
             let a = cards::proposal(cfg, args)?;
             let c = db::open(&cfg.db_path())?;
@@ -841,7 +819,11 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 let t = crate::order::hearing(&db::open(&cfg.db_path())?, t.clone())?;
                 crate::order::way_out(&t, text, way)?;
             }
-            let line = tasks::tell(cfg, id, way.unwrap_or(text))?;
+            let pics = match way {
+                None => crate::images::listed(cfg, &t["imagens"]),
+                Some(_) => String::new(),
+            };
+            let line = tasks::tell_with(cfg, id, way.unwrap_or(text), &pics)?;
             if let Ok(c) = db::open(&cfg.db_path()) {
                 let from = crate::order::asker(&t, text);
                 crate::requests::link(&c, from.as_deref(), id, "seguido", "");
@@ -1025,7 +1007,7 @@ fn content(cfg: &Config, name: &str, args: &Value) -> Res<Vec<Value>> {
 
 /// A trava leve do card: o operador pediu, neste turno, para mapear o problema antes («mapeia»,
 /// «investiga», «olha antes», «descobre a causa»), e o cérebro chegou ao `propor_card` sem ler código
-/// (`reads`) e sem análise no turno. Volta com `MAP_FIRST`. Só com o pedido explícito: o card de um
+/// (`reads`) e sem análise no turno. Volta com `map_first`. Só com o pedido explícito: o card de um
 /// assunto que não tem código fica com a persona.
 fn must_map(t: &Value, reads: usize) -> bool {
     let analysed = t["passos"]
@@ -1034,11 +1016,28 @@ fn must_map(t: &Value, reads: usize) -> bool {
     reads == 0 && !analysed && asks_to_map(t["pedido"].as_str().unwrap_or_default())
 }
 
-const MAP_FIRST: &str = "mapeie antes: o operador pediu neste turno para mapear o problema antes \
-    do card, e você não leu código nem abriu análise. Descubra de que tela e de que repositório é o \
-    problema (a imagem, o fio, a memória, os repositórios) e abra uma análise lá com abrir_analise, \
-    ou siga a que já está aberta, até a causa geral no código; o card você propõe no turno em que ela \
-    responder, com o que ela achou. Se nenhum repositório tem a tela, diga isso ao operador numa frase em vez de propor.";
+fn map_first(cfg: &Config) -> String {
+    let look = match cfg.backend {
+        crate::config::Backend::Claude => {
+            "leia o código lá até a causa geral e proponha o card. Se só rodando dá para saber, comece um \
+             trabalho (tipo «entender») e diga a ele que o card sai quando ele pedir, depois do resultado"
+        }
+        crate::config::Backend::Agy => {
+            "abra uma análise lá com abrir_analise, ou siga a que já está aberta, até a causa geral no \
+             código; o card você propõe no turno em que ela responder, com o que ela achou"
+        }
+    };
+    let analysis = match cfg.backend {
+        crate::config::Backend::Claude => "",
+        crate::config::Backend::Agy => " nem abriu análise",
+    };
+    format!(
+        "mapeie antes: o operador pediu neste turno para mapear o problema antes do card, e você não leu \
+         código{analysis}. Descubra de que tela e de que repositório é o problema (a imagem, o fio, \
+         a memória, os repositórios) e {look}. Se nenhum repositório tem a tela, diga isso ao operador numa \
+         frase em vez de propor."
+    )
+}
 
 /// As palavras do operador pedem para olhar antes: «mapeia», «investiga», «olha antes», «descobre»,
 /// «causa raiz», «mapear o problema». «mapear» sozinho não conta: pode ser o nome de um quadro.
@@ -1290,24 +1289,27 @@ mod tests {
             )
             .is_none()
         );
-        // No `agy` a análise só lê, e a descrição dela diz isso.
+        // A análise é só do `agy`, que só lê; no Claude Code o lugar dela é um trabalho.
         let agy = Config {
             backend: crate::config::Backend::Agy,
             ..cfg.clone()
         };
-        let described = |c: &Config| {
-            tools(c)
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|t| t["name"] == "abrir_analise")
-                .unwrap()["description"]
-                .to_string()
-        };
-        assert!(described(&cfg).contains("testa localmente"));
-        assert!(described(&agy).contains("não roda teste nem comando"));
-        // E não oferece trabalho em segundo plano.
         let listed = tools(&agy).to_string();
+        for only_agy in [
+            "\"abrir_analise\"",
+            "\"seguir_analise\"",
+            "vai para uma análise",
+        ] {
+            assert!(listed.contains(only_agy), "{only_agy}");
+        }
+        assert!(listed.contains("não roda teste nem comando"));
+        let here = tools(&cfg).to_string();
+        assert!(
+            !here.contains("analise") && !here.contains("nálise"),
+            "{here}"
+        );
+        assert!(here.contains("vai para um trabalho (comecar_trabalho)"));
+        // E não oferece trabalho em segundo plano.
         assert!(!listed.contains("\"comecar_trabalho\""));
         assert!(!listed.contains("\"dizer_ao_trabalho\""));
         assert!(!listed.contains("\"complexo\""));
@@ -1335,8 +1337,6 @@ mod tests {
                 "retirar_cartao",
                 "dizer_ao_trabalho",
                 "aprofundar",
-                "abrir_analise",
-                "seguir_analise",
                 "agendar",
                 "agenda",
                 "cancelar_agendada",
@@ -1363,36 +1363,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(e["error"]["code"], -32601);
-    }
-
-    /// A `ordem` de uma análise que fala em agente volta uma vez; repetida, segue para a análise (que aqui
-    /// para por falta de repositório), e o agente que é só palavra de outro assunto não se perde.
-    #[test]
-    fn an_analysis_asked_as_an_agent_goes_back_once() {
-        let cfg = crate::fronts::tests::config("mcp-pediu-agente");
-        cfg.ensure_data_dir().unwrap();
-        let try_it = |said: &str| {
-            actions::open_turn(&cfg, "geral", said).unwrap();
-            let args = json!({ "ordem": said });
-            let first = call(&cfg, "abrir_analise", &args).unwrap_err().to_string();
-            let second = call(&cfg, "abrir_analise", &args).unwrap_err().to_string();
-            (first, second)
-        };
-        let (first, second) = try_it("sobe um agente para olhar esse erro");
-        assert!(first.contains("use comecar_trabalho"), "{first}");
-        assert!(second.contains("falta repositorio"), "{second}");
-        actions::open_turn(&cfg, "geral", "manda um agente ver isso").unwrap();
-        let args = json!({"ordem": "manda um agente ver isso"});
-        let text = call(&cfg, "seguir_analise", &args).unwrap_err().to_string();
-        assert!(text.contains("use comecar_trabalho"), "{text}");
-        let (first, _) = try_it("mede o tempo do relatório de vendas");
-        assert!(first.contains("falta repositorio"), "{first}");
-        let mut agy = cfg.clone();
-        agy.backend = crate::config::Backend::Agy;
-        actions::open_turn(&agy, "geral", "sobe um agente para olhar").unwrap();
-        let args = json!({"ordem": "sobe um agente para olhar"});
-        let text = call(&agy, "abrir_analise", &args).unwrap_err().to_string();
-        assert!(text.contains("falta repositorio"), "{text}");
     }
 
     /// A leitura do Slack devolve ao cérebro as imagens do fio como imagens, depois do texto de

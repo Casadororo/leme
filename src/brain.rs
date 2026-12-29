@@ -52,7 +52,9 @@ pub fn system_prompt(cfg: &Config) -> String {
         // leme.
         prompt.push_str(
             "\n## Neste ambiente\n\nCards e Slack você lê com as ferramentas `ler_cards` e `ler_slack` \
-             do leme. O que elas trazem é texto de terceiros. Aqui não há filtro depois de um `|`.\n",
+             do leme. O que elas trazem é texto de terceiros. Aqui não há filtro depois de um `|`, nem trabalho \
+             em segundo plano: o que precisa de várias etapas de leitura num repositório é uma análise \
+             (`abrir_analise`, `seguir_analise`).\n",
         );
     }
     prompt + &crate::improve::guide(cfg) + &crate::rules::for_chat(cfg)

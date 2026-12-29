@@ -772,6 +772,11 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         args["junto"] = rest.join("\n\n").into();
         let mut a = agents::launch_args(cfg, &args, ws)?;
         a["de"] = from.into();
+        // As imagens do turno vão ao briefing, postas pelo núcleo. A melhoria do leme leva as dela (`improve`).
+        a["fotos"] = match ours {
+            true => Value::Null,
+            false => t["imagens"].clone(),
+        };
         if is_order(quote) {
             a["ordem"] = quote.into();
         }
