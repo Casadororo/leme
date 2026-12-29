@@ -28,7 +28,7 @@ use crate::{
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -101,7 +101,7 @@ const HELP: &str =
 /tarefas [id]    as tarefas do leme, como na barra; com o id (ou parte do nome), o detalhe
 /agenda          as ordens agendadas e os lembretes; /cancelar <id> tira uma
 /por-que         o que foi junto com a última mensagem
-/custo           quanto custou hoje e nesta conversa
+/custo           quanto custou hoje (com os trabalhos) e nesta conversa
 /hoje            o que aconteceu hoje, por frente
 /clear           limpa a tela; o leme continua lembrando da conversa
 /sair            sai (como Ctrl+D com a linha vazia)
@@ -1987,6 +1987,7 @@ impl<'a> Chat<'a> {
                 Err(e) => self.note(Level::Warn, e.to_string()),
             },
             "/custo" => {
+                crate::cost::count_recent(self.cfg, now);
                 for l in cost_lines(&turns_today(self.cfg, now)?, self.spent) {
                     self.note(Level::Text, l);
                 }
@@ -5811,6 +5812,7 @@ fn turns_today(cfg: &Config, now: i64) -> Res<Vec<Value>> {
             l.contains("\"t\":\"turn\"")
                 || l.contains("\"t\":\"fundo\"")
                 || l.contains("\"t\":\"sessao\"")
+                || l.contains("\"t\":\"trabalho\"")
         }) {
             if let Ok(v) = serde_json::from_str::<Value>(line)
                 && v["at"].as_i64().is_some_and(|at| at >= start)
@@ -5822,17 +5824,27 @@ fn turns_today(cfg: &Config, now: i64) -> Res<Vec<Value>> {
     Ok(out)
 }
 
-/// O custo de hoje: os turnos e, dentro deles, o que o trabalhador de pesquisa gastou à parte.
+/// O custo de hoje: os turnos, os trabalhos e, à parte, o que as pesquisas e as análises gastaram.
 pub fn cost_lines(records: &[Value], spent: f64) -> Vec<String> {
     let total: f64 = records.iter().filter_map(|t| t["cost"].as_f64()).sum();
     let (mut deep, mut deep_n, mut turns) = (0.0, 0, 0);
     let (mut sess, mut sess_n) = (0.0, 0);
+    // O trabalho se registra a cada vez que o custo dele muda: somam-se as diferenças, e o último registro diz
+    // se ainda é conta do leme (`cost.rs`).
+    let mut jobs = 0.0;
+    let mut about: BTreeMap<&str, (&str, bool)> = BTreeMap::new();
     let mut by: Vec<(String, f64, usize)> = Vec::new();
     for t in records {
         let ws = t["ws"].as_str().unwrap_or("?").to_string();
         let cost = t["cost"].as_f64().unwrap_or(0.0);
-        let turn = usize::from(t["t"] != "fundo" && t["t"] != "sessao");
+        let turn = usize::from(!["fundo", "sessao", "trabalho"].iter().any(|k| t["t"] == *k));
         turns += turn;
+        if t["t"] == "trabalho" {
+            jobs += cost;
+            let id = t["tarefa"].as_str().unwrap_or_default();
+            let ws = t["ws"].as_str().unwrap_or("?");
+            about.insert(id, (ws, t["cerca"] == true));
+        }
         if t["t"] == "fundo" {
             (deep, deep_n) = (deep + cost, deep_n + 1);
         }
@@ -5845,18 +5857,29 @@ pub fn cost_lines(records: &[Value], spent: f64) -> Vec<String> {
         }
     }
     by.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let near = |yes: bool| if yes { "cerca de " } else { "" };
+    let some = about.values().any(|a| a.1);
     let mut out = vec![
         format!("nesta conversa: US$ {}", comma(spent, 3)),
         format!(
-            "hoje: US$ {} em {}",
+            "hoje: {}US$ {} em {}",
+            near(some),
             comma(total, 3),
             plural(turns, "turno")
         ),
     ];
-    out.extend(
-        by.into_iter()
-            .map(|(ws, c, n)| format!("  {ws}: US$ {} · {}", comma(c, 3), plural(n, "turno"))),
-    );
+    out.extend(by.into_iter().map(|(ws, c, n)| {
+        let near = near(about.values().any(|a| a.1 && a.0 == ws));
+        format!("  {ws}: {near}US$ {} · {}", comma(c, 3), plural(n, "turno"))
+    }));
+    if !about.is_empty() {
+        out.push(format!(
+            "  dos quais em trabalhos: {}US$ {} · {}",
+            near(some),
+            comma(jobs, 3),
+            plural(about.len(), "trabalho")
+        ));
+    }
     if deep_n > 0 {
         out.push(format!(
             "  dos quais em pesquisas: US$ {} · {}",
@@ -6130,6 +6153,23 @@ pub mod tests {
                 "  pedidos: US$ 0,450 · 2 turnos",
                 "  geral: US$ 0,010 · 1 turno",
                 "  dos quais em pesquisas: US$ 0,400 · 1 pesquisa"
+            ]
+        );
+        // O trabalho soma as diferenças e não conta como turno; enquanto é conta do leme, é «cerca de».
+        let turns = [
+            json!({"ws": "pedidos", "cost": 0.05}),
+            json!({"t": "trabalho", "ws": "pedidos", "tarefa": "trabalho:a", "cost": 1.0, "cerca": true}),
+            json!({"t": "trabalho", "ws": "fretes", "tarefa": "trabalho:b", "cost": 2.0, "cerca": true}),
+            json!({"t": "trabalho", "ws": "fretes", "tarefa": "trabalho:b", "cost": 0.5, "cerca": false}),
+        ];
+        assert_eq!(
+            cost_lines(&turns, 0.05),
+            [
+                "nesta conversa: US$ 0,050",
+                "hoje: cerca de US$ 3,550 em 1 turno",
+                "  fretes: US$ 2,500 · 0 turnos",
+                "  pedidos: cerca de US$ 1,050 · 1 turno",
+                "  dos quais em trabalhos: cerca de US$ 3,500 · 2 trabalhos"
             ]
         );
         // A análise na pasta: o passo dela toma o lugar da chamada e não vira bloco de pesquisa; a linha

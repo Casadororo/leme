@@ -787,7 +787,7 @@ fn on_branch(cfg: &Config, s: &Saved, dir: &Path) -> bool {
 
 /// O transcript da sessão: `projects/<pasta com tudo que não é letra ou número trocado por ->/<id>.jsonl`;
 /// se a sessão mudou de pasta, procura nas outras.
-fn transcript(claude_dir: &Path, cwd: &str, session: &str) -> Option<PathBuf> {
+pub(crate) fn transcript(claude_dir: &Path, cwd: &str, session: &str) -> Option<PathBuf> {
     let projects = claude_dir.join("projects");
     let file = format!("{session}.jsonl");
     let slug: String = cwd
@@ -3747,10 +3747,19 @@ pub fn refresh(cfg: &Config, last: &mut Last) -> Res<Vec<std::thread::JoinHandle
             ends = follow(cfg, &agents, last, now);
         }
     }
-    // O que cada trabalho que roda já mudou, e os PRs dele, de tempos em tempos.
-    for s in open_jobs(cfg) {
+    // O custo de cada trabalho e, no que roda, o que ele já mudou e os PRs dele, de tempos em tempos. O que acabou
+    // ainda se conta por um dia: o CLI grava o total dele depois.
+    let now = time::now_ms();
+    let recent = tasks::all(cfg).into_iter().filter(|s| {
+        s.task.kind == "trabalho" && s.task.ended_at.is_none_or(|e| now - e <= tasks::SHOWN_MS)
+    });
+    for s in recent {
         let (files, prs) = last.due(&s.task.id);
         if !files {
+            continue;
+        }
+        crate::cost::count(cfg, &tasks::path(cfg, &s.task.id));
+        if tasks::ENDED.contains(&s.task.state.as_str()) {
             continue;
         }
         let dir = folder(cfg, &s);
