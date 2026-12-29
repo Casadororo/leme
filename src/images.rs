@@ -123,6 +123,26 @@ pub fn data_url(cfg: &Config, id: &str) -> Res<String> {
     Ok(format!("data:{kind};base64,{b64}"))
 }
 
+/// Os caminhos das imagens que o operador mandou no turno (`[{id, origem}]`), para o trabalho abrir: sem
+/// nenhuma, nada. As de um fio do Slack são de outra pessoa e não vão: o trabalho tem web, e o que se
+/// escreve numa imagem também é texto. Quem as descreve é o cérebro, no pedido.
+pub fn listed(cfg: &Config, pics: &Value) -> String {
+    let lines: String = pics
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|im| im["origem"] == "operador")
+        .filter_map(|im| im["id"].as_str())
+        .map(|id| format!("- {}\n", dir(cfg).join(id).display()))
+        .collect();
+    match lines.is_empty() {
+        true => lines,
+        false => format!(
+            "\n## As imagens que o operador mandou\n\nAbra cada uma antes de começar.\n\n{lines}"
+        ),
+    }
+}
+
 /// Os blocos de imagem da mensagem para o cérebro, na ordem.
 pub fn blocks(cfg: &Config, ids: &[String]) -> Res<Vec<Value>> {
     ids.iter()
@@ -207,6 +227,16 @@ mod tests {
 
     /// Um PNG de 1×1 de verdade.
     pub const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+    #[test]
+    fn a_job_gets_only_the_pictures_the_operator_sent() {
+        let cfg = config("fotos-do-trabalho");
+        assert_eq!(listed(&cfg, &Value::Null), "");
+        let pics = json!([{"id": "1-0.png", "origem": "operador"}, {"id": "slack-1-0.png", "origem": "slack"}]);
+        let text = listed(&cfg, &pics);
+        let mine = format!("- {}\n", dir(&cfg).join("1-0.png").display());
+        assert!(text.contains(&mine) && !text.contains("slack"), "{text}");
+    }
 
     #[test]
     fn base64_round_trips() {

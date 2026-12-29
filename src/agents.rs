@@ -982,6 +982,7 @@ pub fn briefing(cfg: &Config, c: &Connection, args: &Value, copy: Option<&str>) 
             front += &format!("\nFatos válidos da frente:\n\n{}\n", facts.join("\n"));
         }
     }
+    out += &crate::images::listed(cfg, &args["fotos"]);
     if context.is_empty() {
         out += &front;
     } else {
@@ -3656,8 +3657,9 @@ fn said(cfg: &Config, s: &Saved, list: &[Told]) -> String {
         "começou em {}",
         time::minute(s.task.started_at, cfg.tz_hours)
     ));
+    let pics: String = list.iter().map(|m| m.pics.as_str()).collect();
     format!(
-        "O operador diz: {}\n\n(Isto é uma conversa: responda primeiro ao que ele disse, direto e em \
+        "O operador diz: {}{pics}\n\n(Isto é uma conversa: responda primeiro ao que ele disse, direto e em \
          português. Se for só uma pergunta, responda e não mexa em nada. Depois siga de onde parou, sem \
          refazer o que já está feito. Se você esperava uma decisão dele e ela não veio aqui, termine com \
          a pergunta de novo, com as opções. Sobre este trabalho, se ele perguntar: {}.)",

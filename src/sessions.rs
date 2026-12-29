@@ -1401,7 +1401,7 @@ pub fn ask(cfg: &Config, args: &Value, open: bool) -> Res<String> {
     // Trabalhando num pedido: o que o operador disse vai na próxima pausa dela, e a resposta que ela está
     // fazendo já sai com isso. São só as palavras dele; a marca acima vale do pedido seguinte em diante.
     if let Some(task) = pending(cfg, &s.id) {
-        tasks::queue_told(&queue(&dir), quote, &s.subject)?;
+        tasks::queue_told(&queue(&dir), quote, "", &s.subject)?;
         let from = crate::order::asker(&t, quote);
         crate::requests::link(&c, from.as_deref(), &task, "seguido", "");
         let pics = match t["imagens"].as_array().is_some_and(|l| !l.is_empty()) {
@@ -1540,7 +1540,7 @@ fn brought(cfg: &Config, s: &Session, reply: &Result<Reply, String>, at: i64) ->
             "peça a ela com seguir_analise",
         ),
         false => (
-            "Para terminar o assunto, comece um trabalho (comecar_trabalho, tipo «entender») com o que faltou",
+            "Para terminar o assunto, ofereça a ele um trabalho (comecar_trabalho, tipo «entender») com o que faltou",
             "diga a ele o que é",
         ),
     };

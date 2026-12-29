@@ -289,7 +289,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
             "description": "Diz para onde foi um pedido do operador, pelo número que o leme deu a ele. Use quando houver mais de um pedido no turno, quando o leme listar um que ficou sem destino ou que esperava o operador, e quando um pedido ficar parado numa decisão dele. Uma chamada por pedido, antes de escrever a resposta. É registro do leme: não fale dele nem do número ao operador.",
             "inputSchema": {"type": "object", "properties": {
                 "pedido": {"type": "integer", "description": "o número do pedido"},
-                "como": {"type": "string", "enum": crate::requests::FATES, "description": "respondido: a resposta já o resolve. trabalho: um trabalho, uma pesquisa ou uma análise está com ele. cartao: um cartão espera o Enter. seguido: foi a um trabalho que já rodava, ou corrige outro pedido. espera: falta uma decisão que só o operador toma"},
+                "como": {"type": "string", "enum": crate::requests::FATES, "description": "respondido: a resposta já o resolve. trabalho: um trabalho ou uma pesquisa (algo que roda fora da conversa) está com ele. cartao: um cartão espera o Enter. seguido: foi a um trabalho que já rodava, ou corrige outro pedido. espera: falta uma decisão que só o operador toma"},
                 "nota": {"type": "string", "description": "em espera, a pergunta ao operador, numa frase"}},
                 "required": ["pedido", "como"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
@@ -381,7 +381,7 @@ pub(crate) fn tools(cfg: &Config) -> Value {
     if cards::enabled(cfg) {
         list.as_array_mut().unwrap().push(json!({
             "name": "propor_card",
-            "description": "Propõe um card novo em qualquer quadro que o operador alcança. Não cria: o operador vê o cartão com o texto, o quadro e o seu raciocínio, e decide com Enter (pode trocar o quadro antes). Só dentro de um pedido do operador. Você escolhe o quadro: antes, recall com o assunto e «card quadro» (onde cards parecidos foram parar, e os quadros que o operador trocou) e as ferramentas de card com os quadros de agora. Sem um quadro claro, não proponha: pergunte ao operador numa frase, com as opções. A primeira linha do texto é o título; o resto, o que fazer, com o contexto que a memória e a conversa trouxeram. Card de um problema relatado (um fio, um print): antes, descubra a tela, o repositório e a causa geral lendo o código, e o card traz o componente, o arquivo, a causa geral e onde mais se repete; a explicação do fio é o ponto de partida. Se o operador pediu para mapear antes, o leme recusa o card sem leitura de código nem análise no turno.",
+            "description": "Propõe um card novo em qualquer quadro que o operador alcança. Não cria: o operador vê o cartão com o texto, o quadro e o seu raciocínio, e decide com Enter (pode trocar o quadro antes). Só dentro de um pedido do operador. Você escolhe o quadro: antes, recall com o assunto e «card quadro» (onde cards parecidos foram parar, e os quadros que o operador trocou) e as ferramentas de card com os quadros de agora. Sem um quadro claro, não proponha: pergunte ao operador numa frase, com as opções. A primeira linha do texto é o título; o resto, o que fazer, com o contexto que a memória e a conversa trouxeram. Card de um problema relatado (um fio, um print): antes, descubra a tela, o repositório e a causa geral lendo o código, e o card traz o componente, o arquivo, a causa geral e onde mais se repete; a explicação do fio é o ponto de partida. Se o operador pediu para mapear antes, o leme recusa o card sem leitura de código no turno.",
             "inputSchema": {"type": "object", "properties": {
                 "quadro": {"type": "string", "description": "o slug do quadro, como o leitor de cards o devolve"},
                 "coluna": {"type": "string", "description": "só quando o pedido ou o quadro pede outra; sem ela, o card nasce na coluna de entrada do quadro"},
@@ -819,7 +819,11 @@ pub(crate) fn call(cfg: &Config, name: &str, args: &Value) -> Res<String> {
                 let t = crate::order::hearing(&db::open(&cfg.db_path())?, t.clone())?;
                 crate::order::way_out(&t, text, way)?;
             }
-            let line = tasks::tell(cfg, id, way.unwrap_or(text))?;
+            let pics = match way {
+                None => crate::images::listed(cfg, &t["imagens"]),
+                Some(_) => String::new(),
+            };
+            let line = tasks::tell_with(cfg, id, way.unwrap_or(text), &pics)?;
             if let Ok(c) = db::open(&cfg.db_path()) {
                 let from = crate::order::asker(&t, text);
                 crate::requests::link(&c, from.as_deref(), id, "seguido", "");
@@ -1015,17 +1019,21 @@ fn must_map(t: &Value, reads: usize) -> bool {
 fn map_first(cfg: &Config) -> String {
     let look = match cfg.backend {
         crate::config::Backend::Claude => {
-            "leia o código lá até a causa geral. Se só rodando dá para saber, comece um trabalho (tipo \
-             «entender») e proponha o card quando ele responder"
+            "leia o código lá até a causa geral e proponha o card. Se só rodando dá para saber, comece um \
+             trabalho (tipo «entender») e diga a ele que o card sai quando ele pedir, depois do resultado"
         }
         crate::config::Backend::Agy => {
             "abra uma análise lá com abrir_analise, ou siga a que já está aberta, até a causa geral no \
              código; o card você propõe no turno em que ela responder, com o que ela achou"
         }
     };
+    let analysis = match cfg.backend {
+        crate::config::Backend::Claude => "",
+        crate::config::Backend::Agy => " nem abriu análise",
+    };
     format!(
         "mapeie antes: o operador pediu neste turno para mapear o problema antes do card, e você não leu \
-         código nem abriu análise. Descubra de que tela e de que repositório é o problema (a imagem, o fio, \
+         código{analysis}. Descubra de que tela e de que repositório é o problema (a imagem, o fio, \
          a memória, os repositórios) e {look}. Se nenhum repositório tem a tela, diga isso ao operador numa \
          frase em vez de propor."
     )
@@ -1296,7 +1304,10 @@ mod tests {
         }
         assert!(listed.contains("não roda teste nem comando"));
         let here = tools(&cfg).to_string();
-        assert!(!here.contains("analise"), "{here}");
+        assert!(
+            !here.contains("analise") && !here.contains("nálise"),
+            "{here}"
+        );
         assert!(here.contains("vai para um trabalho (comecar_trabalho)"));
         // E não oferece trabalho em segundo plano.
         assert!(!listed.contains("\"comecar_trabalho\""));
