@@ -4947,9 +4947,12 @@ mod tests {
             let turn = contract::load(&path).unwrap().vez;
             // «REVISOR_COMPLETO»: a decisão vai na entrega, e a resposta tem um «?» que não é ela.
             let (decisao, answer) = match then {
-                "REVISOR_COMPLETO" => (
+                t if t.starts_with("REVISOR_COMPLETO") => (
                     json!({"pergunta": "Autorizo a rodada paga?", "recomendacao": "Não"}),
-                    "Importei.\n\nPor que demorou?\n\nA base estava lenta.",
+                    match t.ends_with("FECHA") {
+                        true => "Importei.\n\nQuer que eu abra o PR?",
+                        false => "Importei.\n\nPor que demorou?\n\nA base estava lenta.",
+                    },
                 ),
                 _ => (Value::Null, "Importei."),
             };
@@ -4996,12 +4999,16 @@ mod tests {
         assert_eq!(done.task.wanted[1].state, "depois");
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
 
-        // A decisão da entrega não some por causa de outra pergunta na resposta.
-        let done_by = "REVISOR_COMPLETO";
-        let (cfg, _, _, next, said) = run("etapa-solta", Value::Null, "feito", done_by);
-        assert_eq!(next.len(), 0, "{said}");
-        assert!(said.contains("Autorizo a rodada paga?"), "{said}");
-        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+        // A decisão da entrega não some por causa de outra pergunta, no meio ou no fim da resposta.
+        for (name, words) in [
+            ("etapa-solta", "REVISOR_COMPLETO"),
+            ("etapa-fecha", "REVISOR_COMPLETO FECHA"),
+        ] {
+            let (cfg, _, _, next, said) = run(name, Value::Null, "feito", words);
+            assert_eq!(next.len(), 0, "{said}");
+            assert!(said.contains("Autorizo a rodada paga?"), "{said}");
+            let _ = std::fs::remove_dir_all(&cfg.data_dir);
+        }
 
         let (cfg, path, done, next, _) = run("etapa-espera", Value::Null, "em_parte", "");
         assert_eq!((done.task.state.as_str(), next.len()), (tasks::OPEN, 0));
