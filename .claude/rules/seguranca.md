@@ -177,6 +177,9 @@ núcleo, com teste.
   - **O clique só vale para o que ele leu:** o «como se confere» de uma etapa que esperou o clique não vai ao
     trabalho novo, e a pergunta dela aparece junto do botão antes de ir ao briefing. A etapa e a pergunta que o
     modelo escreve têm até 300 letras; acima disso, o pedido volta a ele.
+  - **A pasta fechada no clique** vira o cartão de liberar, do núcleo (`offer_release`), um por etapa: o Enter
+    libera e começa pelo mesmo caminho do clique, que confere de novo se a etapa ainda espera. O modelo não o
+    começa, e ele não se edita: o pedido é montado ao começar.
   - Numa melhoria do leme, o clique vale pelo cartão: a frase da trava é só a do cartão mais o texto da etapa,
     e o que ele disse na conversa do trabalho anterior conta como dito ao trabalho e não sai.
   - Fica aberto: um «não» dito na conversa principal, que o modelo não repassar ao trabalho com

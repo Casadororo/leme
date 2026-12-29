@@ -1394,6 +1394,10 @@ pub fn from_jobs(c: &Connection) -> Res<Vec<(i64, String)>> {
 /// O operador liberou o merge ao próprio trabalho: o cartão dele não espera mais.
 pub fn drop_merge(c: &Connection, cfg: &Config, job: &str) -> Res<()> {
     for (id, _) in from_jobs(c)?.into_iter().filter(|(_, j)| j == job) {
+        // O da etapa seguinte que espera a pasta não é o do merge.
+        if get(c, id)?.kind != "merge" {
+            continue;
+        }
         let why = "você liberou o merge ao trabalho, e quem o faz é ele";
         decide_as(c, cfg, id, "recusada", None, Some(why))?;
     }
@@ -1500,7 +1504,8 @@ pub const NOT_EDITABLE: &str = "este cartão não se edita: recuse e peça outro
 pub fn editable(p: &Proposal) -> bool {
     // Num card, só a resposta se edita: sem ela, o cartão é só o destino.
     let silent = p.kind == cards::CHANGE && p.args["texto"].is_null();
-    confirm(p).is_none() && p.kind != "regra" && !silent
+    // O de uma etapa: o pedido é montado de novo ao começar, e o que se editasse aqui se perderia.
+    confirm(p).is_none() && p.kind != "regra" && !silent && p.args["etapa"].is_null()
 }
 
 /// Nas pré-condições de um cartão de liberar: o operador escolheu «Só desta vez».
@@ -1727,8 +1732,12 @@ pub fn waiting_work(c: &Connection, ws: &str) -> Res<Vec<Proposal>> {
         .into_iter()
         .map(|id| get(c, id))
         .filter(|p| {
-            p.as_ref()
-                .is_ok_and(|p| p.ws == ws && matches!(p.kind.as_str(), "trabalho" | "liberar"))
+            // O de uma etapa não é pedido que o modelo comece: ele passaria por fora do registro dela.
+            p.as_ref().is_ok_and(|p| {
+                p.ws == ws
+                    && matches!(p.kind.as_str(), "trabalho" | "liberar")
+                    && p.args["etapa"].is_null()
+            })
         })
         .collect()
 }
@@ -1920,7 +1929,8 @@ pub fn card_lines(p: &Proposal) -> Vec<String> {
     } else if p.kind == "trabalho" {
         "Enter começa · x recusa · e edita".into()
     } else if p.kind == "liberar" {
-        "Enter libera e começa · x recusa · e edita".into()
+        let edit = if editable(p) { " · e edita" } else { "" };
+        format!("Enter libera e começa · x recusa{edit}")
     } else if p.kind == "regra" {
         "Enter muda · x recusa".into()
     } else if p.kind == "conferencia" {

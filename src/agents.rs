@@ -2375,7 +2375,7 @@ fn close(cfg: &Config, path: &Path, seen: &Saved, a: &Agent) -> Res<()> {
             if !keep(&c)? {
                 return Ok(());
             }
-            match open_stage(cfg, path, &c)? {
+            match open_stage(cfg, path, &c, None)? {
                 Ok(began) => {
                     text += &format!("\n\n**Próxima etapa:** {began}.");
                     c.hand_over();
@@ -2456,11 +2456,20 @@ fn stage_log(cfg: &Config, path: &Path, c: &Contract, why: Option<&str>) -> Res<
 }
 
 /// Abre o trabalho da próxima etapa, com `Contract::abrindo` já gravado. `Ok`: nasceu, e o que o leme diz
-/// do começo; `Err`: por que não.
-fn open_stage(cfg: &Config, path: &Path, c: &Contract) -> Res<Result<String, String>> {
+/// do começo; `Err`: por que não. `card`: o que abriu a pasta «só desta vez» para este trabalho.
+fn open_stage(
+    cfg: &Config,
+    path: &Path,
+    c: &Contract,
+    card: Option<i64>,
+) -> Res<Result<String, String>> {
     let jobs = tasks::all(cfg).len();
+    let mut args = next_stage(c);
+    if let Some(card) = card {
+        args["liberou"] = card.into();
+    }
     // O leme diz como foi o começo, que nem sempre é «comecei»; sem tarefa, não há o que acompanhar.
-    let outcome = launch(cfg, &next_stage(c));
+    let outcome = launch(cfg, &args);
     // Gravado na hora, mesmo que ele tenha falado nesse meio e a vez tenha mudado: senão o fim
     // seguinte daria a etapa por não começada, e ela rodaria duas vezes.
     let born = tasks::all(cfg).len() > jobs;
@@ -2488,32 +2497,58 @@ pub fn start_stage(cfg: &Config, id: &str, text: &str) -> Res<()> {
     let Some(_held) = tasks::try_lock(&path, "fim")? else {
         return Ok(());
     };
-    let s = tasks::load(&path)?;
+    begin_stage(cfg, &path, text, None).map(drop)
+}
+
+/// O Enter no cartão que liberou a pasta de uma etapa (`offer_release`): começa a que o botão mostrava. Devolve o
+/// que o leme diz do começo. `card`: o do «só desta vez».
+pub fn start_released(cfg: &Config, id: &str, text: &str, card: Option<i64>) -> Res<String> {
+    let (path, _) = tasks::by_id(cfg, id)?;
+    let Some(_held) = tasks::try_lock(&path, "fim")? else {
+        return Err("o trabalho anterior está ocupado agora: tente de novo".into());
+    };
+    begin_stage(cfg, &path, text, Some(card))
+}
+
+/// `released`: veio do cartão que libera a pasta, e não do botão. Vazio: o cartão está na tela.
+fn begin_stage(
+    cfg: &Config,
+    path: &Path,
+    text: &str,
+    released: Option<Option<i64>>,
+) -> Res<String> {
+    let s = tasks::load(path)?;
     if tasks::waiting_stage(cfg, &s).as_deref() != Some(text) {
         return Err("Essa etapa não está mais esperando.".into());
     }
-    let c = contract::load(&path)?;
+    let c = contract::load(path)?;
     if c.abrindo {
-        contract::edit(&path, |c| c.abrindo = false)?;
+        contract::edit(path, |c| c.abrindo = false)?;
         return Err(
             "O leme fechou enquanto começava essa etapa: veja na barra se ela já está rodando, e \
              clique de novo se não estiver."
                 .into(),
         );
     }
-    contract::edit(&path, |c| c.abrindo = true)?;
+    if released.is_none() && offer_release(cfg, &s, &c, text)? {
+        return Ok(String::new());
+    }
+    contract::edit(path, |c| c.abrindo = true)?;
     // O clique começa só a próxima: as outras seguem esperando, também no trabalho novo, onde um «não» dito
     // aqui já não se vê.
     let mut c = c;
     for i in &mut c.depois {
         i["clique"] = true.into();
     }
-    if let Err(why) = open_stage(cfg, &path, &c)? {
-        stage_log(cfg, &path, &c, Some(&why))?;
-        return Err(why.into());
-    }
+    let said = match open_stage(cfg, path, &c, released.flatten())? {
+        Ok(said) => said,
+        Err(why) => {
+            stage_log(cfg, path, &c, Some(&why))?;
+            return Err(why.into());
+        }
+    };
     // O que esperava aqui foi com o trabalho novo, e continua à vista.
-    tasks::edit(&path, |s| {
+    tasks::edit(path, |s| {
         let mut note = "começou num trabalho novo";
         for w in s.task.wanted.iter_mut().filter(|w| w.state == "depois") {
             w.note = Some(note.into());
@@ -2521,7 +2556,44 @@ pub fn start_stage(cfg: &Config, id: &str, text: &str) -> Res<()> {
         }
         Ok(())
     })?;
-    Ok(())
+    Ok(said)
+}
+
+/// A pasta fechada vira o cartão que a libera, o mesmo de um pedido, e o Enter dele começa a etapa. `false`: não
+/// há pasta a liberar. Um cartão só por etapa: o segundo clique não faz outro.
+fn offer_release(cfg: &Config, s: &Saved, c: &Contract, text: &str) -> Res<bool> {
+    jobs_on(cfg)?;
+    let mut args = next_stage(c);
+    let dir = PathBuf::from(args["pasta"].as_str().unwrap_or_default());
+    let db = db::open(&cfg.db_path())?;
+    let closed = crate::trust::check(cfg, &db, &dir, None).is_err_and(|e| e.is::<Untrusted>());
+    if !closed || !crate::trust::eligible(cfg, &dir) {
+        return Ok(false);
+    }
+    let id = &s.task.id;
+    let tx = db::write(&db)?;
+    let waiting: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM proposal WHERE status = 'pendente' AND kind = 'liberar'
+         AND json_extract(args, '$.etapa.de') = ?1 AND json_extract(args, '$.etapa.texto') = ?2)",
+        [id.as_str(), text],
+        |r| r.get(0),
+    )?;
+    if waiting {
+        return Err(
+            "O cartão que libera a pasta já está na tela: o Enter dele começa a etapa.".into(),
+        );
+    }
+    // O que o cartão mostra é o que o botão dizia: o pedido inteiro o trabalho monta ao começar.
+    args["texto"] = match tasks::stage_note(cfg, s) {
+        Some(note) => format!("{text}\n\n{note}"),
+        None => text.into(),
+    }
+    .into();
+    args["etapa"] = json!({"de": id, "texto": text});
+    let ws = s.task.ws.as_deref().unwrap_or_default();
+    let place = (ws, s.task.from.as_deref(), id.as_str());
+    crate::actions::offer(&db, cfg, tx, "liberar", place, &args, "")?;
+    Ok(true)
 }
 
 /// «acme/loja#12 entrou sem a aprovação obrigatória.», de cada merge com bypass desta vez que o GitHub diz que
@@ -4931,6 +5003,78 @@ mod tests {
         let not = "a vitrine não precisa mais";
         let (cfg, _, done, next, _) = run("etapa-dispensada", Value::Null, "feito", not);
         assert_eq!((done.task.state.as_str(), next.len()), (tasks::OPEN, 0));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// A pasta fechada depois do primeiro trabalho: o clique vira o cartão que a libera, um só, e o Enter dele
+    /// começa a etapa. O cartão não é pedido que o modelo comece, nem o do merge que o trabalho largou.
+    #[test]
+    fn a_click_on_a_closed_folder_offers_to_release_it() {
+        crate::brain::tests::use_fake_claude();
+        let mut cfg = config("etapa-pasta-fechada");
+        let repo = cfg.data_dir.join("loja");
+        std::fs::create_dir_all(&repo).unwrap();
+        cfg.repos = vec![("acme/loja".into(), repo.clone())];
+        cfg.claude_dir = cfg.data_dir.join("claude");
+        cfg.ensure_data_dir().unwrap();
+        let items = json!([{"texto": "Gravar o frete"},
+            {"texto": "Mostrar o frete", "depois": true, "clique": true}]);
+        let args = json!({"repo": "loja", "nome": "frete", "briefing": "Faça.",
+            "palavras": "realiza a proposta do frete", "itens": items});
+        launch(&cfg, &launch_args(&cfg, &args, "pedidos").unwrap()).unwrap();
+        let path = tasks::path(&cfg, &tasks::all(&cfg).pop().unwrap().task.id);
+        let turn = contract::load(&path).unwrap().vez;
+        let done = json!({"itens": [{"id": 1, "estado": "feito", "prova": "a branch"}]});
+        contract::deliver(&path, turn, &done).unwrap();
+        let id = finish_turn(&cfg, &path, ended(&repo, "Fiz a primeira parte."))
+            .task
+            .id;
+        // Um repositório sem a marca de confiança: a pasta que o leme sabe liberar, e que está fechada.
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&repo)
+            .status()
+            .unwrap();
+        assert!(git.success());
+        std::fs::create_dir_all(&cfg.claude_dir).unwrap();
+        let db = db::open(&cfg.db_path()).unwrap();
+        let cards = || crate::actions::from_jobs(&db).unwrap();
+
+        start_stage(&cfg, &id, "Mostrar o frete").unwrap();
+        assert_eq!(tasks::all(&cfg).len(), 1, "nada começa sem a pasta");
+        let [(card, job)] = &cards()[..] else {
+            panic!("{:?}", cards())
+        };
+        assert_eq!(job, &id);
+        let p = crate::actions::get(&db, *card).unwrap();
+        assert_eq!((p.kind.as_str(), &*p.ws), ("liberar", "pedidos"));
+        assert!(!crate::actions::editable(&p));
+        assert!(
+            start_stage(&cfg, &id, "Mostrar o frete").is_err(),
+            "o segundo clique avisa"
+        );
+        assert_eq!(cards().len(), 1);
+        assert!(
+            (crate::actions::waiting_work(&db, "pedidos").unwrap()).is_empty(),
+            "o modelo não o começa por fora"
+        );
+        crate::actions::drop_merge(&db, &cfg, &id).unwrap();
+        assert_eq!(cards().len(), 1);
+
+        // «Só desta vez»: a pasta abre para o cartão, e a etapa começa no nome dele.
+        crate::actions::set_once(&db, *card, true).unwrap();
+        let p = crate::actions::get(&db, *card).unwrap();
+        crate::trust::open(&cfg, &db, &p).unwrap();
+        start_released(&cfg, &id, "Mostrar o frete", Some(*card)).unwrap();
+        let new: Vec<Saved> = (tasks::all(&cfg).into_iter())
+            .filter(|t| t.task.id != id)
+            .collect();
+        assert_eq!(new.len(), 1);
+        assert_eq!(new[0].liberou, Some(*card));
+        assert!(
+            start_released(&cfg, &id, "Mostrar o frete", Some(*card)).is_err(),
+            "uma vez só"
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

@@ -367,6 +367,16 @@ scene('a proposta em três partes: a próxima etapa no botão, que começa só e
   await take('trabalho-etapa-comecada')
 })
 
+scene('a pasta fechada no clique da próxima etapa: o cartão que a libera', async ({ page, demo, take }) => {
+  await say(page, 'começa um trabalho para a proposta do prazo de entrega e leva até o merge')
+  const next = page.getByRole('button', { name: 'Começar a próxima: Mostrar o prazo de entrega no resumo do pedido' })
+  await expect(next).toBeVisible({ timeout: 45_000 })
+  closed(demo)
+  await next.click()
+  await expect(page.locator('[data-testid^="proposta-"]')).toContainText('Liberar deixa o leme trabalhar', { timeout: 20_000 })
+  await take('trabalho-etapa-pasta')
+})
+
 scene('o trabalho em parte, com o que o leme segurou e um clique libera', async ({ page, demo, take }) => {
   await say(page, 'começa um trabalho para a conferência do fechamento')
   const dir = path.join(demo, 'data/tarefas')

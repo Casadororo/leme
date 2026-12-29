@@ -267,6 +267,30 @@ test('o trabalho em parte: pedir o que falta uma vez só, ou deixar como está, 
   }
 })
 
+test('a pasta fechada no clique da próxima etapa: o cartão a libera, e o Enter dele começa a etapa', async () => {
+  const demo = demoDir()
+  const { page, close } = await launch({ demo })
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await say(page, 'começa um trabalho para a proposta do prazo de entrega e leva até o merge')
+    const next = page.getByRole('button', { name: 'Começar a próxima: Mostrar o prazo de entrega no resumo do pedido' })
+    await expect(next).toBeVisible({ timeout: 45_000 })
+    closed(demo)
+    await next.click()
+    const card = page.locator('[data-testid^="proposta-"]')
+    await expect(card).toContainText('Liberar deixa o leme trabalhar', { timeout: 20_000 })
+    await expect(card.getByRole('button', { name: 'Editar' })).toHaveCount(0)
+    await expect(row(page, 'trabalho')).toHaveCount(1)
+    await card.getByRole('button', { name: 'Só desta vez' }).click()
+    await expect(row(page, 'trabalho')).toHaveCount(2, { timeout: 20_000 })
+    await expect(next).toHaveCount(0)
+    await expect(card.getByTestId('conferencia')).toContainText('a pasta foi liberada só para ele')
+  } finally {
+    await close()
+    await removeDir(demo)
+  }
+})
+
 test('a próxima etapa: o botão diz o texto, a pergunta e o merge, e o clique começa só ela', async () => {
   const { page, close } = await launch()
   try {
