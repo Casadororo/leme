@@ -606,5 +606,10 @@ sobre um ambiente de teste (2 de 3, antes 3 de 3) e o custo de uma rodada paga q
 pergunta com as opções, e o núcleo não a repetiu. Antes, no pedido de revisão, o núcleo repetia a pergunta
 embaixo da resposta nas três vezes, porque ela não terminava a linha em «?».
 
+Depois da revisão, a instrução passou a pedir a recomendação junto da pergunta e a deixar sair inteiras a
+análise e a explicação pedidas, além do relatório. Repetido com o texto final, em sessões novas: a revisão
+ficou em 66, 67 e 70 palavras; a decisão registrada de propósito, em 89, 91 e 94, com a recomendação nas três;
+e uma explicação pedida saiu inteira (433 palavras). Só o Sonnet foi medido.
+
 A instrução vai no recibo da entrega, que é o que o modelo lê logo antes de responder.
 

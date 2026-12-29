@@ -618,9 +618,10 @@ const ANSWER: &str = "Agora responda ao operador na conversa: é a sua última m
     depois só o que muda o que ele faz agora (um risco, o que falhou ou ficou sem conferir, o que depende \
     dele). Como você chegou lá fica com você, porque ele pergunta se quiser, e os itens do pedido ele já \
     vê ao lado. Deste tamanho:\n\n«O exportador já gera CSV, no PR #12. Um teste antigo de datas continua \
-    falhando, e não testei com arquivo grande.\n\nSubo com «;» como separador?»\n\nSe há pergunta para \
-    ele, ela fecha a resposta numa linha que termina em «?», com as opções, se houver, uma por linha \
-    começando com «- ». Um relatório que ele pediu para ler na conversa sai inteiro.";
+    falhando, e não testei com arquivo grande.\n\nEu iria de «;», que a planilha daqui já abre. Subo assim?»\n\nSe há pergunta para \
+    ele, diga o que você recomenda e feche a resposta com ela, numa linha que termina em «?», com as \
+    opções, se houver, uma por linha começando com «- ». Um relatório, uma análise, uma explicação ou um \
+    texto que ele pediu para ler na conversa sai inteiro.";
 
 /// Recebe a entrega de `turn`, a vez em que quem entrega subiu. A mesma entrega de novo dá o mesmo
 /// recibo, sem duplicar; a corrigida vale no lugar da anterior; a de uma vez que já fechou fica no
