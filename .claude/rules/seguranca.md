@@ -168,18 +168,26 @@ núcleo, com teste.
     a mensagem antiga, inteira, não vale de novo como ordem de parar, agendar nem guardar. As palavras são as dele, literais, da mensagem que o pediu, e não valem como ordem nova: o turno é uma
     volta, nasce contaminado (o resultado é texto não conferido), tudo o que sai é cartão com Enter, nenhum trabalho
     começa nem continua sem o Enter, e nada vai ao trabalho (`dizer_ao_trabalho` é recusado). O revisor do trabalho
-    não cobra o passo, que é do leme (`Contract::do_leme`).
+    não cobra o passo, que é do leme (`Contract::do_leme`). O turno que parou no meio
+    (o leme fechou ou caiu) é refeito com o aviso de conferir o que já foi feito.
   - **A etapa seguinte de um pedido** (`agents::next_stage`) abre um trabalho sem turno novo, com o que o
     operador já pediu: os itens dela foram gravados quando o primeiro trabalho começou, o briefing leva o
     pedido dele, a permissão é a que o pedido deu e ele não tirou depois (só o merge do PR que ele abrir:
     bypass e deploy não passam adiante), e a pasta se confere de novo. Parado o anterior, ou com uma fala dele
     ainda por ler, nada começa. Cada etapa, a que começou e a que não, vai ao log de ações.
   - **Sozinha, só a que o modelo escreveu numa conversa limpa** e sem pergunta, «não» ou «espera» dele na
-    conversa do trabalho, fora de uma melhoria do leme. **Só com o clique** (`agents::start_stage`, `In::Next`,
-    que o modelo não alcança): a escrita numa conversa com texto de outras pessoas, a que o próprio trabalho
+    conversa do trabalho, fora de uma melhoria do leme. **Só com o clique** (`agents::start_stage`, `In::Next`),
+    ou com a ordem dele na conversa (abaixo): a escrita numa conversa com texto de outras pessoas, a que o próprio trabalho
     declarou (`etapas` na entrega), a que já ficou esperando uma vez e todas as que vêm depois de um clique. O botão leva o texto inteiro da etapa, o
     núcleo só aceita o clique sobre o texto que está esperando, e a etapa é uma linha, sem caractere invisível.
     O clique começa só ela; a permissão não vem do texto, e o botão avisa quando ela leva o merge.
+  - **Pedida na conversa, é a mesma etapa** (`order::asked_stage`): um trabalho que o modelo começaria no
+    repositório de uma etapa que espera volta a ele uma vez, com o id dela (`etapa`, no `comecar_trabalho`); com
+    duas esperando, a resposta manda perguntar de qual ele fala. Ela começa só com a ordem que começaria um
+    trabalho sem Enter (na conversa marcada, a ordem completa, `order::his`), fora de uma melhoria do leme, pelo
+    caminho do clique: o texto é o que o botão mostra, o nome, o briefing e os itens do modelo não contam, o que
+    ele tirou na mensagem não passa, e o botão some. No resto, a resposta manda ao botão. Fica aberto: um
+    trabalho que o modelo abra em outro repositório sem dizer `etapa`, ou depois de dizer que é outro.
   - **O clique só vale para o que ele leu:** o «como se confere» de uma etapa que esperou o clique não vai ao
     trabalho novo, e a pergunta dela aparece junto do botão antes de ir ao briefing. A etapa e a pergunta que o
     modelo escreve têm até 300 letras; acima disso, o pedido volta a ele.

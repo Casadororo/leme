@@ -2533,6 +2533,15 @@ pub fn start_stage(cfg: &Config, id: &str, text: &str) -> Res<()> {
     begin_stage(cfg, &path, text, None).map(drop)
 }
 
+/// A etapa que espera, mandada pela conversa (`order::work`): o mesmo caminho do clique, com as mesmas travas.
+/// Vazio: a pasta está fechada, e o cartão que a libera está na tela.
+pub fn start_asked(cfg: &Config, path: &Path, text: &str) -> Res<String> {
+    let Some(_held) = tasks::try_lock(path, "fim")? else {
+        return Err("o trabalho anterior está ocupado agora: tente de novo".into());
+    };
+    begin_stage(cfg, path, text, None)
+}
+
 /// O Enter no cartão que libera a pasta de uma etapa (`offer_release`): abre a pasta e começa a etapa que o botão
 /// mostrava. Devolve o que o leme diz do começo.
 pub fn start_released(cfg: &Config, c: &Connection, p: &crate::actions::Proposal) -> Res<String> {
@@ -5144,6 +5153,106 @@ mod tests {
         let not = "a vitrine não precisa mais";
         let (cfg, _, done, next, _) = run("etapa-dispensada", Value::Null, "feito", not);
         assert_eq!((done.task.state.as_str(), next.len()), (tasks::OPEN, 0));
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// «Faz a próxima etapa» na conversa usa a etapa que espera o botão: não abre outro trabalho, leva o que ele
+    /// disse, e o botão some. Em forma de pergunta, numa conversa com texto de outras pessoas, é o clique que a
+    /// começa; com duas esperando, o leme pergunta qual.
+    #[test]
+    fn a_stage_asked_in_the_chat_uses_the_one_that_waits() {
+        crate::brain::tests::use_fake_claude();
+        let mut cfg = config("etapa-conversa");
+        let repo = cfg.data_dir.join("loja");
+        std::fs::create_dir_all(&repo).unwrap();
+        cfg.repos = vec![("acme/loja".into(), repo.clone())];
+        cfg.claude_dir = cfg.data_dir.join("claude");
+        cfg.ensure_data_dir().unwrap();
+        let ids = || -> Vec<String> { tasks::all(&cfg).into_iter().map(|t| t.task.id).collect() };
+        let job = |name: &str, stage: &str| -> String {
+            let before = ids();
+            let items =
+                json!([{"texto": "Gravar"}, {"texto": stage, "depois": true, "clique": true}]);
+            let args = json!({"repo": "loja", "nome": name, "briefing": "Faça.",
+                "palavras": "realiza a proposta", "itens": items});
+            launch(&cfg, &launch_args(&cfg, &args, "pedidos").unwrap()).unwrap();
+            let id = ids().into_iter().find(|i| !before.contains(i)).unwrap();
+            let path = tasks::path(&cfg, &id);
+            let turn = contract::load(&path).unwrap().vez;
+            let done = json!({"itens": [{"id": 1, "estado": "feito", "prova": "a branch"}]});
+            contract::deliver(&path, turn, &done).unwrap();
+            finish_turn(&cfg, &path, ended(&repo, "Fiz a primeira parte."));
+            id
+        };
+        let open = |message: &str| crate::actions::open_turn(&cfg, "pedidos", message).unwrap();
+        // O que o modelo chama, com a mensagem inteira como ordem.
+        let call = |stage: Option<&str>| {
+            let t = crate::actions::require_turn(&cfg).unwrap();
+            let mut args = json!({"repo": "loja", "nome": "mostrar o frete", "briefing": "Mostre.",
+                "itens": [{"texto": "Mostrar o frete"}], "ordem": t["pedido"]});
+            if let Some(stage) = stage {
+                args["etapa"] = stage.into();
+            }
+            crate::order::work(&cfg, &t, &args)
+        };
+        let waits = |id: &str| {
+            tasks::waiting_stage(&cfg, &tasks::load(&tasks::path(&cfg, id)).unwrap()).is_some()
+        };
+        let first = job("frete", "Mostrar o frete");
+        // O merge que ele pediu no começo, e que passaria à etapa.
+        let path = tasks::path(&cfg, &first);
+        let mut c = contract::load(&path).unwrap();
+        let merge = json!([{"acao": "merge", "alvo": "acme/loja"}]);
+        c.seguir["pode"] = merge.clone();
+        c.pode = serde_json::from_value(merge).unwrap();
+        contract::save(&path, &c).unwrap();
+
+        // Outro trabalho para o mesmo pedido volta ao modelo, sem abrir nada.
+        open("faz a próxima etapa, sem mexer no menu");
+        let said = call(None).unwrap();
+        assert!(said.contains(&format!("«frete» (etapa={first})")), "{said}");
+        assert_eq!(ids().len(), 1);
+
+        // Com texto de outras pessoas, a pergunta não é ordem: o botão é o Enter.
+        open("consegue fazer a próxima etapa?");
+        crate::actions::contaminate(&cfg).unwrap();
+        let said = call(Some(&first)).unwrap();
+        assert!(said.contains("espera no botão"), "{said}");
+        assert!(waits(&first) && ids().len() == 1);
+
+        // Mandada, começa pelo caminho do clique: o botão some, o que ele disse vai junto e o que ele tira sai.
+        // Também com texto de outras pessoas na conversa, como depois de qualquer resultado: quem confere a
+        // ordem sabe que uma etapa espera, e não vê o texto dela.
+        open("faz a próxima etapa, sem mexer no menu. O merge eu faço");
+        crate::actions::contaminate(&cfg).unwrap();
+        let said = call(Some(&first)).unwrap();
+        assert!(said.starts_with("comecei"), "{said}");
+        assert!(!waits(&first));
+        let new = ids().into_iter().find(|i| *i != first).unwrap();
+        let theirs = contract::load(&tasks::path(&cfg, &new)).unwrap();
+        assert_eq!(theirs.list(), "1. Mostrar o frete\n");
+        assert!(
+            theirs.junto.contains("sem mexer no menu"),
+            "{}",
+            theirs.junto
+        );
+        assert!(theirs.pode.is_empty(), "{:?}", theirs.pode);
+        let read =
+            std::fs::read_to_string(brain::work_dir(&cfg).unwrap().join("leitor.txt")).unwrap();
+        assert!(read.contains("com a próxima etapa esperando"), "{read}");
+        assert!(!read.contains("Mostrar o frete"), "{read}");
+        assert!(call(Some(&first)).is_err(), "uma vez só");
+        assert_eq!(ids().len(), 2);
+
+        // Duas esperando: mesmo com uma escolhida, o leme manda perguntar antes.
+        let footer = job("rodapé", "Mostrar o rodapé");
+        let header = job("cabeçalho", "Mostrar o cabeçalho");
+        let started = ids().len();
+        open("faz a próxima etapa");
+        let said = call(Some(&footer)).unwrap();
+        assert!(said.contains(&footer) && said.contains(&header), "{said}");
+        assert!(said.contains("pergunte a ele"), "{said}");
+        assert_eq!(ids().len(), started);
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

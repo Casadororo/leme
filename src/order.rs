@@ -360,7 +360,20 @@ const POLITE: &str = "O trecho está em forma de pergunta. O pedido educado que 
 que…?», «dá para medir quanto…?») é ordem dele: `manda` true. A pergunta que quer só uma resposta, uma opinião \
 ou saber se algo é possível («dá para confiar…?», «pode isso?») continua false.";
 
-fn read(cfg: &Config, message: &str, later: &[&str], quote: &str, polite: bool) -> Res<Read> {
+/// O que se acrescenta quando uma etapa espera o botão: sem isto, «faz a próxima etapa» parece não dizer o que
+/// fazer. O texto da etapa não vai, porque pode ser de outra pessoa.
+const STAGE_WAITS: &str = "Um trabalho dele parou com a próxima etapa esperando. Mandar fazer ou começar essa etapa \
+(«faz a próxima etapa», «pode começar a próxima») é ordem que diz o que fazer: `manda` true. A pergunta sobre ela e \
+o aceite solto («sim», «pode ir») continuam false.";
+
+fn read(
+    cfg: &Config,
+    message: &str,
+    later: &[&str],
+    quote: &str,
+    polite: bool,
+    stage: bool,
+) -> Res<Read> {
     let mut repos: Vec<&str> = cfg.repos.iter().map(|(k, _)| k.as_str()).collect();
     let mut prompt = format!("{READER}\n\nOs repositórios: {}", repos.join(", "));
     repos.extend(["nao_dito", "duvida"]);
@@ -379,6 +392,9 @@ fn read(cfg: &Config, message: &str, later: &[&str], quote: &str, polite: bool) 
     prompt += &format!("\n\nO trecho que pediria o trabalho: «{quote}»");
     if polite {
         prompt += &format!("\n\n{POLITE}");
+    }
+    if stage {
+        prompt += &format!("\n\n{STAGE_WAITS}");
     }
     let rule = json!({"ferramentas": [], "avulsa": true, "esquema": {"type": "object",
         "additionalProperties": false, "required": ["manda", "repo", "quantos"], "properties": {
@@ -474,6 +490,7 @@ fn his(
     quote: &str,
     repo: &str,
     looks: bool,
+    stage: bool,
 ) -> Option<(bool, bool)> {
     // A volta de uma análise reabre uma mensagem de antes.
     if t["volta"] == true || !is_order(quote) {
@@ -523,7 +540,7 @@ fn his(
     {
         return None;
     }
-    let read = match read(cfg, message, &later, quote, polite) {
+    let read = match read(cfg, message, &later, quote, polite, stage) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("leme: não conferi a ordem, vai ao cartão: {e}");
@@ -748,6 +765,35 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         return Ok(line);
     }
     let same = waiting.iter().find(|h| h.name == name);
+    // A etapa que já espera o botão é o mesmo pedido: ou ele começa ela, ou o modelo diz que é outro.
+    let stage = s("etapa").trim();
+    if same.is_none() {
+        let told = t["avisados"].as_array().cloned().unwrap_or_default();
+        // Com a etapa dita, outra que espere em qualquer repositório deixa em dúvida de qual ele fala; sem
+        // ela, só a do mesmo repositório pode ser este pedido.
+        let at = (stage.is_empty()).then_some(repo.as_str());
+        let stages = stages(cfg, ws, at);
+        if stages
+            .iter()
+            .any(|(id, _)| id != stage && !told.contains(&json!(id)))
+        {
+            not_started(cfg)?;
+            let mut names = vec![];
+            for (id, title) in &stages {
+                actions::push_turn(cfg, "avisados", &json!(id))?;
+                names.push(format!("«{title}» (etapa={id})"));
+            }
+            return Ok(format!(
+                "Nada começou ainda: a próxima etapa já espera no botão, de {}. Se é ela que ele mandou \
+                 fazer, chame de novo com esse etapa. Se há mais de uma e a mensagem não diz de qual \
+                 trabalho, pergunte a ele. Se é outro trabalho, chame de novo do mesmo jeito.",
+                names.join(" e de ")
+            ));
+        }
+    }
+    if !stage.is_empty() {
+        return asked_stage(cfg, &c, t, ws, stage, quote, from);
+    }
     // O mesmo pedido com outro nome subiria em dobro, e um «pronto» com o nome errado começaria o que não
     // é: o modelo diz, uma vez, se é o que espera.
     let told = t["avisados"].as_array().cloned().unwrap_or_default();
@@ -792,7 +838,7 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
     let mut looks = None;
     if verdict == (Verdict::Card { tainted: true }) && same.is_none() && !ours {
         let investigating = s("tipo") == "entender";
-        match known.and_then(|(full, _)| his(cfg, &c, t, quote, full, investigating)) {
+        match known.and_then(|(full, _)| his(cfg, &c, t, quote, full, investigating, false)) {
             Some((_, false)) => verdict = Verdict::Own,
             // Falta o repositório, ou o pedido veio em forma de pergunta: o que investiga começa preso. Sem o
             // contrato, nada o prende, e ele não existe no `agy`, onde não há trabalho.
@@ -952,6 +998,88 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
     // O trabalho é da mensagem que o pediu e desta, que o fez começar: só ele, e não o resto do pedido.
     if let Ok(Some((_, _, Some(job)))) = under_way(cfg, &c, ws, &repo, &name) {
         requests::link(&c, from.as_deref(), &job.id, "trabalho", "");
+    }
+    Ok(said)
+}
+
+/// As etapas desta frente que esperam o botão: o id e o nome do trabalho de cada uma.
+fn stages(cfg: &Config, ws: &str, repo: Option<&str>) -> Vec<(String, String)> {
+    (tasks::all(cfg).into_iter())
+        .filter(|s| {
+            s.task.ws.as_deref() == Some(ws)
+                && repo.is_none_or(|repo| s.repos.iter().any(|r| short(r) == repo))
+                && tasks::waiting_stage(cfg, s).is_some()
+        })
+        .map(|s| (s.task.id, s.task.title))
+        .collect()
+}
+
+/// A etapa que espera o botão, mandada pela conversa: começa pelo mesmo caminho do clique, e o botão some.
+/// Só com a ordem que começaria um trabalho sem Enter; no resto, o botão é o Enter dela.
+fn asked_stage(
+    cfg: &Config,
+    c: &rusqlite::Connection,
+    t: &Value,
+    ws: &str,
+    id: &str,
+    quote: &str,
+    from: Option<String>,
+) -> Res<String> {
+    let (path, job) = tasks::by_id(cfg, id)?;
+    let here = job.task.ws.as_deref() == Some(ws);
+    let (Some(text), Some(repo), true) = (tasks::waiting_stage(cfg, &job), job.repos.first(), here)
+    else {
+        return Err("Essa etapa não está mais esperando.".into());
+    };
+    let verdict = judge(t, quote, repo, None);
+    if verdict == Verdict::No {
+        return Err(format!("{REFUSED} {}", crate::mcp::OFFER).into());
+    }
+    // Melhorar o leme é sempre com Enter.
+    let next = crate::contract::load(&path)?.seguir;
+    let ordered = !improve::is(&next)
+        && match verdict {
+            Verdict::Go => true,
+            // O repositório é o do trabalho. Sem ele dito, só com uma etapa esperando, e num que ele mesmo
+            // tenha escolhido.
+            Verdict::Card { tainted: true } => match his(cfg, c, t, quote, repo, false, true) {
+                Some((unsaid, _)) => {
+                    !unsaid || stages(cfg, ws, None).len() == 1 && !crate::contract::chosen(&path)
+                }
+                None => false,
+            },
+            _ => false,
+        };
+    if !ordered {
+        not_started(cfg)?;
+        return Ok(format!(
+            "Não comecei: a etapa «{text}» espera no botão «Começar a próxima», e é o clique nele que a \
+             começa. Diga isso a ele, e não abra outro trabalho para ela."
+        ));
+    }
+    // O que ele disse ao mandar (uma restrição, um detalhe) vai ao trabalho novo com o que já tinha dito, e
+    // o que ele tira ali («o merge eu faço») não passa.
+    if let Some((message, _)) = cited(t, quote) {
+        let message = message.to_string();
+        crate::contract::edit(&path, |c| {
+            outward::hear(c, &message);
+            c.palavras.push(message);
+        })?;
+    }
+    let before: Vec<String> = tasks::all(cfg).into_iter().map(|s| s.task.id).collect();
+    let said = agents::start_asked(cfg, &path, &text)?;
+    if said.is_empty() {
+        not_started(cfg)?;
+        return Ok(format!(
+            "A pasta do repositório está fechada: o cartão que a libera está na tela, e o Enter dele começa \
+             a etapa. {WAITS}"
+        ));
+    }
+    for new in tasks::all(cfg)
+        .into_iter()
+        .filter(|s| !before.contains(&s.task.id))
+    {
+        requests::link(c, from.as_deref(), &new.task.id, "trabalho", "");
     }
     Ok(said)
 }
