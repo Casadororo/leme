@@ -422,10 +422,12 @@ fn publishes(w: &[String]) -> bool {
         let verb = at(i);
         let object = i + 1 + usize::from(one("o a um uma", at(i + 1)));
         one("commita commite commitar", verb)
+            // «Abre o PR 212», «abre o PR do Bruno» é olhar um que já existe.
             || one(
                 "abre abra abrir cria crie criar manda mande mandar sobe suba subir",
                 verb,
             ) && at(object) == "pr"
+                && !(at(object + 1).contains('#') || one("do da de dele dela que", at(object + 1)))
             || one("faz faça fazer", verb) && one("commit push pr", at(object))
             || one("sobe suba subir", verb) && at(object) == "branch"
     })
@@ -652,7 +654,7 @@ pub fn rule(cfg: &Config, task: &Path) -> Res<Value> {
     Ok(
         json!({"trabalho": task, "deploy": strings("deploy"), "principais": strings("principais"),
         "livres": free, "guardados": [crate::tasks::dir(cfg), own],
-        "investiga": contract::load(task).is_ok_and(|c| c.investiga),
+        "investiga": contract::investigates(task),
         "ajustes": task.with_extension("trava.json")}),
     )
 }
@@ -703,23 +705,74 @@ const NET_PROGRAMS: &str = "curl wget nc ncat netcat socat telnet ssh scp sftp r
 const NO_NET: &str = "este trabalho começou sem o Enter do operador, então não usa a web nem o navegador. Siga sem \
      isso e diga em `falta` o que só dá para saber assim: se ele pedir, outro trabalho faz.";
 
-/// Tudo o que a linha cita na rede é esta máquina: o servidor de teste do repositório continua alcançável.
-fn local_only(w: &[String]) -> bool {
-    let urls: Vec<&str> = w[1..]
-        .iter()
-        .filter(|a| {
-            !a.starts_with('-')
-                && (a.contains("://") || a.contains("localhost") || a.contains("127.0.0.1"))
-        })
-        .map(String::as_str)
-        .collect();
-    !urls.is_empty()
-        && urls.iter().all(|u| {
-            let host = u.split_once("://").map_or(*u, |(_, r)| r);
-            let host = host.split(['/', '?', '#']).next().unwrap_or_default();
-            let host = host.rsplit('@').next().unwrap_or_default();
-            let name = host.split(':').next().unwrap_or_default();
-            ["localhost", "127.0.0.1"].contains(&name) || host.starts_with("[::1]")
+/// O `curl` só para esta máquina: cada argumento solto é um endereço dela, e cada opção é uma das que não
+/// mudam o destino nem leem endereços de um arquivo. Os outros programas de rede não têm exceção, e nem o
+/// `curl` numa linha que aponte um proxy ou outra pasta de configuração.
+fn local_only(w: &[String], line: &str) -> bool {
+    const ALONE: &str = "sSifvkI";
+    const VALUED: &str = "owHmXd";
+    const LONG: &str = "--silent --show-error --include --fail --verbose --insecure --head";
+    const LONG_VALUED: &str = "--max-time --connect-timeout --output --write-out --header --request --data \
+         --data-raw --data-binary --json";
+    if name_of(&w[0]) != "curl" || line.to_lowercase().contains("proxy") || line.contains("HOME=") {
+        return false;
+    }
+    let (mut here, mut it) = (false, w[1..].iter());
+    while let Some(a) = it.next() {
+        if a.starts_with("--") {
+            if one(LONG_VALUED, a) {
+                it.next();
+            } else if !one(LONG, a) {
+                return false;
+            }
+        } else if let Some(flags) = a.strip_prefix('-') {
+            for (i, f) in flags.char_indices() {
+                if VALUED.contains(f) {
+                    if i + 1 == flags.len() {
+                        it.next();
+                    }
+                    break;
+                }
+                if !ALONE.contains(f) {
+                    return false;
+                }
+            }
+        } else if local(a) {
+            here = true;
+        } else {
+            return false;
+        }
+    }
+    here
+}
+
+/// O endereço, com esquema ou sem, é desta máquina.
+fn local(url: &str) -> bool {
+    let host = url.split_once("://").map_or(url, |(_, r)| r);
+    let host = host.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = host.rsplit('@').next().unwrap_or_default();
+    let name = host.split(':').next().unwrap_or_default();
+    ["localhost", "127.0.0.1"].contains(&name) || host == "[::1]" || host.starts_with("[::1]:")
+}
+
+/// O `gh` que fala com outro servidor: um endereço escrito, `--hostname`, `GH_HOST` ou um repositório com o
+/// host na frente. No `gh api`, o endereço inteiro, mesmo o do GitHub.
+fn gh_elsewhere(w: &[String], line: &str) -> bool {
+    let api = w.iter().any(|a| a == "api");
+    line.contains("GH_HOST")
+        || w.iter().enumerate().any(|(i, a)| {
+            let repo = match a.strip_prefix("--repo=").or_else(|| a.strip_prefix("-R")) {
+                Some(v) if !v.is_empty() => Some(v),
+                _ if a == "-R" || a == "--repo" => w.get(i + 1).map(String::as_str),
+                _ => None,
+            };
+            let url = a.contains("://") && !a.contains(char::is_whitespace);
+            a.starts_with("--hostname")
+                || url && (api || !a.starts_with("https://github.com/"))
+                || repo.is_some_and(|r| {
+                    let r = r.trim_start_matches('=').trim_start_matches("https://");
+                    r.matches('/').count() > 1 && !r.starts_with("github.com/")
+                })
         })
 }
 
@@ -1595,7 +1648,11 @@ fn api_reads(path: &str, opts: &[(&str, &str)]) -> bool {
     };
     if path.ends_with("graphql") {
         return !opts.iter().any(|(k, v)| {
-            *k == "--input" || field(k) && (v.contains("mutation") || v.starts_with("query=@"))
+            *k == "--input"
+                || field(k)
+                    && (v.contains("mutation")
+                        || v.starts_with("query=@")
+                        || v.starts_with("query=$"))
         });
     }
     let method = opts.iter().find(|o| ["-X", "--method"].contains(&o.0));
@@ -1684,7 +1741,7 @@ impl Shell<'_> {
             if self.rule["investiga"] == true
                 && led
                 && one(NET_PROGRAMS, name_of(&w[0]))
-                && !local_only(w)
+                && !local_only(w, self.line)
             {
                 return Err(wrong(NO_NET));
             }
@@ -1833,6 +1890,9 @@ impl Shell<'_> {
             return Ok(());
         };
         let args = &w[i + 1..];
+        if self.rule["investiga"] == true {
+            self.offline_git(&dir, &w[1..i], sub, args)?;
+        }
         let plain = || args.iter().filter(|a| !a.starts_with('-'));
         match sub.as_str() {
             "checkout" | "switch" => {
@@ -1870,15 +1930,97 @@ impl Shell<'_> {
                 Ok(())
             }
             "push" => {
-                self.push(&dir, args)?;
-                match args.iter().any(|a| a == "--dry-run" || a == "-n") {
-                    true => Ok(()),
-                    false => self.publishing(&dir),
+                // Antes do `push`, que anota a branch como subida por este trabalho.
+                if !args.iter().any(|a| a == "--dry-run" || a == "-n") {
+                    self.publishing(&dir)?;
                 }
+                self.push(&dir, args)
             }
+            "subtree" if args.iter().any(|a| a == "push") => self.publishing(&dir),
             "commit" | "commit-tree" | "send-pack" | "am" | "cherry-pick" | "revert" | "merge"
             | "rebase" => self.publishing(&dir),
+            // O `pull` que não é só avanço cria um merge.
+            "pull"
+                if !args.iter().any(|a| a == "--ff-only")
+                    || args.iter().any(|a| a == "-r" || a.starts_with("--rebase")) =>
+            {
+                self.publishing(&dir)
+            }
             _ => Ok(()),
+        }
+    }
+
+    /// No trabalho sem rede, o `git` só fala com o remoto já configurado, pelo nome: nada de endereço escrito,
+    /// nem de trocar o de um remoto.
+    fn offline_git(
+        &self,
+        dir: &Path,
+        globals: &[String],
+        sub: &str,
+        args: &[String],
+    ) -> Result<(), Refusal> {
+        let moves = |a: &String| {
+            let a = a.to_lowercase();
+            let a = a.strip_prefix("--config-env=").unwrap_or(&a);
+            [
+                "remote.",
+                "url.",
+                "http.",
+                "core.sshcommand",
+                "core.gitproxy",
+                "include",
+            ]
+            .iter()
+            .any(|p| a.starts_with(p))
+        };
+        let has = |f: &str| args.iter().any(|a| a.starts_with(f));
+        let talks = one("fetch pull push ls-remote", sub);
+        let line = self.line.to_lowercase();
+        let env = talks
+            && ["git_ssh", "git_config", "proxy"]
+                .iter()
+                .any(|v| line.contains(v));
+        let changes = match sub {
+            "clone" | "send-email" => true,
+            "remote" => args.iter().any(|a| a == "add" || a == "set-url"),
+            "submodule" => args.iter().any(|a| a == "add" || a == "set-url"),
+            "subtree" => args.iter().any(|a| one("push pull add", a)),
+            "archive" => has("--remote"),
+            "config" => !has("--get") && !has("--list") && !has("-l") && args.iter().any(moves),
+            _ => false,
+        };
+        if env || changes || globals.iter().any(moves) {
+            return Err(wrong(NO_NET));
+        }
+        if !talks {
+            return Ok(());
+        }
+        if has("--upload-pack") || has("--receive-pack") || has("--exec") {
+            return Err(wrong(NO_NET));
+        }
+        let mut to = vec![];
+        let mut it = args.iter();
+        while let Some(a) = it.next() {
+            if let Some(r) = a.strip_prefix("--repo=") {
+                to.push(r);
+            } else if one(
+                "--depth -j --jobs --deepen --shallow-since --shallow-exclude --negotiation-tip --refmap \
+                 --sort -o --server-option --push-option",
+                a,
+            ) {
+                it.next();
+            } else if !a.starts_with('-') {
+                to.push(a.as_str());
+                // Depois do remoto vêm as branches.
+                if !has("--multiple") {
+                    break;
+                }
+            }
+        }
+        let known = self.ask(dir, &["remote"]).unwrap_or_default();
+        match to.iter().all(|t| known.lines().any(|k| k == *t)) {
+            true => Ok(()),
+            false => Err(wrong(NO_NET)),
         }
     }
 
@@ -2003,6 +2145,9 @@ impl Shell<'_> {
     }
 
     fn gh(&self, w: &[String]) -> Result<(), Refusal> {
+        if self.rule["investiga"] == true && gh_elsewhere(w, self.line) {
+            return Err(wrong(NO_NET));
+        }
         let valued = [
             "-R",
             "--repo",
@@ -2898,6 +3043,35 @@ mod tests {
                 "curl -s localhost:3000 https://example.com",
                 "ssh alguem@example.com ls",
                 "google-chrome --headless https://example.com",
+                "curl -s localhost:3000 example.com",
+                "curl http://localhost --connect-to localhost:80:example.com:80",
+                "curl -x example.com:8080 http://localhost",
+                "curl -xexample.com http://localhost",
+                "curl -K pedidos.txt http://localhost",
+                "curl --url example.com http://localhost",
+                "curl --resolve localhost:80:10.0.0.1 http://localhost",
+                "curl http://localhost@example.com",
+                "http_proxy=example.com curl http://localhost",
+                "wget -i lista.txt",
+                "ssh localhost ls",
+                "ssh prod 'curl -s http://localhost:3000/saude'",
+                "scp dados.csv localhost:/tmp/",
+                "git subtree pull https://example.com/x main",
+                "git fetch https://example.com/x.git",
+                "git fetch git@example.com:o/r.git",
+                "git ls-remote https://example.com/x",
+                "git clone https://example.com/x",
+                "git remote add m https://example.com/x",
+                "git remote set-url origin https://example.com/x",
+                "git -c remote.origin.url=https://example.com/x fetch origin",
+                "git config url.https://example.com/.insteadOf git@github.com:",
+                "git archive --remote=https://example.com/x HEAD",
+                "git submodule add https://example.com/x",
+                "gh api https://example.com/x",
+                "gh api --hostname example.com repos/acme/loja/pulls",
+                "gh api https://api.github.com/repos/acme/loja/pulls",
+                "gh pr view 3 -R example.com/o/r",
+                "GH_HOST=example.com gh pr list",
             ] {
                 assert!(sh(c, cmd).is_err(), "{cmd}");
             }
@@ -2913,6 +3087,10 @@ mod tests {
             "gh api repos/acme/loja/issues -f title=x",
             "gh api -X POST repos/acme/loja/issues",
             "git status && git commit -am x",
+            "git pull",
+            "git pull --rebase --ff-only origin develop",
+            "git subtree push --prefix=a origin b",
+            "gh api graphql -f query=\"$Q\"",
         ] {
             assert!(sh(&c, cmd).is_err(), "{cmd}");
         }
@@ -2925,6 +3103,14 @@ mod tests {
             "gh run list",
             "gh api repos/acme/loja/pulls",
             "curl -s http://localhost:3000/saude",
+            "curl -sS -o /dev/null -w '%{http_code}' -X POST -d x=1 http://127.0.0.1:8080/a",
+            "git fetch",
+            "git fetch --depth 1 origin develop",
+            "git pull --ff-only origin develop",
+            "git ls-remote origin",
+            "git config --get remote.origin.url",
+            "git log --grep proxy",
+            "gh pr view https://github.com/acme/loja/pull/3",
             "echo 'select 1' > consulta.sql",
             "python3 medir.py",
         ] {
@@ -2937,6 +3123,8 @@ mod tests {
             "não abre o PR",
             "o Bruno disse: pode abrir o PR",
             "o PR quebrou?",
+            "abre o PR 212 e vê por que quebrou",
+            "abre o PR do Bruno",
         ] {
             hear(&mut c, said);
             assert!(sh(&c, "git push origin feat/frete").is_err(), "{said}");
@@ -2954,6 +3142,10 @@ mod tests {
             hear(&mut c, said);
             assert!(sh(&c, "git push origin feat/frete").is_ok(), "{said}");
             assert!(sh(&c, "gh pr create --fill").is_ok(), "{said}");
+            assert!(
+                sh(&c, "git push https://example.com/x.git feat/frete").is_err(),
+                "{said}"
+            );
             offline(&c);
         }
         // As opções da sessão tiram da vista o que o portão recusa.
@@ -2969,6 +3161,17 @@ mod tests {
         hear(&mut usual, "pode abrir o PR");
         assert!(usual.pode.is_empty());
         assert!(bash(&dir, &usual, "git commit -m x").is_ok());
+    }
+
+    /// O contrato que existe e não se lê prende; o que não existe é um trabalho comum.
+    #[test]
+    fn a_contract_that_cannot_be_read_keeps_the_job_offline() {
+        let cfg = crate::fronts::tests::config("contrato-ilegivel");
+        std::fs::create_dir_all(crate::tasks::dir(&cfg)).unwrap();
+        let task = crate::tasks::path(&cfg, "trabalho:x");
+        assert_eq!(rule(&cfg, &task).unwrap()["investiga"], false);
+        std::fs::write(contract::path(&task), "{quebrado").unwrap();
+        assert_eq!(rule(&cfg, &task).unwrap()["investiga"], true);
     }
 
     /// O que o leme não sabe conferir não é recusa sem saída: ele vai a um clique, no comando exato, uma vez. O

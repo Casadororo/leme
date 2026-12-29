@@ -534,14 +534,19 @@ fn his(cfg: &Config, c: &rusqlite::Connection, t: &Value, quote: &str, repo: &st
         all.dedup();
         all == [short(repo)]
     };
-    let fresh =
-        (twins(cfg, ws, &short(repo), &own_of(t, quote), quote).len() as u64) < read.quantos;
+    let asked = own_of(t, quote);
+    let count = |repo: &str| twins(cfg, ws, &short(repo), &asked, quote).len() as u64;
     let unsaid = match &*read.repo {
         r if r == repo => false,
         "nao_dito" => !only(),
         _ => return None,
     };
-    (read.manda && fresh).then_some(unsaid)
+    // Sem o repositório dito, os que a mesma ordem já começou contam em qualquer um.
+    let started = match unsaid {
+        true => cfg.repos.iter().map(|(r, _)| count(r)).sum(),
+        false => count(repo),
+    };
+    (read.manda && started < read.quantos).then_some(unsaid)
 }
 
 /// Ele fala em navegador, tela ou web: o agente vai precisar deles, e quem os dá é o Enter.
@@ -769,8 +774,12 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
             Some(false) => verdict = Verdict::Own,
             // Só falta o repositório: o que investiga começa no que o modelo escolheu. Sem o contrato, nada o
             // prende, e ele não existe no `agy`, onde não há trabalho.
+            // Merge, bypass ou deploy no repositório que o modelo escolheu pede o Enter.
             Some(true)
                 if s("tipo") == "entender"
+                    && known.is_some_and(|(full, _)| {
+                        outward::granted(&actions::messages(t).join("\n\n"), full).is_empty()
+                    })
                     && !actions::messages(t)
                         .into_iter()
                         .chain(
@@ -1213,9 +1222,13 @@ mod tests {
     /// código, falar em tela e um repositório de fora do `repos.toml` continuam sem começar.
     #[test]
     fn only_a_job_that_investigates_starts_in_the_repository_the_model_picks() {
-        let (cfg, repo, c) = shop("so-investiga", false);
-        let trusted =
-            json!({"projects": {crate::trust::name(&repo): {"hasTrustDialogAccepted": true}}});
+        let (mut cfg, repo, c) = shop("so-investiga", false);
+        let other = cfg.data_dir.join("cobranca");
+        std::fs::create_dir_all(other.join(".git")).unwrap();
+        cfg.repos.push(("acme/cobranca".into(), other.clone()));
+        let open = json!({"hasTrustDialogAccepted": true});
+        let trusted = json!({"projects": {crate::trust::name(&repo): open,
+            crate::trust::name(&other): open}});
         std::fs::write(cfg.claude_dir.join(".claude.json"), trusted.to_string()).unwrap();
         let start = |message: &str, repo: &str, tipo: &str, name: &str| {
             marked(&cfg, message);
@@ -1234,6 +1247,9 @@ mod tests {
             ("corrige o arredondamento do boleto", "implementar"),
             ("abre a tela de vendas e mede o tempo", "entender"),
             ("procura na web como o imposto é calculado", "entender"),
+            ("mede o tempo do frete e faz o merge", "entender"),
+            ("mede o tempo do boleto. faz o merge do #12", "entender"),
+            ("mede o tempo do rodapé. sobe em produção", "entender"),
         ] {
             c.execute("DELETE FROM proposal", []).unwrap();
             start(message, "loja", tipo, message).unwrap();
@@ -1264,6 +1280,11 @@ mod tests {
         };
         assert!(file("portao.json").contains("\"investiga\":true"));
         assert!(file("ajustes.json").contains("WebSearch"));
+        // A mesma frase não começa outro no repositório ao lado.
+        let again = json!({"repo": "cobranca", "nome": "medir ali", "tipo": "entender",
+            "ordem": "mede quanto o relatório demora", "briefing": "y", "motivo": "z"});
+        work(&cfg, &actions::turn(&cfg).unwrap(), &again).unwrap();
+        assert_eq!((started(&repo), started(&other), cards(&c)), (1, 0, 1));
     }
 
     /// Na conversa marcada, as etapas de depois que o modelo escreveu ficam à vista, e nenhuma começa sozinha:

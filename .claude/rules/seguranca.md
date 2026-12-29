@@ -249,7 +249,9 @@ frase é o modelo; o núcleo confere só o que é dele conferir, sem lista de pa
   trabalho de tipo «entender» começa sem Enter no repositório que o modelo escolher entre os do `repos.toml`, com a
   pasta já liberada, e a resposta diz qual foi. O resto da conferência continua: as palavras são dele, mandam, e a
   leitura à parte confirma. Se a mensagem fala em navegador, tela ou web, é cartão, e com o Enter o trabalho tem os
-  dois. Ele nasce preso («As travas de um trabalho»). O tipo quem escolhe é o modelo: um pedido de mudar código
+  dois. Também é cartão a mensagem que libera merge, bypass ou deploy, porque o repositório seria escolha do modelo;
+  e a mesma ordem, sem o repositório dito, não começa um trabalho em cada um. Ele nasce preso («As travas de um
+  trabalho»). O tipo quem escolhe é o modelo: um pedido de mudar código
   marcado como «entender» começa, mas não publica nada.
 - **Na conversa marcada** (`actions::third_party`), o texto que o modelo escreve pode ter saído do que outra
   pessoa escreveu. A análise não vira cartão: perde a web (abaixo, «Análise na pasta»). Um trabalho só começa
@@ -289,12 +291,17 @@ O que elas cobrem, as medidas e o que fica de fora estão em `docs/desenho.md`, 
 
 - **O trabalho que só investiga** (`Contract::investiga`, o que começou sem Enter e sem o repositório dito) tem duas
   travas a mais, no portão:
-  - **Sem rede pelo modelo,** enquanto viver e também ao acordar: WebSearch, WebFetch, os conectores de navegador, de
-    busca na web e de página publicada, e `curl`, `wget`, `ssh`, um navegador e afins no terminal, a não ser para esta
-    máquina. As opções da sessão também os negam.
-  - **Sem publicar até ele mandar:** commit, push, merge local, PR, comentário e qualquer escrita pelo `gh` vão para a
-    lista do que o leme segurou. A frase do botão ou uma ordem dele («pode abrir o PR», «faz o commit») solta, e um
-    merge liberado também. A etapa seguinte, que começa pelo clique, não herda a trava.
+  - **Sem rede pelo modelo,** enquanto viver e também ao acordar: WebSearch, WebFetch e os conectores de navegador,
+    de busca na web e de página publicada (as opções da sessão também os negam). No terminal, só o `curl` para esta
+    máquina, com opções que não mudam o destino nem leem endereços de um arquivo, e numa linha sem proxy; `wget`,
+    `ssh`, `scp`, `rsync`, um navegador e afins, não. O `git` só fala com o remoto já configurado, pelo nome: nada de
+    `clone`, de endereço escrito nem de trocar o de um remoto. O `gh` não vai a outro servidor, e o `gh api` não
+    aceita endereço inteiro.
+  - **Sem publicar até ele mandar:** commit, push, merge local (também o `pull` que não é só avanço), PR, comentário e
+    qualquer escrita pelo `gh` vão para a lista do que o leme segurou. A frase do botão ou uma ordem dele («pode abrir
+    o PR», «faz o commit») solta, e um merge liberado também; «abre o PR 212» é olhar, e não solta. A etapa seguinte,
+    que começa pelo clique, não herda a trava.
+  - O contrato que existe e não se lê conta como «só investiga».
   - O que ela não vê: um script que abre um socket. É o mesmo limite das outras travas.
 - **O trabalho não faz sozinho** merge, escrita na branch principal, release, tag, deploy nem escrita por
   conector, e não lê segredo. Quem recusa é o portão, em toda chamada, também na dos subagentes e depois de acordar.

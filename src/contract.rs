@@ -513,6 +513,11 @@ pub fn load(task: &Path) -> Res<Contract> {
     Ok(serde_json::from_str(&std::fs::read_to_string(path(task))?)?)
 }
 
+/// O trabalho só investiga (`Contract::investiga`)? O contrato que existe e não se lê conta como sim.
+pub fn investigates(task: &Path) -> bool {
+    load(task).map_or_else(|_| path(task).exists(), |c| c.investiga)
+}
+
 pub fn save(task: &Path, c: &Contract) -> Res<()> {
     let mut v = serde_json::to_value(c)?;
     chat::redact_strings(&mut v);
@@ -544,8 +549,7 @@ pub fn session_args(cfg: &Config, task: &Path, off: &[String]) -> Res<Vec<String
     // no dele. O CLI relê os dois quando a sessão acorda (medido no 2.1.358).
     let gate = task.with_extension("portao.json");
     platform::replace(&gate, &crate::outward::rule(cfg, task)?.to_string(), false)?;
-    let offline = load(task).is_ok_and(|c| c.investiga);
-    let mut rules = crate::outward::settings(&exe, &gate, offline)?;
+    let mut rules = crate::outward::settings(&exe, &gate, investigates(task))?;
     crate::improve::settle(&exe, task, &mut rules);
     platform::replace(
         &task.with_extension("trava.json"),
