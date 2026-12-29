@@ -126,6 +126,11 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub ask: Option<String>,
+    /// O que o operador pediu para depois deste trabalho, nas palavras dele: pronto ele, o leme volta a
+    /// elas (`chat::Chat::after_job`). Sai quando ele tem a resposta, ou desiste.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub depois: Option<String>,
     /// O que o clique mostra antes do texto: a pasta, o modelo, o custo.
     pub detail: Vec<String>,
     /// O texto longo que o clique mostra: a última mensagem, a resposta.
@@ -284,6 +289,9 @@ pub struct Saved {
     /// O pedido a uma análise que ainda não chegou ao operador: sai quando o leme responde com ele.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub espera: Option<Awaited>,
+    /// Quantas vezes o passo de depois (`Task::depois`) já foi ao cérebro, como `Awaited::idas`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub idas_depois: i64,
     /// O trabalho: o leme já o encerrou e tirou a cópia (`agents::sweep`). Sem valor, ele começou
     /// antes de o leme limpar o que abre, e fica como está.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -307,6 +315,10 @@ pub struct Awaited {
     /// Quantas vezes o resultado já foi ao cérebro: um que derruba o leme não vai para sempre.
     #[serde(default)]
     pub idas: i64,
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -1366,17 +1378,54 @@ pub fn jobs_line(cfg: &Config) -> String {
     let list: Vec<String> = all(cfg)
         .iter()
         .map(|s| &s.task)
-        .filter(|t| t.kind == "trabalho" && t.ended_at.is_none())
-        .map(|t| format!("«{}» ({}, {}) id {}", t.title, t.place, t.state, t.id))
+        // O que acabou sem o passo de depois ter vez também: é por aqui que ele sabe que o passo espera.
+        .filter(|t| t.kind == "trabalho" && (t.ended_at.is_none() || t.depois.is_some()))
+        .map(|t| {
+            let later = (t.depois.as_deref())
+                .map(|w| format!(", e depois dele, por conta do leme: «{w}»"))
+                .unwrap_or_default();
+            format!(
+                "«{}» ({}, {}{later}) id {}",
+                t.title, t.place, t.state, t.id
+            )
+        })
         .collect();
     match list.is_empty() {
         true => String::new(),
         false => format!(
             "\n[leme · trabalhos em curso: {}. O que o operador corrigir ou acrescentar num deles vai a \
-             ele com dizer_ao_trabalho, nunca a um trabalho novo]",
+             ele com dizer_ao_trabalho, nunca a um trabalho novo. O passo de depois que ele já fez ou não quer mais sai \
+             com dizer_ao_trabalho e depois vazio]",
             list.join("; ")
         ),
     }
+}
+
+/// O passo de depois de um trabalho, posto, trocado ou (vazio) tirado pela conversa (`dizer_ao_trabalho`).
+/// Só com as palavras do operador; tirar não precisa delas, que nada passa a acontecer.
+pub fn later(cfg: &Config, turn: &serde_json::Value, id: &str, words: &str) -> Res<String> {
+    let (path, _) = by_id(cfg, id)?;
+    let said = crate::actions::messages(turn);
+    if !words.is_empty() && !said.iter().any(|m| crate::actions::asked(m, words)) {
+        return Err(
+            "o passo de depois é do operador: passe em depois as palavras dele, literais".into(),
+        );
+    }
+    edit(&path, |s| {
+        if s.task.kind != "trabalho" {
+            return Err("só um trabalho tem passo de depois".into());
+        }
+        if words.is_empty() {
+            s.task.depois = None;
+            return Ok("O passo de depois saiu: nada volta sozinho.".into());
+        }
+        if s.task.state == "pronto" {
+            return Err("esse trabalho já acabou: faça o passo agora".into());
+        }
+        s.task.depois = Some(crate::actions::plain_text(words)?.to_string());
+        s.idas_depois = 0;
+        Ok("Guardado: quando ele terminar, o leme volta a isso.".into())
+    })
 }
 
 /// Os detalhes de uma tarefa como a tela os diz: o esforço com o nome das Configurações.

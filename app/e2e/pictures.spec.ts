@@ -5,7 +5,7 @@ import { expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
 import { double } from './atualizador'
-import { asks, BYPASS, closed, demoDir, gateLog, github, holdBypass, holdCommand, is, killCore, launch, openRow, order, picture, reads, removeDir, row, say, stuck, tell } from './app'
+import { afterStep, asks, BYPASS, closed, demoDir, gateLog, github, holdBypass, holdCommand, is, killCore, launch, openRow, order, picture, reads, removeDir, row, say, stuck, tell } from './app'
 import { dictionaries } from './dicionarios'
 import { seedLongAsk } from './longo'
 
@@ -365,6 +365,13 @@ scene('o trabalho de resposta longa: o resumo e a pergunta dele', async ({ page,
   await say(page, 'começa um trabalho para olhar arquivo por arquivo na loja')
   await expect(page.locator('section[data-testid^="bloco-trabalho:"]')).toContainText('Quer que eu olhe também as pastas?', { timeout: 30_000 })
   await take('trabalho-resposta-longa')
+})
+
+scene('o trabalho com um passo para depois: a barra diz o que vem', async ({ page, take, demo }) => {
+  await say(page, 'começa um trabalho na loja para listar os arquivos da raiz')
+  await is(row(page, 'trabalho'), 'rodando')
+  await afterStep(demo, row(page, 'trabalho'))
+  await take('trabalho-passo-depois')
 })
 
 scene('a proposta em três partes: a próxima etapa no botão, que começa só ela', async ({ page, take }) => {

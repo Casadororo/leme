@@ -7,7 +7,7 @@ import { Now, Sources, Steps } from './details'
 import { Icon } from './icons'
 import { Helm, Mark } from './Mark'
 import type { Goto } from './notify'
-import { ended, named, sub, useTick } from './pieces'
+import { ended, later, named, sub, useTick } from './pieces'
 import type { Linked } from './protocol/Linked'
 import type { Scheduled } from './protocol/Scheduled'
 import type { SessionRow } from './protocol/SessionRow'
@@ -198,6 +198,7 @@ function Row({ t, from, on, now, more, sum, open, send }: { t: Task; from?: stri
         <b>{t.title}</b>
         {more && !over && t.progress && <Now text={t.progress} />}
         {sum && over && <span className="agora">{sub(t)}</span>}
+        {t.depois && <span className="agora">{later(t)}</span>}
       </div>
       <span className="tempo">{!over && elapsed(now - since(t))}</span>
       {!over && t.stop && (

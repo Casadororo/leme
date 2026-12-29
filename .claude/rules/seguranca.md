@@ -163,6 +163,11 @@ núcleo, com teste.
   quadro. O Enter fica porque aprovar pode disparar merge ou deploy lá.
 - **Nada fora de um pedido:** o núcleo recusa ação ou proposta que não nasceu num turno aberto por
   mensagem do operador. Parado, o leme não sugere nada.
+  - **O passo pedido para depois de um trabalho** (`Task::depois`) abre um turno quando o trabalho fica pronto, uma
+    vez só. As palavras são as dele, literais, da mensagem que o pediu, e não valem como ordem nova: o turno é uma
+    volta, nasce contaminado (o resultado é texto não conferido), tudo o que sai é cartão com Enter, nenhum trabalho
+    começa nem continua sem o Enter, e nada vai ao trabalho (`dizer_ao_trabalho` é recusado). O revisor do trabalho
+    não cobra o passo, que é do leme (`Contract::do_leme`).
   - **A etapa seguinte de um pedido** (`agents::next_stage`) abre um trabalho sem turno novo, com o que o
     operador já pediu: os itens dela foram gravados quando o primeiro trabalho começou, o briefing leva o
     pedido dele, a permissão é a que o pedido deu e ele não tirou depois (só o merge do PR que ele abrir:

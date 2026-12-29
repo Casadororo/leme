@@ -917,6 +917,9 @@ pub fn launch_args(cfg: &Config, args: &Value, ws: &str) -> Res<Value> {
         // Só das palavras dele: o briefing é texto do modelo.
         "pode": outward::granted(s("palavras").unwrap_or_default(), full),
     });
+    if let Some(later) = s("depois") {
+        out["depois"] = crate::actions::plain_text(later)?.into();
+    }
     if crate::improve::ours(dir) {
         out["melhoria"] = true.into();
     }
@@ -1373,6 +1376,7 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
             let mut contract = Contract::new(words, &args["itens"]);
             contract.junto = s("junto").into();
             contract.ordem = s("ordem").into();
+            contract.do_leme = s("depois").into();
             (contract.repo, contract.desde) = (s("repo").into(), now);
             contract.pode = serde_json::from_value(args["pode"].clone()).unwrap_or_default();
             contract.investiga = args["investiga"] == true;
@@ -1488,6 +1492,7 @@ pub fn launch(cfg: &Config, args: &Value) -> Res<String> {
                 format!("pasta {}", s("pasta")),
                 format!("modelo {} · esforço {}", s("modelo"), s("esforco")),
             ],
+            depois: Some(s("depois").to_string()).filter(|w| !w.is_empty()),
             wanted: contract.map_or(vec![], |c| [contract::steps(&c, None), c.later()].concat()),
             ..Task::default()
         },
@@ -2485,6 +2490,8 @@ fn open_stage(
 ) -> Res<Result<String, String>> {
     let jobs = tasks::all(cfg).len();
     let mut args = next_stage(c);
+    // O passo de depois do pedido vai com a última etapa: o que vale é o que o trabalho tem agora.
+    args["depois"] = tasks::load(path)?.task.depois.into();
     if let Some(card) = card {
         args["liberou"] = card.into();
     }
@@ -2499,6 +2506,12 @@ fn open_stage(
             now.hand_over();
         }
     })?;
+    if born {
+        tasks::edit(path, |s| {
+            s.task.depois = None;
+            Ok(())
+        })?;
+    }
     Ok(match outcome {
         Ok(said) if born => {
             stage_log(cfg, path, c, None)?;
@@ -5148,7 +5161,8 @@ mod tests {
         let items = json!([{"texto": "Gravar o frete"},
             {"texto": "Mostrar o frete", "depois": true, "clique": true}]);
         let args = json!({"repo": "loja", "nome": "frete", "briefing": "Faça.",
-            "palavras": "realiza a proposta do frete", "itens": items});
+            "palavras": "realiza a proposta do frete", "itens": items,
+            "depois": "depois me avisa no Slack"});
         launch(&cfg, &launch_args(&cfg, &args, "pedidos").unwrap()).unwrap();
         let path = tasks::path(&cfg, &tasks::all(&cfg).pop().unwrap().task.id);
         let turn = contract::load(&path).unwrap().vez;
@@ -5222,6 +5236,18 @@ mod tests {
         assert_eq!(new.len(), 1);
         assert_eq!(new[0].liberou, Some(*card));
         assert!(start_released(&cfg, &db, &p).is_err(), "uma vez só");
+        // O passo pedido para depois vai com a última etapa, e a primeira já não o tem.
+        let mut later: Vec<(bool, Option<String>)> = (tasks::all(&cfg).into_iter())
+            .map(|s| (s.task.id == id, s.task.depois))
+            .collect();
+        later.sort();
+        assert_eq!(
+            later,
+            [
+                (false, Some("depois me avisa no Slack".to_string())),
+                (true, None)
+            ]
+        );
         let _ = std::fs::remove_dir_all(&cfg.data_dir);
     }
 

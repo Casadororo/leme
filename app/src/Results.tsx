@@ -6,7 +6,7 @@ import { Files, Parts, Prs } from './details'
 import { Icon, KIND_ICON } from './icons'
 import { Mark } from './Mark'
 import { Moves } from './Mover'
-import { ASKS, OpenLink, Summary, and, count, ended, kindOf, named, sub, tally, toldState } from './pieces'
+import { ASKS, OpenLink, Summary, and, count, ended, kindOf, later, named, sub, tally, toldState } from './pieces'
 import { gist } from './markdown'
 import type { Task } from './protocol/Task'
 import type { Told } from './protocol/Told'
@@ -69,7 +69,7 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
       <button className={`linha r-${look(t)}`} data-testid={id} data-m={`t:${t.id}`} data-home="conversa" data-from={`l:${t.id}`} aria-expanded={false} onClick={() => (setOn(true), moves())}>
         <Mark look={look(t)} since={since(t)} waiting={t.waiting} size={18} />
         <b>{t.title}</b>
-        <span>{t.summary ? gist(t.summary) : named(t.kind, t.state)}</span>
+        <span>{later(t) || (t.summary ? gist(t.summary) : named(t.kind, t.state))}</span>
         <Icon n="baixo" size={14} className="abre" />
       </button>
     )
@@ -87,6 +87,7 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
       </header>
       {whole ? <Summary text={whole} /> : t.summary && <Summary text={t.summary} />}
       {done && !whole && t.ask && <Summary text={t.ask} />}
+      {t.depois && <p className="dim">{later(t)}</p>}
       {part ? <Parts list={t.wanted} /> : <Files list={t.files} />}
       <Prs list={t.prs} />
       {asks && !going && more.lost && <Lost m={more.lost} />}

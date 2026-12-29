@@ -1328,6 +1328,15 @@ fn probe_every(off: i64, rare: bool) -> Duration {
 }
 
 /// Quem responde com a análise é este leme, e não outro que está aberto.
+/// Os outros trabalhos que a mesma mensagem abriu.
+fn siblings(cfg: &Config, t: &tasks::Task) -> Vec<tasks::Saved> {
+    let mut all = tasks::all(cfg);
+    all.retain(|o| {
+        o.task.kind == "trabalho" && o.task.id != t.id && t.from.is_some() && o.task.from == t.from
+    });
+    all
+}
+
 fn ours(s: &tasks::Saved) -> bool {
     let me = std::process::id();
     s.nucleo.is_none_or(|p| p == me || !tasks::alive(p, "leme"))
@@ -1815,7 +1824,8 @@ impl<'a> Chat<'a> {
                     .chain(self.queue.iter().map(|w| w.n))
                     .collect();
                 for s in tasks::all(self.cfg) {
-                    if let (Some(_), Some(id)) = (&s.espera, &s.task.from)
+                    if let Some(id) = &s.task.from
+                        && (s.espera.is_some() || s.task.depois.is_some())
                         && ours(&s)
                     {
                         open.extend(requests::number(&self.c, id)?);
@@ -2435,8 +2445,7 @@ impl<'a> Chat<'a> {
             let (Some(w), Some(ws)) = (&s.espera, &s.task.ws) else {
                 continue;
             };
-            let sent = format!("volta {}", s.task.id);
-            if self.recorded.contains(&sent) || !ours(&s) {
+            if self.recorded.contains(&format!("volta {}", s.task.id)) || !ours(&s) {
                 continue;
             }
             let path = tasks::path(cfg, &s.task.id);
@@ -2461,36 +2470,133 @@ impl<'a> Chat<'a> {
                 }
                 Ok(())
             })?;
-            self.recorded.insert(sent);
-            self.queue.push_back(Waiting {
-                n: r.n,
-                id: r.id,
-                route: Route {
-                    ws: ws.clone(),
-                    why: Why::Sticky,
-                },
-                body: r.text,
-                images: vec![],
-                deep: false,
-                moved: true,
-                again: self.recorded.remove(&format!("refaz {}", s.task.id)),
-                from: None,
-                back: Some(Back {
-                    task: s.task.id.clone(),
-                    text,
-                    step,
-                }),
-                joins: None,
-            });
-            self.drain();
+            let text = format!(
+                "[leme · acabou a análise do pedido {} do operador («{}»). Responda a ele agora, com o que \
+                 ela trouxe; o que você já disse, não repita]\n\n{text}",
+                r.n,
+                context::cut(&r.text, 400),
+            );
+            self.come_back(&s.task.id, ws, r, text, step);
         }
         Ok(())
     }
 
-    /// O operador já teve a resposta da análise da tarefa `id`, ou desistiu dela.
+    /// A volta da tarefa `task` na fila, como um turno do pedido `r`, com `text` no lugar da mensagem.
+    fn come_back(&mut self, task: &str, ws: &str, r: requests::Request, text: String, step: Value) {
+        self.recorded.insert(format!("volta {task}"));
+        self.queue.push_back(Waiting {
+            n: r.n,
+            id: r.id,
+            route: Route {
+                ws: ws.to_string(),
+                why: Why::Sticky,
+            },
+            body: r.text,
+            images: vec![],
+            deep: false,
+            moved: true,
+            again: self.recorded.remove(&format!("refaz {task}")),
+            from: None,
+            back: Some(Back {
+                task: task.to_string(),
+                text,
+                step,
+            }),
+            joins: None,
+        });
+        self.drain();
+    }
+
+    /// O passo que o operador pediu para depois de um trabalho (`Task::depois`): pronto o trabalho, volta
+    /// ao cérebro num turno do mesmo pedido, como a análise. Parado, com falha, em parte ou perguntando,
+    /// o passo espera ele acabar de verdade.
+    fn after_job(&mut self, s: &tasks::Saved) -> Res<()> {
+        let (cfg, t) = (self.cfg, &s.task);
+        let (Some(step), Some(ws), "pronto") = (&t.depois, &t.ws, t.state.as_str()) else {
+            return Ok(());
+        };
+        if self.recorded.contains(&format!("volta {}", t.id)) || !ours(s) {
+            return Ok(());
+        }
+        // De um pedido que abriu mais de um, o passo espera todos.
+        let siblings = siblings(cfg, t);
+        if siblings.iter().any(|o| o.task.ended_at.is_none()) {
+            return Ok(());
+        }
+        let asked = match &t.from {
+            Some(id) => requests::number(&self.c, id)?,
+            None => None,
+        };
+        let asked = match asked {
+            Some(n) => requests::these(&self.c, &[n])?.pop(),
+            None => None,
+        };
+        let (Some(r), true) = (asked, s.idas_depois < requests::RETRIES) else {
+            return self.gave_up(t);
+        };
+        // Uma vez só, também com dois leme abertos: quem leva marca.
+        let path = tasks::path(cfg, &t.id);
+        let mine = tasks::edit(&path, |s| {
+            let free = ours(s) && s.task.depois.is_some();
+            if free {
+                s.nucleo = Some(std::process::id());
+                s.idas_depois += 1;
+            }
+            Ok(free)
+        })?;
+        if !mine {
+            return Ok(());
+        }
+        let brought: Vec<String> = std::iter::once(t)
+            .chain(siblings.iter().map(|o| &o.task))
+            .map(|t| {
+                let said = t
+                    .text
+                    .as_deref()
+                    .or(t.summary.as_deref())
+                    .unwrap_or_default();
+                let ask = (t.ask.as_deref())
+                    .map(|q| format!("\nFicou uma pergunta dele: {q}"))
+                    .unwrap_or_default();
+                format!(
+                    "## «{}» ({}, id {})\n{}{ask}",
+                    t.title,
+                    t.state,
+                    t.id,
+                    context::cut(said, 6000)
+                )
+            })
+            .collect();
+        let text = format!(
+            "[leme · terminou o que o pedido {} do operador pôs para rodar («{}»). No mesmo pedido ele disse \
+             o que fazer depois: «{step}». Faça agora só esse passo, com o que veio abaixo, sem repetir o \
+             resultado, que ele já vê. O que sai para outras pessoas vira cartão; não comece outro trabalho. \
+             Se nesta conversa ele já fez o passo ou desistiu dele, não faça e diga isso em uma linha. Se uma \
+             pergunta que ficou muda o passo, pergunte antes]\n\n{}",
+            r.n,
+            context::cut(&r.text, 400),
+            brought.join("\n\n")
+        );
+        self.come_back(&t.id, ws, r, text, Value::Null);
+        Ok(())
+    }
+
+    /// O operador já teve a resposta da análise da tarefa `id`, ou o passo de depois dela, ou desistiu.
     fn answered(&self, id: &str) -> Res<()> {
-        tasks::edit(&tasks::path(self.cfg, id), |s| {
+        let path = tasks::path(self.cfg, id);
+        let task = tasks::load(&path)?.task;
+        // O passo de depois foi um só para os trabalhos do mesmo pedido.
+        if task.depois.is_some() {
+            for o in siblings(self.cfg, &task) {
+                tasks::edit(&tasks::path(self.cfg, &o.task.id), |s| {
+                    s.task.depois = None;
+                    Ok(())
+                })?;
+            }
+        }
+        tasks::edit(&path, |s| {
             s.espera = None;
+            s.task.depois = None;
             Ok(())
         })
     }
@@ -2498,10 +2604,16 @@ impl<'a> Chat<'a> {
     /// Não deu para responder com a análise `t`: ela não volta mais, e a tela diz.
     fn gave_up(&mut self, t: &tasks::Task) -> Res<()> {
         self.answered(&t.id)?;
-        let said = format!(
-            "a análise «{}» acabou, e não consegui responder com ela: peça de novo",
-            t.title
-        );
+        let said = match t.depois {
+            Some(_) => format!(
+                "«{}» terminou, e não consegui fazer o que você pediu para depois: peça de novo",
+                t.title
+            ),
+            None => format!(
+                "a análise «{}» acabou, e não consegui responder com ela: peça de novo",
+                t.title
+            ),
+        };
         let ws = t.ws.as_deref().unwrap_or_default();
         self.about(ws, |c| c.note(Level::Warn, said));
         Ok(())
@@ -2511,8 +2623,9 @@ impl<'a> Chat<'a> {
     /// A que derruba o leme não passa por aqui, e por isso não volta para sempre.
     fn unspent(&self, id: &str) -> Res<()> {
         tasks::edit(&tasks::path(self.cfg, id), |s| {
-            if let Some(w) = &mut s.espera {
-                w.idas -= 1;
+            match &mut s.espera {
+                Some(w) => w.idas -= 1,
+                None => s.idas_depois -= 1,
             }
             Ok(())
         })
@@ -2525,7 +2638,7 @@ impl<'a> Chat<'a> {
             self.unspent(&id)?;
         }
         let s = tasks::load(&tasks::path(self.cfg, &id))?;
-        if s.espera.is_some_and(|w| w.idas >= requests::RETRIES) {
+        if s.espera.map_or(s.idas_depois, |w| w.idas) >= requests::RETRIES {
             return self.gave_up(&s.task);
         }
         self.recorded.insert(format!("refaz {id}"));
@@ -2935,12 +3048,7 @@ impl<'a> Chat<'a> {
         }
         let mut prompt = match &back {
             None => body.clone(),
-            Some(b) => format!(
-                "[leme · acabou a análise do pedido {n} do operador («{}»). Responda a ele agora, com o \
-                 que ela trouxe; o que você já disse, não repita]\n\n{}",
-                context::cut(&body, 400),
-                b.text
-            ),
+            Some(b) => b.text.clone(),
         };
         prompt += "\n\n";
         if deep {
@@ -3902,6 +4010,10 @@ impl<'a> Chat<'a> {
             if s.task.state == tasks::ASKS && !self.recorded.contains(&asked) {
                 tasks::record_question(cfg, &self.c, &s)?;
                 self.recorded.insert(asked);
+            }
+            // Depois do fim gravado: a resposta do leme vem embaixo do resultado.
+            if s.task.kind == "trabalho" {
+                self.after_job(&s)?;
             }
             let stuck = agents::unborn(&s);
             let rest = tasks::rest(cfg, &s);
@@ -11224,6 +11336,75 @@ pub mod tests {
         itx.send(line("e amanhã?")).unwrap();
         said("não consegui responder com ela: peça de novo");
         assert!(tasks::all(&cfg).iter().all(|t| t.espera.is_none()));
+        itx.send(In::Quit).unwrap();
+        engine.join().unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&cfg.data_dir);
+    }
+
+    /// O passo pedido para depois de um trabalho volta ao cérebro num turno do mesmo pedido, contaminado,
+    /// uma vez; o trabalho parado espera.
+    #[test]
+    fn what_was_asked_for_after_a_job_comes_back_once() {
+        brain::tests::use_fake_claude();
+        let cfg = config("passo-depois");
+        cfg.ensure_data_dir().unwrap();
+        let ((itx, irx), (otx, orx)) = (channel(), channel());
+        let engine = {
+            let cfg = cfg.clone();
+            std::thread::spawn(move || core(&cfg, irx, otx, true).map_err(|e| e.to_string()))
+        };
+        let done = || loop {
+            if let Out::Done { contaminated, .. } =
+                orx.recv_timeout(Duration::from_secs(20)).expect("a saída")
+            {
+                return contaminated;
+            }
+        };
+        let step = "depois me propõe uma mensagem";
+        itx.send(line(&format!("sobe um agente para olhar o lote e {step}")))
+            .unwrap();
+        done();
+        let c = db::open(&cfg.db_path()).unwrap();
+        let from = requests::origin(&c, 1).unwrap();
+        std::fs::create_dir_all(tasks::dir(&cfg)).unwrap();
+        let job = |id: &str, state: &str| {
+            let s = tasks::Saved {
+                task: Task {
+                    id: id.into(),
+                    kind: "trabalho".into(),
+                    title: "olhar o lote".into(),
+                    ws: Some("geral".into()),
+                    state: state.into(),
+                    started_at: time::now_ms(),
+                    ended_at: Some(time::now_ms()),
+                    from: Some(from.clone()),
+                    text: Some("o lote parou na linha 7".into()),
+                    depois: Some(step.into()),
+                    ..Task::default()
+                },
+                ..tasks::Saved::default()
+            };
+            tasks::save(&tasks::path(&cfg, id), &s).unwrap();
+        };
+        let kept = |id: &str| tasks::load(&tasks::path(&cfg, id)).unwrap().task.depois;
+        job("trabalho:1", "parado");
+        itx.send(line("e que dia é hoje?")).unwrap();
+        done();
+        assert_eq!(kept("trabalho:1").as_deref(), Some(step), "parado, espera");
+        job("trabalho:1", "pronto");
+        assert!(done(), "o resultado do trabalho é texto não conferido");
+        itx.send(line("obrigado")).unwrap();
+        done();
+        let all = std::fs::read_to_string(brain::work_dir(&cfg).unwrap().join("prompts.txt"));
+        let prompts: Vec<String> = all.unwrap().lines().map(String::from).collect();
+        assert_eq!(prompts.len(), 4, "{prompts:#?}");
+        for want in [
+            "o que fazer depois: «depois me propõe uma mensagem»",
+            "o lote parou na linha 7",
+        ] {
+            assert!(prompts[2].contains(want), "{want}: {}", prompts[2]);
+        }
+        assert_eq!(kept("trabalho:1"), None);
         itx.send(In::Quit).unwrap();
         engine.join().unwrap().unwrap();
         let _ = std::fs::remove_dir_all(&cfg.data_dir);

@@ -61,6 +61,11 @@ summary: string | null,
  */
 ask?: string, 
 /**
+ * O que o operador pediu para depois deste trabalho, nas palavras dele: pronto ele, o leme volta a
+ * elas (`chat::Chat::after_job`). Sai quando ele tem a resposta, ou desiste.
+ */
+depois?: string, 
+/**
  * O que o clique mostra antes do texto: a pasta, o modelo, o custo.
  */
 detail: Array<string>, 
