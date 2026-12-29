@@ -213,7 +213,11 @@ note: string,
  * O que nasceu dela, na ordem: o id da tarefa, `proposta:<n>` ou o id na agenda. Vazio: nada, ou
  * não se sabe o quê.
  */
-to: Array<string>, } | { "t": "talk", id: string, items: Array<Told>, } | { "t": "busy", busy: boolean, } | { "t": "task", task: Task, } | { "t": "taskgone", id: string, } | { "t": "settings", settings: Settings, } | { "t": "rules", rules: Array<Rule>, } | { "t": "agenda", items: Array<Scheduled>, } | { "t": "sessions", items: Array<SessionRow>, } | { "t": "waiting", items: Array<Waiting>, } | { "t": "prs", items: Array<Pull>, at: number | null, } | { "t": "offline", on: boolean, } | { "t": "welcome", first: First | null, } | { "t": "image", id: string, data: string, } | { "t": "clear" } | { "t": "quit" } | { "t": "memory", memory: Memory, } | { "t": "transcript", text: string, error: string | null, } | { "t": "voicestatus", status: VoiceStatus, 
+to: Array<string>, } | { "t": "talk", id: string, items: Array<Told>, } | { "t": "busy", busy: boolean, } | { "t": "task", task: Task, } | { "t": "taskgone", id: string, } | { "t": "settings", settings: Settings, 
+/**
+ * Presente quando o motor é o `agy`: só com ele há análise, e a aba dela.
+ */
+agy?: boolean, } | { "t": "rules", rules: Array<Rule>, } | { "t": "agenda", items: Array<Scheduled>, } | { "t": "sessions", items: Array<SessionRow>, } | { "t": "waiting", items: Array<Waiting>, } | { "t": "prs", items: Array<Pull>, at: number | null, } | { "t": "offline", on: boolean, } | { "t": "welcome", first: First | null, } | { "t": "image", id: string, data: string, } | { "t": "clear" } | { "t": "quit" } | { "t": "memory", memory: Memory, } | { "t": "transcript", text: string, error: string | null, } | { "t": "voicestatus", status: VoiceStatus, 
 /**
  * Responde a um `In::VoiceCheck`, com o id dele.
  */

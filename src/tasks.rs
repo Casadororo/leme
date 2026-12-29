@@ -121,6 +121,11 @@ pub struct Task {
     pub progress: Option<String>,
     /// O resultado em até duas linhas, à vista sem abrir.
     pub summary: Option<String>,
+    /// A pergunta que ficou para o operador num trabalho que acabou: à vista no bloco também quando a
+    /// resposta, longa, aparece só resumida.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub ask: Option<String>,
     /// O que o clique mostra antes do texto: a pasta, o modelo, o custo.
     pub detail: Vec<String>,
     /// O texto longo que o clique mostra: a última mensagem, a resposta.

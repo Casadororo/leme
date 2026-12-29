@@ -87,6 +87,7 @@ export function useBackdrop(close: () => void) {
 
 type Props = {
   s: Settings
+  agy: boolean
   app: AppInfo | null
   voiceStatus: VoiceStatus | null
   /** O cartão do motor de voz, quando algo precisa dele. */
@@ -101,7 +102,7 @@ type Props = {
   close: () => void
 }
 
-export default function SettingsView({ s, app, voiceStatus, motor, withVoice, refreshVoice, patchVoice, change, rules, changeRule, openUpdate, close }: Props) {
+export default function SettingsView({ s, agy, app, voiceStatus, motor, withVoice, refreshVoice, patchVoice, change, rules, changeRule, openUpdate, close }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [at, setAt] = useState<Section>('Aparência')
   useModal(dialog)
@@ -119,7 +120,8 @@ export default function SettingsView({ s, app, voiceStatus, motor, withVoice, re
     >
       <nav>
         <p className="s-title">Configurações</p>
-        {SECTIONS.map((x) => (
+        {/* A análise só existe no `agy`. */}
+        {SECTIONS.filter((x) => x !== 'Análises' || agy).map((x) => (
           <button key={x} aria-current={x === at ? 'page' : undefined} onClick={() => setAt(x)}>
             {x}
           </button>

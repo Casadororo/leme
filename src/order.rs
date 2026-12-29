@@ -463,9 +463,10 @@ fn twins(cfg: &Config, ws: &str, repo: &str, own: &str, quote: &str) -> Vec<i64>
 }
 
 /// A ordem dele, na conversa com texto de outras pessoas: diz o que fazer, fora de citação e de pergunta, e
-/// quem lê só as palavras dele concorda. `repo`: o do `repos.toml` em que o modelo quer começar. `Some(true)`:
-/// a ordem vale, mas não diz o repositório, que é escolha do modelo. `looks`: é para investigar, e então o pedido em
-/// forma de pergunta («consegue olhar…?») vale, só quando começa preso.
+/// quem lê só as palavras dele concorda. `repo`: o do `repos.toml` em que o modelo quer começar. `looks`: é para
+/// investigar, e então o pedido em forma de pergunta («consegue olhar…?») vale.
+///
+/// Na ordem que vale: (o repositório não foi dito, e é escolha do modelo; só vale começando preso a investigar).
 fn his(
     cfg: &Config,
     c: &rusqlite::Connection,
@@ -473,7 +474,7 @@ fn his(
     quote: &str,
     repo: &str,
     looks: bool,
-) -> Option<bool> {
+) -> Option<(bool, bool)> {
     // A volta de uma análise reabre uma mensagem de antes.
     if t["volta"] == true || !is_order(quote) {
         return None;
@@ -566,7 +567,7 @@ fn his(
         "nao_dito" => cfg.repos.iter().map(|(r, _)| count(r)).sum(),
         _ => count(repo),
     };
-    (read.manda && started < read.quantos && (unsaid || !polite)).then_some(unsaid)
+    (read.manda && started < read.quantos).then_some((unsaid, unsaid || polite))
 }
 
 /// Ele fala em navegador, tela ou web: o agente vai precisar deles, e quem os dá é o Enter.
@@ -787,16 +788,16 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         true => improves(t, quote),
         false => judge(t, quote, s("repo"), same),
     };
-    // Começa sem o Enter preso a investigar (`Contract::investiga`).
-    let mut looks = false;
+    // Começa sem o Enter preso a investigar (`Contract::investiga`): se foi o modelo que escolheu o repositório.
+    let mut looks = None;
     if verdict == (Verdict::Card { tainted: true }) && same.is_none() && !ours {
         let investigating = s("tipo") == "entender";
         match known.and_then(|(full, _)| his(cfg, &c, t, quote, full, investigating)) {
-            Some(false) => verdict = Verdict::Own,
-            // Só falta o repositório: o que investiga começa no que o modelo escolheu. Sem o contrato, nada o
-            // prende, e ele não existe no `agy`, onde não há trabalho.
-            // Merge, bypass ou deploy no repositório que o modelo escolheu pede o Enter.
-            Some(true)
+            Some((_, false)) => verdict = Verdict::Own,
+            // Falta o repositório, ou o pedido veio em forma de pergunta: o que investiga começa preso. Sem o
+            // contrato, nada o prende, e ele não existe no `agy`, onde não há trabalho.
+            // Merge, bypass ou deploy aqui pede o Enter.
+            Some((unsaid, true))
                 if s("tipo") == "entender"
                     && known.is_some_and(|(full, _)| {
                         outward::granted(&actions::messages(t).join("\n\n"), full).is_empty()
@@ -813,7 +814,7 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
                         .any(wants_web) =>
             {
                 verdict = Verdict::Own;
-                looks = true;
+                looks = Some(unsaid);
             }
             _ => {}
         }
@@ -871,11 +872,13 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
             let mut may = outward::granted(a["palavras"].as_str().unwrap_or_default(), repo);
             may.retain(|g| own.contains(g));
             // Ele já pode pedir o PR junto com o que mandou investigar.
-            if looks {
+            if let Some(unsaid) = looks {
                 // Ele nunca nasce com merge, bypass nem deploy, o que quer que a conferência de cima tenha lido.
                 may.clear();
                 may.extend(outward::publication(cut.unwrap_or_default(), repo));
                 a["investiga"] = true.into();
+                // O repositório que o modelo escolheu não passa a ser o desta frente.
+                a["escolhido"] = unsaid.into();
             }
             a["pode"] = json!(may);
         }
@@ -890,12 +893,13 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         let Verdict::Card { tainted } = verdict else {
             let at = a["repo"].as_str().unwrap_or_default().to_string();
             let said = start(cfg, &c, a, s("motivo"), None)?;
+            const LOCKED: &str = "Esse agente só investiga: sem web nem navegador, e não publica nada sem ele mandar.";
             return Ok(match looks {
-                true => format!(
-                    "{said}. Ele não disse o repositório e a escolha foi o {at}: diga isso a ele. Esse agente só \
-                     investiga: sem web nem navegador, e não publica nada sem ele mandar."
+                Some(true) => format!(
+                    "{said}. Ele não disse o repositório e a escolha foi o {at}: diga isso a ele. {LOCKED}"
                 ),
-                false => said,
+                Some(false) => format!("{said}. {LOCKED}"),
+                None => said,
             });
         };
         if ours {
@@ -979,6 +983,7 @@ fn start(
     let mut a = a;
     if let Some(o) = a.as_object_mut() {
         o.remove("investiga");
+        o.remove("escolhido");
         if let Some(text) = o.remove("contexto") {
             o.insert("texto".into(), text);
         }
@@ -1328,16 +1333,28 @@ mod tests {
             assert!(c.pode.is_empty(), "{:?}", c.pode);
             assert!(c.investiga && c.escolhido, "{}", t.task.title);
         }
-        // A pergunta que quer resposta, e a que pede dizendo o repositório, continuam no cartão.
+        // A pergunta que quer resposta continua no cartão, e a que pede o merge também.
         for message in [
             "dá para saber se o relatório usa o cache?",
             "vale a pena subir um agente para olhar o boleto?",
-            "consegue olhar o relatório da loja?",
+            "consegue olhar o relatório da loja? faz o merge do #12",
         ] {
             c.execute("DELETE FROM proposal", []).unwrap();
             start(message, "loja", "entender", message).unwrap();
             assert_eq!((started(&repo), cards(&c)), (2, 1), "«{message}»");
         }
+        // Dizer o repositório não custa um Enter a mais: a pergunta que pede começa presa nele, sem dizer que
+        // a escolha foi do leme, e ele conta como o desta frente.
+        c.execute("DELETE FROM proposal", []).unwrap();
+        let message = "consegue olhar o relatório da loja?";
+        let said = start(message, "loja", "entender", "relatório").unwrap();
+        assert_eq!((started(&repo), cards(&c)), (3, 0));
+        assert!(said.contains("só investiga"), "{said}");
+        assert!(!said.contains("a escolha foi"), "{said}");
+        let all = tasks::all(&cfg);
+        let task = all.iter().find(|t| t.task.title == "relatório").unwrap();
+        let kept = crate::contract::load(&tasks::path(&cfg, &task.task.id)).unwrap();
+        assert!(kept.investiga && !kept.escolhido && kept.pode.is_empty());
     }
 
     /// Com um trabalho na frente, a ordem sem o repositório começa um só, escolha o modelo o que escolher depois.

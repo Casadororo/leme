@@ -597,7 +597,21 @@ fn demo_bg(demo_dir: &Path, jobs: &Path, args: &[String], now: i64) -> Res<()> {
         std::fs::write(jobs.join(format!("{id}.contrato")), task)?;
     }
     demo_tell(demo_dir, jobs, &id, &format!("SAID:{last}"));
-    if name.contains("contar") {
+    if name.contains("arquivo por arquivo") {
+        // Uma resposta comprida, para o bloco mostrar o resumo, com a pergunta dele à vista.
+        std::fs::write(jobs.join(format!("{id}.fim")), (now + 2000).to_string())?;
+        let report = "A raiz da loja tem três itens, e olhei um por um sem mudar nada. ".repeat(12);
+        demo_script(
+            demo_dir,
+            jobs,
+            &id,
+            now,
+            &[(
+                1500,
+                format!("{report}\n\nQuer que eu olhe também as pastas?"),
+            )],
+        );
+    } else if name.contains("contar") {
         std::fs::write(jobs.join(format!("{id}.fim")), (now + 3000).to_string())?;
         demo_script(
             demo_dir,
@@ -1883,6 +1897,14 @@ fn demo_brain(loja: &Path, args: &[String]) -> Res<()> {
                     n,
                     "Parei o trabalho de listar a raiz; ele fica na barra, parado.",
                 );
+            } else if line.contains("arquivo por arquivo") {
+                step(n, "comecar_trabalho");
+                demo_mcp(
+                    &exe,
+                    "comecar_trabalho",
+                    json!({"repo":"acme/loja","nome":"arquivo por arquivo","briefing":"Explique cada arquivo da raiz da loja, sem mudar nada.","ordem":"começa um trabalho","motivo":"o operador pediu"}),
+                );
+                say(n, "Comecei a olhar os arquivos na acme/loja, um por um.");
             } else if line.contains("contar") {
                 step(n, "comecar_trabalho");
                 let made = demo_mcp(

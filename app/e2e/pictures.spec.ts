@@ -361,6 +361,12 @@ scene('o trabalho conferido: o resultado em parte, com o que ficou de fora', asy
   await take('trabalho-resposta-curta')
 })
 
+scene('o trabalho de resposta longa: o resumo e a pergunta dele', async ({ page, take }) => {
+  await say(page, 'começa um trabalho para olhar arquivo por arquivo na loja')
+  await expect(page.locator('section[data-testid^="bloco-trabalho:"]')).toContainText('Quer que eu olhe também as pastas?', { timeout: 30_000 })
+  await take('trabalho-resposta-longa')
+})
+
 scene('a proposta em três partes: a próxima etapa no botão, que começa só ela', async ({ page, take }) => {
   await say(page, 'começa um trabalho para a proposta do prazo de entrega e leva até o merge')
   const next = page.getByRole('button', { name: 'Começar a próxima: Mostrar o prazo de entrega no resumo do pedido' })
@@ -610,7 +616,7 @@ test('as configurações', async () => {
     await take(page, 'configuracoes')
     await page.keyboard.press('Escape')
     const dialog = await settings(page)
-    for (const [name, file] of [['Aparência', 'aparencia'], ['Conversa', 'conversa'], ['Leitura', 'leitura'], ['Editor', 'editor'], ['Sons', 'sons'], ['Voz', 'voz'], ['Notificações', 'notificacoes'], ['Agenda', 'agenda'], ['Análises', 'analises'], ['Regras', 'regras'], ['Atalho', 'atalho'], ['Sobre', 'sobre']]) {
+    for (const [name, file] of [['Aparência', 'aparencia'], ['Conversa', 'conversa'], ['Leitura', 'leitura'], ['Editor', 'editor'], ['Sons', 'sons'], ['Voz', 'voz'], ['Notificações', 'notificacoes'], ['Agenda', 'agenda'], ['Regras', 'regras'], ['Atalho', 'atalho'], ['Sobre', 'sobre']]) {
       await dialog.getByRole('navigation').getByRole('button', { name, exact: true }).click()
       // Duas pastas que o leme lê além dos repositórios.
       if (name === 'Leitura')

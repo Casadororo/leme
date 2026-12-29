@@ -27,6 +27,9 @@ export const undecided = (t: Task) => look(t) === 'parte' && !(t.left !== null &
 /** A mensagem dele que ainda vai à tarefa: até ela chegar, nada mais se escolhe. */
 export const onItsWay = (t?: Task) => t?.told.filter((m) => !m.error).at(-1)
 
+/** Até quantas palavras a resposta de um agente aparece inteira no bloco. */
+const SHORT = 120
+
 /** O resultado de uma tarefa, e, quando a conversa segue, uma linha, que o clique abre. */
 export function Block({ t, opened, does, last }: { t: Task; opened: string | null; does: Acts; /** É a última coisa da conversa. */ last: boolean }) {
   const open = does.send
@@ -71,6 +74,10 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
       </button>
     )
   }
+  // A resposta curta de um agente vai inteira, sem precisar abrir; a longa, no resumo, com a pergunta dele à vista.
+  // Só de quem acabou: num parado ou que falhou, o texto é o de antes, e o que vale é o motivo.
+  const done = t.state === 'pronto' || part
+  const whole = done && t.kind === 'trabalho' && t.text && t.text.split(/\s+/).filter(Boolean).length <= SHORT ? t.text : null
   return (
     <section className={`resultado r-${look(t)}`} data-testid={id} data-m={`t:${t.id}`} data-home="conversa" data-from={`l:${t.id}`} aria-label={t.title}>
       <header>
@@ -78,7 +85,8 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
         <b>{t.title}</b>
         <span className="dim">{t.state === 'pronto' && t.ended_at ? `em ${took(t)}` : named(t.kind, t.state) + (left ? ', fica como está' : '')}</span>
       </header>
-      {t.summary && <Summary text={t.summary} />}
+      {whole ? <Summary text={whole} /> : t.summary && <Summary text={t.summary} />}
+      {done && !whole && t.ask && <Summary text={t.ask} />}
       {part ? <Parts list={t.wanted} /> : <Files list={t.files} />}
       <Prs list={t.prs} />
       {asks && !going && more.lost && <Lost m={more.lost} />}
@@ -103,7 +111,7 @@ export function Block({ t, opened, does, last }: { t: Task; opened: string | nul
             <button onClick={() => does.dismiss(t.id) && (setOn(false), moves())}>Deixar como está</button>
           </>
         )}
-        {t.open && opened !== t.id && !going && (
+        {t.open && opened !== t.id && !going && (!whole || asks) && (
           <button className={asks ? 'ghost' : ''} onClick={() => open(t.open!)}>
             Abrir
           </button>

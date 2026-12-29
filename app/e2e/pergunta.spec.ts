@@ -7,6 +7,26 @@ import { ASKED, seedLongAsk, SHOWN } from './longo'
 /** Nada do texto fica escondido à direita. */
 const fits = (l: Locator) => l.evaluate((el) => el.scrollWidth <= el.clientWidth)
 
+test('o trabalho parado depois de responder: o resultado diz o motivo, e não a resposta de antes', async () => {
+  const { page, close } = await launch()
+  try {
+    await expect(page.getByTestId('link')).toHaveText('ligado')
+    await say(page, 'começa um trabalho para a conferência do fechamento')
+    const result = page.locator('section[data-testid^="bloco-trabalho:"]')
+    await expect(result).toContainText('Revisei o export', { timeout: 45_000 })
+    await result.getByRole('button', { name: 'Pedir o que falta' }).click()
+    const going = row(page, 'trabalho')
+    await openRow(going)
+    await page.getByTestId('ficha').getByRole('button', { name: /^parar/i }).click()
+    // O resultado parado vira uma linha, que o clique abre.
+    await page.locator('button[data-testid^="bloco-trabalho:"]').click({ timeout: 20_000 })
+    await expect(result.locator('.summary')).toHaveText(/parou/)
+    await expect(result).not.toContainText('Revisei o export')
+  } finally {
+    await close()
+  }
+})
+
 test('o trabalho que precisa de você: a pergunta na barra e na conversa, a resposta pela ficha dele, e ele termina', async () => {
   const { page, close } = await launch()
   try {
@@ -71,7 +91,7 @@ test('o trabalho que precisa de você: a pergunta na barra e na conversa, a resp
     // Na conversa, as duas perguntas ficaram respondidas, e o resultado dele chegou.
     await expect(open).toHaveCount(0)
     await expect(past).toHaveCount(2)
-    await expect(page.locator('[data-testid^="bloco-trabalho:"] .summary')).toHaveText('Conferiu só as pastas visíveis da raiz (README.md, src/ e docs/), como pedido, sem mudar nada.')
+    await expect(page.locator('[data-testid^="bloco-trabalho:"] .summary')).toHaveText(/^Anotado: Só as visíveis\. Conferi só as pastas visíveis/)
 
     // Nada na tela fala do programa por baixo nem mostra o id dele.
     const body = await page.locator('body').innerText()

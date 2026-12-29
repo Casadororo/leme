@@ -484,7 +484,7 @@ env: CLAUDE_CONFIG_DIR=<config.toml, sem valor se for a conta padrão> CLAUDE_CO
   de comandos do cérebro continua só com o `git` e o `gh` de leitura: a consulta tem `;`, `<` e `>`, que
   o portão do histórico recusa, e o cérebro não escreve arquivo. O que volta de um banco pode ser
   texto de outras pessoas: o turno fica contaminado.
-- **A análise na pasta** (`sessions.rs`): um pedido que exige rodar ou testar algo dentro de um
+- **A análise na pasta** (`sessions.rs`), **só no `agy`** (no Claude Code o que ela fazia é um trabalho): um pedido que exige rodar ou testar algo dentro de um
   repositório do `repos.toml` (ler código e escrever uma consulta, o leme faz na própria conversa) vai a uma sessão do Claude Code aberta na pasta dele, com o CLAUDE.md, as regras, as
   skills, os plugins e os conectores de lá. O cérebro chama `abrir_analise` (repositório, assunto,
   briefing e as palavras do operador) e segue o assunto com `seguir_analise`; a ferramenta volta
@@ -1044,7 +1044,11 @@ mensagem. As de um fio do Slack o modelo lê direto e não passam pelo núcleo.
 
 **A tarefa na conversa:** o começo dela não aparece, porque a barra já a mostra: o que ela faz agora e, numa pesquisa,
 os passos do plano dela. O fim entra na conversa quando acontece, como um resultado: o resumo, os
-arquivos, os PRs e, no «pronto em parte», a lista do pedido com o que faltou. Quando a conversa segue, ele vira uma linha
+arquivos, os PRs e, no «pronto em parte», a lista do pedido com o que faltou. A resposta de um trabalho com até 120
+palavras aparece inteira, sem «Abrir»; acima disso, o resumo com «Abrir», e a pergunta para o operador à vista
+(`Task::ask`). A pergunta da entrega (`decisao`) vai embaixo da resposta sempre que existir, e só sai quando a resposta
+já a traz com as mesmas palavras. O leme não abre um turno próprio quando um trabalho acaba: o resultado vai ao
+cérebro junto da mensagem seguinte. Quando a conversa segue, ele vira uma linha
 que abre com um clique; os que terminam em seguida ficam juntos, com os quatro últimos à vista. A pergunta de um trabalho
 fica junto da caixa, em âmbar, com as opções que ele deu e uma linha para responder com as próprias palavras; o clique
 manda `In::Answer` e o trabalho continua. O fim de uma ação aprovada quem conta é o cartão dela. A conversa com um

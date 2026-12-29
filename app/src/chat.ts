@@ -97,6 +97,7 @@ export type Chat = {
   queue: Queued[]
   /** As configurações do app, como o núcleo as guardou; antes da primeira, nenhuma. */
   settings: Settings | null
+  agy: boolean
   /** As ordens agendadas e os lembretes ativos, a próxima primeiro. */
   agenda: Scheduled[]
   /** As análises nas pastas dos repositórios que não foram encerradas, a mais recente primeiro. */
@@ -120,7 +121,7 @@ export type Chat = {
   moves: number
 }
 
-export const empty: Chat = { items: [], live: {}, partial: {}, spoke: {}, turnWs: '', answers: {}, halted: {}, fates: {}, offline: false, front: 'geral', links: [], busy: false, tasks: {}, side: null, sides: {}, talks: {}, talked: '', fresh: [], queue: [], settings: null, agenda: [], analyses: [], waiting: [], prs: [], prsAt: null, asking: [], rules: [], first: null, tapAt: 0, moves: 0 }
+export const empty: Chat = { items: [], live: {}, partial: {}, spoke: {}, turnWs: '', answers: {}, halted: {}, fates: {}, offline: false, front: 'geral', links: [], busy: false, tasks: {}, side: null, sides: {}, talks: {}, talked: '', fresh: [], queue: [], settings: null, agy: false, agenda: [], analyses: [], waiting: [], prs: [], prsAt: null, asking: [], rules: [], first: null, tapAt: 0, moves: 0 }
 
 const replyIds = new WeakMap<object, string>()
 let replies = 0
@@ -296,7 +297,7 @@ function apply(c: Chat, o: Action): Chat {
     case 'hold':
       return { ...c, tapAt: o.now }
     case 'settings':
-      return { ...c, settings: o.settings }
+      return { ...c, settings: o.settings, agy: o.agy ?? c.agy }
     case 'agenda':
       return { ...c, agenda: o.items }
     case 'sessions':

@@ -24,6 +24,8 @@ const open = async (page: Page, subject: string) => {
 
 test('a análise na pasta: o passo, o painel, parar por falta de vaga, retomar e encerrar', async () => {
   const demo = demoDir()
+  fs.mkdirSync(path.join(demo, 'config'), { recursive: true })
+  fs.writeFileSync(path.join(demo, 'config', 'app.toml'), '[sessions]\nmax_alive = 1\n')
   const { page, close } = await launch({ demo })
   try {
     await ask(page, 'investiga na loja por que a importação em lote está lenta', 2)
@@ -39,28 +41,8 @@ test('a análise na pasta: o passo, o painel, parar por falta de vaga, retomar e
     await expect(slow.getByRole('button', { name: 'Encerrar importação lenta' })).toBeVisible()
     await expect(slow.getByRole('button', { name: 'Retomar importação lenta' })).toHaveCount(0)
 
-    // Uma aberta por vez: a segunda análise para a primeira, que escreve o resumo e fica para retomar.
-    await page.getByRole('button', { name: 'Configurações', exact: true }).click()
-    await page.getByTestId('painel-config').getByRole('button', { name: 'Todas as configurações' }).click()
-    const settings = page.getByRole('dialog', { name: 'Configurações' })
-    await settings.getByRole('navigation').getByRole('button', { name: 'Análises', exact: true }).click()
-    const idle = settings.getByLabel('Para depois de')
-    await expect(idle).toHaveValue('15')
-    const most = settings.getByLabel('Abertas ao mesmo tempo')
-    await most.fill('1')
-    await most.press('Enter')
-    // O arquivo nasce no primeiro salvamento: antes dele, lê como vazio (e o poll tenta de novo).
-    const saved = () => (fs.existsSync(path.join(demo, 'config', 'app.toml')) ? fs.readFileSync(path.join(demo, 'config', 'app.toml'), 'utf8') : '')
-    await expect.poll(saved).toContain('max_alive = 1')
-    // O núcleo guarda de 1 a 240 minutos, e a tela mostra o que ele guardou.
-    await idle.fill('0')
-    await idle.press('Enter')
-    await expect(idle).toHaveValue('1')
-    await idle.fill('15')
-    await idle.press('Enter')
-    await expect.poll(saved).toContain('idle_min = 15')
-    await settings.getByRole('button', { name: 'Fechar' }).click()
-
+    // Uma aberta por vez (o `app.toml` de antes de abrir): a segunda para a primeira, que escreve o resumo e fica
+    // para retomar.
     await ask(page, 'investiga na loja por que o webhook repete', 4)
     const hook = analysis(page, 'webhook repetido')
     await expect(hook).toContainText('ativa · agora')

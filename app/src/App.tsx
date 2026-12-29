@@ -516,6 +516,7 @@ export default function App() {
       {setting && chat.settings && (
         <SettingsView
           s={chat.settings}
+          agy={chat.agy}
           app={app}
           motor={motor}
           voiceStatus={voice.status}
