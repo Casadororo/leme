@@ -26,6 +26,8 @@ const WRITE: &str = "conector";
 const ERASE: &str = "apagar";
 /// O merge que passa por cima das regras do repositório (`gh pr merge --admin`). Quem o libera libera o merge.
 const BYPASS: &str = "bypass";
+/// Commit, push, PR, comentário e escrita pelo `gh`, no trabalho que só investiga (`Contract::investiga`).
+const PUBLISH_WORK: &str = "publicar";
 /// Um comando que o leme não sabe conferir: o operador libera aquele, escrito igual, uma vez.
 const COMMAND: &str = "comando";
 /// Acima disso ele não confere o comando num clique.
@@ -91,6 +93,7 @@ impl Grant {
             (DEPLOY, "") => format!("o deploy de {to}"),
             (DEPLOY, e) => format!("o deploy de {to} em {e}"),
             (ERASE, _) => format!("apagar, mover ou arquivar em {to}"),
+            (PUBLISH_WORK, _) => format!("commit, push, PR ou comentário em {to}"),
             _ => format!("a escrita pelo conector em {to}"),
         }
     }
@@ -284,6 +287,40 @@ pub fn asked_about(text: &str, quote: &str) -> bool {
         .any(|(s, asks)| asks && (quotes(&s, quote) || quotes(quote, &s)))
 }
 
+/// As perguntas em que o trecho está são todas um pedido educado: «consegue olhar…?», «dá para medir…?». «Dá para
+/// saber se…?» e «vale a pena…?» continuam pergunta.
+pub fn asks_politely(text: &str, quote: &str) -> bool {
+    use crate::order::quotes;
+    const BEFORE: [&str; 9] = ["e", "então", "aí", "ai", "oi", "ei", "leme", "você", "vc"];
+    const OPEN: [&[&str]; 6] = [
+        &["consegue"],
+        &["pode"],
+        &["poderia"],
+        &["dá", "para"],
+        &["dá", "pra"],
+        &["tem", "como"],
+    ];
+    let polite = |s: &str| {
+        let low = s.to_lowercase();
+        let said: Vec<&str> = low
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .skip_while(|w| BEFORE.contains(w))
+            .collect();
+        // «será que dá para…», «será que consegue…»: conta o que vem depois.
+        let said = said.strip_prefix(&["será", "que"][..]).unwrap_or(&said);
+        OPEN.iter().any(|o| {
+            said.strip_prefix(*o)
+                .is_some_and(|rest| !matches!(rest.first(), None | Some(&"saber" | &"ser")))
+        })
+    };
+    let mut asking = sentences(text)
+        .into_iter()
+        .filter(|(s, asks)| *asks && (quotes(s, quote) || quotes(quote, s)))
+        .peekable();
+    asking.peek().is_some() && asking.all(|(s, _)| polite(&s))
+}
+
 /// As frases, e se cada uma é uma pergunta.
 fn sentences(text: &str) -> Vec<(String, bool)> {
     let (mut out, mut now) = (vec![], String::new());
@@ -405,6 +442,31 @@ fn bypass(w: &[String]) -> Option<Option<String>> {
     None
 }
 
+/// «Pode abrir o PR», «investiga e abre o PR», «faz o commit», «sobe a branch»: o verbo no começo da oração.
+/// Só vale no trabalho que só investiga.
+fn publishes(w: &[String]) -> bool {
+    let at = |i: usize| w.get(i).map_or("", |x| x.as_str());
+    let starts = |mut i: usize| {
+        while i > 0 && at(i - 1) == "pode" {
+            i -= 1;
+        }
+        i == 0 || one(", e sim então ok", at(i - 1))
+    };
+    (0..w.len()).filter(|i| starts(*i)).any(|i| {
+        let verb = at(i);
+        let object = i + 1 + usize::from(one("o a um uma", at(i + 1)));
+        one("commita commite commitar", verb)
+            // «Abre o PR 212», «abre o PR do Bruno» é olhar um que já existe.
+            || one(
+                "abre abra abrir cria crie criar manda mande mandar sobe suba subir",
+                verb,
+            ) && at(object) == "pr"
+                && !(at(object + 1).contains('#') || one("do da de dele dela que", at(object + 1)))
+            || one("faz faça fazer", verb) && one("commit push pr", at(object))
+            || one("sobe suba subir", verb) && at(object) == "branch"
+    })
+}
+
 /// O que as palavras do operador liberam (`true`) ou proíbem (`false`) no trabalho em `repo`. Só as frases da lista
 /// liberam; a que cita o merge ou o deploy de outro jeito tira o que havia, porque errar aqui custa um clique.
 fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
@@ -456,6 +518,9 @@ fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
         if (any("bypass") || any(SKIP)) && (doubt || stops) {
             out.push((false, grant(BYPASS, repo)));
         }
+        if any("pr commit commitar commita push") && (doubt || stops) {
+            out.push((false, grant(PUBLISH_WORK, repo)));
+        }
         let wait = |i: usize| at(i) == "depois" && one("do da de", at(i + 1));
         if asks || told || doubt || (0..w.len()).any(wait) {
             continue;
@@ -473,6 +538,9 @@ fn orders(text: &str, repo: &str) -> Vec<(bool, Grant)> {
         let chain = tail.iter().any(|t| last(t));
         if until || chain {
             out.push((true, grant(MERGE, repo)));
+        }
+        if !told && publishes(&w) {
+            out.push((true, grant(PUBLISH_WORK, repo)));
         }
         // Como no merge, um PR só, e o citado depois de algo colado pode ser de lá.
         let number = |x: &&String| x.contains('#') || x.parse::<u32>().is_ok();
@@ -550,6 +618,17 @@ pub fn granted(words: &str, repo: &str) -> Vec<Grant> {
     c.pode
 }
 
+/// A publicação que a mensagem já pede, no trabalho que só investiga.
+pub fn publication(words: &str, repo: &str) -> Option<Grant> {
+    let mut c = Contract {
+        repo: repo.into(),
+        investiga: true,
+        ..Contract::default()
+    };
+    hear(&mut c, words);
+    c.pode.into_iter().find(|g| g.acao == PUBLISH_WORK)
+}
+
 /// O operador falou com o trabalho: o que ele disse libera, proíbe ou aceita o que o portão segurou. O
 /// «Complete o que faltou» lista itens que o modelo escreveu, então dele só vale a frase do núcleo.
 pub fn hear(c: &mut Contract, words: &str) {
@@ -576,6 +655,10 @@ pub fn hear(c: &mut Contract, words: &str) {
     }
     let all = orders(&typed.join("\n\n"), &c.repo);
     for (yes, g) in all {
+        // A frase que solta a publicação só diz algo ao trabalho que nasceu sem ela.
+        if g.acao == PUBLISH_WORK && !c.investiga {
+            continue;
+        }
         // O que proíbe o merge proíbe o bypass. O «faz o merge» repetido não: ele só cita.
         let drops = !yes && g.acao == MERGE && g.mais != ECHO;
         let gone = |x: &Grant| x.acao == g.acao || (drops && x.acao == BYPASS);
@@ -605,17 +688,132 @@ pub fn rule(cfg: &Config, task: &Path) -> Res<Value> {
     Ok(
         json!({"trabalho": task, "deploy": strings("deploy"), "principais": strings("principais"),
         "livres": free, "guardados": [crate::tasks::dir(cfg), own],
+        "investiga": contract::investigates(task),
         "ajustes": task.with_extension("trava.json")}),
     )
 }
 
 /// As opções que prendem a sessão: os segredos negados, como na análise, e o portão. O `false` explícito
-/// vale mais que um `disableAllHooks` do projeto, que desligaria o portão (medido no 2.1.358).
-pub fn settings(exe: &Path, rule: &Path) -> Res<Value> {
+/// vale mais que um `disableAllHooks` do projeto, que desligaria o portão (medido no 2.1.358). No trabalho que
+/// só investiga (`offline`), a web e os navegadores também saem da vista dele; quem segura é o portão.
+pub fn settings(exe: &Path, rule: &Path, offline: bool) -> Res<Value> {
     let mut s = crate::brain::deny_secrets();
+    if offline && let Some(deny) = s["permissions"]["deny"].as_array_mut() {
+        deny.extend(OFFLINE.iter().map(|t| Value::from(*t)));
+    }
     s["disableAllHooks"] = false.into();
     s["hooks"] = crate::worker::hook_with(exe, rule)?;
     Ok(s)
+}
+
+// ── Só investiga ────────────────────────────────────────────────────────────────────────────────────────
+
+/// O que o trabalho que começou sem o Enter nem chega a ver.
+const OFFLINE: &[&str] = &[
+    "WebSearch",
+    "WebFetch",
+    "mcp__claude-in-chrome",
+    "mcp__chrome-devtools",
+    "mcp__playwright",
+    "mcp__puppeteer",
+];
+/// Servidores que abrem páginas, buscam na web ou publicam fora, por uma palavra do nome.
+const ONLINE: &str = "chrome playwright puppeteer browser fetch firecrawl tavily brave exa perplexity context7 \
+     artifacts";
+
+/// A ferramenta leva o modelo à rede: a web, um navegador ou uma página publicada.
+fn online(tool: &str) -> bool {
+    match tool.strip_prefix("mcp__") {
+        Some(rest) => {
+            let server = rest.split("__").next().unwrap_or(rest).to_lowercase();
+            server.split(['_', '-']).any(|w| one(ONLINE, w))
+        }
+        None => matches!(tool, "WebSearch" | "WebFetch" | "Artifact"),
+    }
+}
+
+/// Programas que falam com a rede ou abrem um navegador pela linha de comando.
+const NET_PROGRAMS: &str = "curl wget nc ncat netcat socat telnet ssh scp sftp rsync ftp lynx w3m links http https \
+     xh aria2c google-chrome google-chrome-stable chromium chromium-browser chrome firefox xdg-open playwright";
+
+const NO_NET: &str = "este trabalho começou sem o Enter do operador, então não usa a web nem o navegador. Siga sem \
+     isso e diga em `falta` o que só dá para saber assim: se ele pedir, outro trabalho faz.";
+
+/// O `curl` só para esta máquina: cada argumento solto é um endereço dela, e cada opção é uma das que não
+/// mudam o destino nem leem endereços de um arquivo. Os outros programas de rede não têm exceção, e nem o
+/// `curl` numa linha que aponte um proxy ou outra pasta de configuração.
+fn local_only(w: &[String], line: &str) -> bool {
+    const ALONE: &str = "sSifvkI";
+    const VALUED: &str = "owHmXd";
+    const LONG: &str = "--silent --show-error --include --fail --verbose --insecure --head";
+    const LONG_VALUED: &str = "--max-time --connect-timeout --output --write-out --header --request --data \
+         --data-raw --data-binary --json";
+    if name_of(&w[0]) != "curl" || line.to_lowercase().contains("_proxy=") || line.contains("HOME=")
+    {
+        return false;
+    }
+    let (mut here, mut it) = (false, w[1..].iter());
+    while let Some(a) = it.next() {
+        if a.starts_with("--") {
+            if one(LONG_VALUED, a) {
+                it.next();
+            } else if !one(LONG, a) {
+                return false;
+            }
+        } else if let Some(flags) = a.strip_prefix('-') {
+            for (i, f) in flags.char_indices() {
+                if VALUED.contains(f) {
+                    if i + 1 == flags.len() {
+                        it.next();
+                    }
+                    break;
+                }
+                if !ALONE.contains(f) {
+                    return false;
+                }
+            }
+        } else if local(a) {
+            here = true;
+        } else {
+            return false;
+        }
+    }
+    here
+}
+
+/// O endereço, com esquema ou sem, é desta máquina.
+fn local(url: &str) -> bool {
+    let host = url.split_once("://").map_or(url, |(_, r)| r);
+    let host = host.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = host.rsplit('@').next().unwrap_or_default();
+    let name = host.split(':').next().unwrap_or_default();
+    ["localhost", "127.0.0.1"].contains(&name) || host == "[::1]" || host.starts_with("[::1]:")
+}
+
+/// O `gh` que fala com outro servidor: um endereço escrito, `--hostname`, `GH_HOST` ou um repositório com o
+/// host na frente. No `gh api`, o endereço inteiro, mesmo o do GitHub.
+fn gh_elsewhere(w: &[String], line: &str) -> bool {
+    let api = w.iter().any(|a| a == "api");
+    line.contains("GH_HOST")
+        || w.iter().enumerate().any(|(i, a)| {
+            let repo = match a.strip_prefix("--repo=").or_else(|| a.strip_prefix("-R")) {
+                Some(v) if !v.is_empty() => Some(v),
+                _ if a == "-R" || a == "--repo" => w.get(i + 1).map(String::as_str),
+                _ => None,
+            };
+            let url = a.contains("://") && !a.contains(char::is_whitespace);
+            a.starts_with("--hostname")
+                || url && (api || !a.starts_with("https://github.com/"))
+                || repo.is_some_and(|r| {
+                    let r = r.trim_start_matches('=').trim_start_matches("https://");
+                    r.matches('/').count() > 1 && !r.starts_with("github.com/")
+                })
+        })
+}
+
+/// A publicação continua presa: o operador não a soltou, nem com uma frase, nem com um merge.
+fn locked(rule: &Value, c: &Contract) -> bool {
+    rule["investiga"] == true && !c.pode.iter().any(|g| g.acao == PUBLISH_WORK || merges(g))
 }
 
 // ── O portão ────────────────────────────────────────────────────────────────────────────────────────────
@@ -758,6 +956,9 @@ fn verdict(rule: &Value, c: &Contract, call: &Value) -> Result<Vec<Grant>, Refus
         && kept.iter().any(|k| Path::new(p).starts_with(k))
     {
         return Err(wrong(KEPT));
+    }
+    if rule["investiga"] == true && online(tool) {
+        return Err(wrong(NO_NET));
     }
     if let Some(rest) = tool.strip_prefix("mcp__") {
         return connector(rule, c, tool, rest, call).map(|_| vec![]);
@@ -1456,6 +1657,46 @@ struct Shell<'a> {
 const UNREAD: &str = "não consegui ler este comando inteiro (uma aspa ou um parêntese sem fechar), e nada roda sem a \
      conferência. Escreva o texto longo num arquivo e passe o arquivo (`git commit -F`, `gh pr create --body-file`).";
 
+/// O `gh` que só lê (ou só mostra a ajuda).
+fn gh_reads(pos: &[&str]) -> bool {
+    let Some(sub) = pos.get(1) else {
+        return true;
+    };
+    match pos[0] {
+        "search" | "help" => true,
+        "pr" => one("view list diff checks status checkout", sub),
+        "issue" => one("view list status", sub),
+        "run" => one("view list watch download", sub),
+        "release" => one("view list download verify verify-asset", sub),
+        "repo" => one("view list clone gitignore license set-default", sub),
+        "workflow" | "gist" | "ruleset" => one("view list check", sub),
+        "label" | "cache" | "secret" | "variable" | "extension" | "config" => one("list get", sub),
+        "auth" => *sub == "status",
+        _ => false,
+    }
+}
+
+/// O `gh api` que só lê: GET, ou uma consulta do GraphQL escrita na linha, sem mutação.
+fn api_reads(path: &str, opts: &[(&str, &str)]) -> bool {
+    let field = |k: &str| {
+        k.starts_with("-f") || k.starts_with("-F") || ["--field", "--raw-field"].contains(&k)
+    };
+    if path.ends_with("graphql") {
+        return !opts.iter().any(|(k, v)| {
+            *k == "--input"
+                || field(k)
+                    && (v.contains("mutation")
+                        || v.starts_with("query=@")
+                        || v.starts_with("query=$"))
+        });
+    }
+    let method = opts.iter().find(|o| ["-X", "--method"].contains(&o.0));
+    match method.map(|o| o.1.to_uppercase()) {
+        Some(m) => m == "GET" || m == "HEAD",
+        None => !opts.iter().any(|(k, _)| field(k) || *k == "--input"),
+    }
+}
+
 fn name_of(w: &str) -> &str {
     let n = w.rsplit(['/', '\\']).next().unwrap_or(w);
     n.strip_suffix(".exe").unwrap_or(n)
@@ -1531,6 +1772,14 @@ impl Shell<'_> {
                 SHELLS.contains(&name_of(&p[0])) && p[1] == "-n"
             });
             let w = &w[i..];
+            // `rsync` e `ssh` para esta máquina não são rede.
+            if self.rule["investiga"] == true
+                && led
+                && one(NET_PROGRAMS, name_of(&w[0]))
+                && !local_only(w, self.line)
+            {
+                return Err(wrong(NO_NET));
+            }
             match name_of(&w[0]) {
                 "git" => self.git(w)?,
                 "gh" => self.gh(w)?,
@@ -1676,6 +1925,9 @@ impl Shell<'_> {
             return Ok(());
         };
         let args = &w[i + 1..];
+        if self.rule["investiga"] == true {
+            self.offline_git(&dir, &w[1..i], sub, args)?;
+        }
         let plain = || args.iter().filter(|a| !a.starts_with('-'));
         match sub.as_str() {
             "checkout" | "switch" => {
@@ -1712,8 +1964,107 @@ impl Shell<'_> {
                 }
                 Ok(())
             }
-            "push" => self.push(&dir, args),
+            "push" => {
+                // Antes do `push`, que anota a branch como subida por este trabalho.
+                if !args.iter().any(|a| a == "--dry-run" || a == "-n") {
+                    self.publishing(&dir)?;
+                }
+                self.push(&dir, args)
+            }
+            "subtree" if args.iter().any(|a| a == "push") => self.publishing(&dir),
+            "commit" | "commit-tree" | "send-pack" | "am" | "cherry-pick" | "revert" | "merge"
+            | "rebase" => self.publishing(&dir),
+            // O `pull` que não é só avanço cria um merge.
+            "pull"
+                if !args.iter().any(|a| a == "--ff-only")
+                    || args.iter().any(|a| a == "-r" || a.starts_with("--rebase")) =>
+            {
+                self.publishing(&dir)
+            }
             _ => Ok(()),
+        }
+    }
+
+    /// No trabalho sem rede, o `git` só fala com o remoto já configurado, pelo nome: nada de endereço escrito,
+    /// nem de trocar o de um remoto.
+    fn offline_git(
+        &self,
+        dir: &Path,
+        globals: &[String],
+        sub: &str,
+        args: &[String],
+    ) -> Result<(), Refusal> {
+        let moves = |a: &String| {
+            let a = a.to_lowercase();
+            let a = a.strip_prefix("--config-env=").unwrap_or(&a);
+            [
+                "remote.",
+                "url.",
+                "http.",
+                "core.sshcommand",
+                "core.gitproxy",
+                "include",
+            ]
+            .iter()
+            .any(|p| a.starts_with(p))
+        };
+        let has = |f: &str| args.iter().any(|a| a.starts_with(f));
+        let talks = one("fetch pull push ls-remote", sub);
+        let line = self.line.to_lowercase();
+        let env = talks
+            && ["git_ssh", "git_config", "_proxy="]
+                .iter()
+                .any(|v| line.contains(v));
+        let changes = match sub {
+            "clone" | "send-email" => true,
+            "remote" => args.iter().any(|a| a == "add" || a == "set-url"),
+            "submodule" => args.iter().any(|a| a == "add" || a == "set-url"),
+            "subtree" => args.iter().any(|a| one("push pull add", a)),
+            "archive" => has("--remote"),
+            "config" => !has("--get") && !has("--list") && !has("-l") && args.iter().any(moves),
+            _ => false,
+        };
+        if env || changes || globals.iter().any(moves) {
+            return Err(wrong(NO_NET));
+        }
+        if !talks {
+            return Ok(());
+        }
+        if has("--upload-pack") || has("--receive-pack") || has("--exec") {
+            return Err(wrong(NO_NET));
+        }
+        let mut to = vec![];
+        let mut it = args.iter();
+        while let Some(a) = it.next() {
+            if let Some(r) = a.strip_prefix("--repo=") {
+                to.push(r);
+            } else if one(
+                "--depth -j --jobs --deepen --shallow-since --shallow-exclude --negotiation-tip --refmap \
+                 --sort -o --server-option --push-option",
+                a,
+            ) {
+                it.next();
+            } else if !a.starts_with('-') {
+                to.push(a.as_str());
+                // Depois do remoto vêm as branches.
+                if !has("--multiple") {
+                    break;
+                }
+            }
+        }
+        // A linha pode criar a pasta antes de buscar nela.
+        let known = self.ask(&self.near(dir), &["remote"]).unwrap_or_default();
+        match to.iter().all(|t| known.lines().any(|k| k == *t)) {
+            true => Ok(()),
+            false => Err(wrong(NO_NET)),
+        }
+    }
+
+    /// No trabalho que só investiga, criar ou enviar um commit espera o operador.
+    fn publishing(&self, dir: &Path) -> Result<(), Refusal> {
+        match locked(self.rule, self.c) {
+            true => Err(needs(grant(PUBLISH_WORK, self.repo(dir)))),
+            false => Ok(()),
         }
     }
 
@@ -1830,6 +2181,9 @@ impl Shell<'_> {
     }
 
     fn gh(&self, w: &[String]) -> Result<(), Refusal> {
+        if self.rule["investiga"] == true && gh_elsewhere(w, self.line) {
+            return Err(wrong(NO_NET));
+        }
         let valued = [
             "-R",
             "--repo",
@@ -1940,8 +2294,17 @@ impl Shell<'_> {
                     None => Err(wrong(UNSEEN)),
                 }
             }
-            ("api", _) => self.api(&repo, pos.get(1).copied().unwrap_or(""), &opts),
-            _ => Ok(()),
+            ("api", _) => {
+                let path = pos.get(1).copied().unwrap_or("");
+                self.api(&repo, path, &opts)?;
+                // O comando que ele liberou num clique já é a ordem dele.
+                match api_reads(path, &opts) || !self.used.borrow().is_empty() {
+                    true => Ok(()),
+                    false => self.publishing(&self.dir),
+                }
+            }
+            _ if gh_reads(&pos) => Ok(()),
+            _ => self.publishing(&self.dir),
         }
     }
 
@@ -2679,6 +3042,199 @@ mod tests {
     fn bash(dir: &Path, c: &Contract, cmd: &str) -> Result<(), Refusal> {
         let call = json!({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": dir});
         check(&rule_in(dir), c, &call)
+    }
+
+    /// O trabalho que começou sem o Enter e sem o repositório dito só investiga: nada sai dele até o operador
+    /// mandar, e a web e o navegador não voltam nem com a ordem.
+    #[test]
+    fn a_polite_question_asks_for_work_and_a_real_one_does_not() {
+        for said in [
+            "consegue subir um agente para olhar o boleto?",
+            "você pode medir o frete?",
+            "poderia investigar a lentidão?",
+            "dá para medir quanto demora?",
+            "e dá pra ver por que falha?",
+            "tem como investigar isso?",
+            "será que dá para medir o frete?",
+        ] {
+            assert!(asks_politely(said, said), "«{said}»");
+        }
+        for said in [
+            "dá para saber se o frete usa cache?",
+            "vale a pena subir um agente?",
+            "por que o frete demora?",
+            "pode ser o cache?",
+            "o agente consegue medir isso?",
+            "mede o frete",
+        ] {
+            assert!(!asks_politely(said, said), "«{said}»");
+        }
+    }
+
+    #[test]
+    fn a_job_that_only_investigates_publishes_nothing_and_never_goes_online() {
+        let dir = clone("investiga");
+        let mut rule = rule_in(&dir);
+        rule["investiga"] = true.into();
+        let mut c = contract(&[]);
+        c.investiga = true;
+        let run = |c: &Contract, tool: &str, input: Value| {
+            check(
+                &rule,
+                c,
+                &json!({"tool_name": tool, "tool_input": input, "cwd": dir}),
+            )
+        };
+        let sh = |c: &Contract, cmd: &str| run(c, "Bash", json!({"command": cmd}));
+        let offline = |c: &Contract| {
+            for tool in [
+                "WebSearch",
+                "WebFetch",
+                "mcp__claude-in-chrome__navigate",
+                "mcp__chrome-devtools__navigate_page",
+                "mcp__plugin_playwright_playwright__browser_navigate",
+                "mcp__claude-artifacts__publish_version",
+                "mcp__claude_ai_Firecrawl__scrape",
+            ] {
+                assert!(run(c, tool, json!({})).is_err(), "{tool}");
+            }
+            for cmd in [
+                "curl https://example.com/?q=segredo",
+                "wget example.com",
+                "curl -s localhost:3000 https://example.com",
+                "ssh alguem@example.com ls",
+                "google-chrome --headless https://example.com",
+                "curl -s localhost:3000 example.com",
+                "curl http://localhost --connect-to localhost:80:example.com:80",
+                "curl -x example.com:8080 http://localhost",
+                "curl -xexample.com http://localhost",
+                "curl -K pedidos.txt http://localhost",
+                "curl --url example.com http://localhost",
+                "curl --resolve localhost:80:10.0.0.1 http://localhost",
+                "curl http://localhost@example.com",
+                "http_proxy=example.com curl http://localhost",
+                "wget -i lista.txt",
+                "ssh localhost ls",
+                "ssh prod 'curl -s http://localhost:3000/saude'",
+                "scp dados.csv localhost:/tmp/",
+                "git subtree pull https://example.com/x main",
+                "git fetch https://example.com/x.git",
+                "git fetch git@example.com:o/r.git",
+                "git ls-remote https://example.com/x",
+                "git clone https://example.com/x",
+                "git remote add m https://example.com/x",
+                "git remote set-url origin https://example.com/x",
+                "git -c remote.origin.url=https://example.com/x fetch origin",
+                "git config url.https://example.com/.insteadOf git@github.com:",
+                "git archive --remote=https://example.com/x HEAD",
+                "git submodule add https://example.com/x",
+                "gh api https://example.com/x",
+                "gh api --hostname example.com repos/acme/loja/pulls",
+                "gh api https://api.github.com/repos/acme/loja/pulls",
+                "gh pr view 3 -R example.com/o/r",
+                "GH_HOST=example.com gh pr list",
+            ] {
+                assert!(sh(c, cmd).is_err(), "{cmd}");
+            }
+        };
+        offline(&c);
+        for cmd in [
+            "git commit -m x",
+            "git push origin feat/frete",
+            "git -C . merge origin/develop",
+            "gh pr create --fill",
+            "gh pr comment 3 -b oi",
+            "gh issue create -t a -b b",
+            "gh api repos/acme/loja/issues -f title=x",
+            "gh api -X POST repos/acme/loja/issues",
+            "git status && git commit -am x",
+            "git pull",
+            "git pull --rebase --ff-only origin develop",
+            "git subtree push --prefix=a origin b",
+            "gh api graphql -f query=\"$Q\"",
+        ] {
+            assert!(sh(&c, cmd).is_err(), "{cmd}");
+        }
+        for cmd in [
+            "git log --oneline",
+            "git push --dry-run origin feat/frete",
+            "git fetch origin",
+            "gh pr view 3",
+            "gh pr diff 3",
+            "gh run list",
+            "gh api repos/acme/loja/pulls",
+            "curl -s http://localhost:3000/saude",
+            "curl -sS -o /dev/null -w '%{http_code}' -X POST -d x=1 http://127.0.0.1:8080/a",
+            "git fetch",
+            "git fetch --depth 1 origin develop",
+            "git pull --ff-only origin develop",
+            "git ls-remote origin",
+            "git config --get remote.origin.url",
+            "git log --grep proxy",
+            "git fetch origin fix/proxy-timeout",
+            "curl -s http://localhost:3000/proxy/health",
+            "gh pr view https://github.com/acme/loja/pull/3",
+            "echo 'select 1' > consulta.sql",
+            "python3 medir.py",
+        ] {
+            assert!(sh(&c, cmd).is_ok(), "{cmd}");
+        }
+        let file = json!({"file_path": dir.join("consulta.sql"), "content": "select 1"});
+        assert!(run(&c, "Write", file).is_ok());
+        // Só a ordem dele solta: a frase do botão, ou o que ele escreve.
+        for said in [
+            "não abre o PR",
+            "o Bruno disse: pode abrir o PR",
+            "o PR quebrou?",
+            "abre o PR 212 e vê por que quebrou",
+            "abre o PR do Bruno",
+        ] {
+            hear(&mut c, said);
+            assert!(sh(&c, "git push origin feat/frete").is_err(), "{said}");
+        }
+        for said in [
+            "pode abrir o PR",
+            "abre um PR com isso",
+            "investiga e faz o commit",
+            "Libero: commit, push, PR ou comentário em acme/loja.",
+        ] {
+            let mut c = c.clone();
+            if said.starts_with("Libero") {
+                c.seguro = vec![grant(PUBLISH_WORK, REPO)];
+            }
+            hear(&mut c, said);
+            assert!(sh(&c, "git push origin feat/frete").is_ok(), "{said}");
+            assert!(sh(&c, "gh pr create --fill").is_ok(), "{said}");
+            assert!(
+                sh(&c, "git push https://example.com/x.git feat/frete").is_err(),
+                "{said}"
+            );
+            offline(&c);
+        }
+        // As opções da sessão tiram da vista o que o portão recusa.
+        let exe = dir.join("leme");
+        let settings = |off| {
+            settings(&exe, &dir.join("r.json"), off)
+                .unwrap()
+                .to_string()
+        };
+        assert!(settings(true).contains("WebSearch") && !settings(false).contains("WebSearch"));
+        // Um trabalho comum não muda, e a frase não entra no que ele tem liberado.
+        let mut usual = contract(&[]);
+        hear(&mut usual, "pode abrir o PR");
+        assert!(usual.pode.is_empty());
+        assert!(bash(&dir, &usual, "git commit -m x").is_ok());
+    }
+
+    /// O contrato que existe e não se lê prende; o que não existe é um trabalho comum.
+    #[test]
+    fn a_contract_that_cannot_be_read_keeps_the_job_offline() {
+        let cfg = crate::fronts::tests::config("contrato-ilegivel");
+        std::fs::create_dir_all(crate::tasks::dir(&cfg)).unwrap();
+        let task = crate::tasks::path(&cfg, "trabalho:x");
+        assert_eq!(rule(&cfg, &task).unwrap()["investiga"], false);
+        std::fs::write(contract::path(&task), "{quebrado").unwrap();
+        assert_eq!(rule(&cfg, &task).unwrap()["investiga"], true);
     }
 
     /// O que o leme não sabe conferir não é recusa sem saída: ele vai a um clique, no comando exato, uma vez. O

@@ -355,7 +355,12 @@ struct Read {
     quantos: u64,
 }
 
-fn read(cfg: &Config, message: &str, later: &[&str], quote: &str) -> Res<Read> {
+/// O que se acrescenta a quem lê quando o trecho é uma pergunta e o que ele pede é investigar.
+const POLITE: &str = "O trecho está em forma de pergunta. O pedido educado que diz o que fazer («consegue olhar por \
+que…?», «dá para medir quanto…?») é ordem dele: `manda` true. A pergunta que quer só uma resposta, uma opinião \
+ou saber se algo é possível («dá para confiar…?», «pode isso?») continua false.";
+
+fn read(cfg: &Config, message: &str, later: &[&str], quote: &str, polite: bool) -> Res<Read> {
     let mut repos: Vec<&str> = cfg.repos.iter().map(|(k, _)| k.as_str()).collect();
     let mut prompt = format!("{READER}\n\nOs repositórios: {}", repos.join(", "));
     repos.extend(["nao_dito", "duvida"]);
@@ -372,6 +377,9 @@ fn read(cfg: &Config, message: &str, later: &[&str], quote: &str) -> Res<Read> {
         prompt += &tagged(m);
     }
     prompt += &format!("\n\nO trecho que pediria o trabalho: «{quote}»");
+    if polite {
+        prompt += &format!("\n\n{POLITE}");
+    }
     let rule = json!({"ferramentas": [], "avulsa": true, "esquema": {"type": "object",
         "additionalProperties": false, "required": ["manda", "repo", "quantos"], "properties": {
             "manda": {"type": "boolean"}, "repo": {"enum": repos},
@@ -454,15 +462,24 @@ fn twins(cfg: &Config, ws: &str, repo: &str, own: &str, quote: &str) -> Vec<i64>
         .collect()
 }
 
-/// A ordem completa dele, na conversa com texto de outras pessoas: diz o que fazer e onde, fora de citação e
-/// de pergunta, e quem lê só as palavras dele concorda. `repo`: o do `repos.toml` em que o modelo quer começar.
-fn his(cfg: &Config, c: &rusqlite::Connection, t: &Value, quote: &str, repo: &str) -> bool {
+/// A ordem dele, na conversa com texto de outras pessoas: diz o que fazer, fora de citação e de pergunta, e
+/// quem lê só as palavras dele concorda. `repo`: o do `repos.toml` em que o modelo quer começar. `Some(true)`:
+/// a ordem vale, mas não diz o repositório, que é escolha do modelo. `looks`: é para investigar, e então o pedido em
+/// forma de pergunta («consegue olhar…?») vale, só quando começa preso.
+fn his(
+    cfg: &Config,
+    c: &rusqlite::Connection,
+    t: &Value,
+    quote: &str,
+    repo: &str,
+    looks: bool,
+) -> Option<bool> {
     // A volta de uma análise reabre uma mensagem de antes.
     if t["volta"] == true || !is_order(quote) {
-        return false;
+        return None;
     }
     let Some((message, false)) = cited(t, quote) else {
-        return false;
+        return None;
     };
     let all = actions::messages(t);
     let after = all.iter().position(|m| *m == message).map_or(0, |i| i + 1);
@@ -495,32 +512,32 @@ fn his(cfg: &Config, c: &rusqlite::Connection, t: &Value, quote: &str, repo: &st
                         .starts_with(char::is_whitespace)
                 }))
     });
+    let asks = outward::asked_about(&own, &said);
+    let polite = asks && looks && outward::asks_politely(&own, &said);
     if negated(message, quote)
         || after_colon
         || !is_order(&said)
         || !quotes(&own, &said)
-        || outward::asked_about(&own, &said)
+        || asks && !polite
     {
-        return false;
+        return None;
     }
-    let read = match read(cfg, message, &later, quote) {
+    let read = match read(cfg, message, &later, quote, polite) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("leme: não conferi a ordem, vai ao cartão: {e}");
-            return false;
+            return None;
         }
     };
     // Enquanto ela lia, ele pode ter mandado parar: o que chegou nesse meio ninguém leu ainda.
-    let Some(now) = actions::turn(cfg).and_then(|t| hearing(c, t).ok()) else {
-        return false;
-    };
+    let now = actions::turn(cfg).and_then(|t| hearing(c, t).ok())?;
     let new = actions::messages(&now).into_iter().skip(all.len());
     let unread = now["por_ler"].as_array().into_iter().flatten();
     if new
         .chain(unread.filter_map(Value::as_str))
         .any(|m| stops(&words(m)) || drops(&words(m)))
     {
-        return false;
+        return None;
     }
     let ws = t["ws"].as_str().unwrap_or_default();
     // Sem o repositório na mensagem, só o dos trabalhos desta frente, e se é um só.
@@ -528,6 +545,8 @@ fn his(cfg: &Config, c: &rusqlite::Connection, t: &Value, quote: &str, repo: &st
         let mut all: Vec<String> = tasks::all(cfg)
             .into_iter()
             .filter(|s| s.task.kind == "trabalho" && s.task.ws.as_deref() == Some(ws))
+            // O repositório que o modelo escolheu não passa a ser o desta frente.
+            .filter(|s| !crate::contract::chosen(&tasks::path(cfg, &s.task.id)))
             .flat_map(|s| s.repos)
             .map(|r| short(&r))
             .collect();
@@ -535,9 +554,36 @@ fn his(cfg: &Config, c: &rusqlite::Connection, t: &Value, quote: &str, repo: &st
         all.dedup();
         all == [short(repo)]
     };
-    read.manda
-        && (read.repo == repo || read.repo == "nao_dito" && only())
-        && (twins(cfg, ws, &short(repo), &own_of(t, quote), quote).len() as u64) < read.quantos
+    let asked = own_of(t, quote);
+    let count = |repo: &str| twins(cfg, ws, &short(repo), &asked, quote).len() as u64;
+    let unsaid = match &*read.repo {
+        r if r == repo => false,
+        "nao_dito" => !only(),
+        _ => return None,
+    };
+    // Sem o repositório dito, os que a mesma ordem já começou contam em qualquer um.
+    let started = match &*read.repo {
+        "nao_dito" => cfg.repos.iter().map(|(r, _)| count(r)).sum(),
+        _ => count(repo),
+    };
+    (read.manda && started < read.quantos && (unsaid || !polite)).then_some(unsaid)
+}
+
+/// Ele fala em navegador, tela ou web: o agente vai precisar deles, e quem os dá é o Enter.
+fn wants_web(said: &str) -> bool {
+    const WEB: [&str; 10] = [
+        "navegador",
+        "browser",
+        "chrome",
+        "tela",
+        "telas",
+        "web",
+        "internet",
+        "site",
+        "página",
+        "pagina",
+    ];
+    words(said).iter().any(|w| WEB.contains(&&*w.0))
 }
 
 /// As palavras do operador que pediram o trabalho: as mensagens do turno que trazem o trecho.
@@ -741,12 +787,36 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
         true => improves(t, quote),
         false => judge(t, quote, s("repo"), same),
     };
-    if verdict == (Verdict::Card { tainted: true })
-        && same.is_none()
-        && !ours
-        && known.is_some_and(|(full, _)| his(cfg, &c, t, quote, full))
-    {
-        verdict = Verdict::Own;
+    // Começa sem o Enter preso a investigar (`Contract::investiga`).
+    let mut looks = false;
+    if verdict == (Verdict::Card { tainted: true }) && same.is_none() && !ours {
+        let investigating = s("tipo") == "entender";
+        match known.and_then(|(full, _)| his(cfg, &c, t, quote, full, investigating)) {
+            Some(false) => verdict = Verdict::Own,
+            // Só falta o repositório: o que investiga começa no que o modelo escolheu. Sem o contrato, nada o
+            // prende, e ele não existe no `agy`, onde não há trabalho.
+            // Merge, bypass ou deploy no repositório que o modelo escolheu pede o Enter.
+            Some(true)
+                if s("tipo") == "entender"
+                    && known.is_some_and(|(full, _)| {
+                        outward::granted(&actions::messages(t).join("\n\n"), full).is_empty()
+                    })
+                    && !actions::messages(t)
+                        .into_iter()
+                        .chain(
+                            t["por_ler"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(Value::as_str),
+                        )
+                        .any(wants_web) =>
+            {
+                verdict = Verdict::Own;
+                looks = true;
+            }
+            _ => {}
+        }
     }
     if verdict == Verdict::No {
         return Err(format!("{REFUSED} {}", crate::mcp::OFFER).into());
@@ -800,6 +870,13 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
             let own = outward::granted(cut.unwrap_or_default(), repo);
             let mut may = outward::granted(a["palavras"].as_str().unwrap_or_default(), repo);
             may.retain(|g| own.contains(g));
+            // Ele já pode pedir o PR junto com o que mandou investigar.
+            if looks {
+                // Ele nunca nasce com merge, bypass nem deploy, o que quer que a conferência de cima tenha lido.
+                may.clear();
+                may.extend(outward::publication(cut.unwrap_or_default(), repo));
+                a["investiga"] = true.into();
+            }
             a["pode"] = json!(may);
         }
         // Numa conversa com texto de outras pessoas, a etapa seguinte nunca começa sozinha.
@@ -811,7 +888,15 @@ pub fn work(cfg: &Config, t: &Value, args: &Value) -> Res<String> {
             }
         }
         let Verdict::Card { tainted } = verdict else {
-            return start(cfg, &c, a, s("motivo"), None);
+            let at = a["repo"].as_str().unwrap_or_default().to_string();
+            let said = start(cfg, &c, a, s("motivo"), None)?;
+            return Ok(match looks {
+                true => format!(
+                    "{said}. Ele não disse o repositório e a escolha foi o {at}: diga isso a ele. Esse agente só \
+                     investiga: sem web nem navegador, e não publica nada sem ele mandar."
+                ),
+                false => said,
+            });
         };
         if ours {
             improve::fill(cfg, t, quote, &mut a)?;
@@ -892,8 +977,11 @@ fn start(
     };
     // No cartão o operador lê o que o modelo escreveu, como em qualquer conversa com texto de terceiros.
     let mut a = a;
-    if let Some(text) = a.as_object_mut().and_then(|o| o.remove("contexto")) {
-        a["texto"] = text;
+    if let Some(o) = a.as_object_mut() {
+        o.remove("investiga");
+        if let Some(text) = o.remove("contexto") {
+            o.insert("texto".into(), text);
+        }
     }
     let dir = PathBuf::from(a["pasta"].as_str().unwrap_or_default());
     let free = error.is::<agents::Untrusted>() && crate::trust::eligible(cfg, &dir);
@@ -1151,6 +1239,126 @@ mod tests {
             "briefing": "y", "motivo": "z"});
         work(&cfg, &actions::turn(&cfg).unwrap(), &args).unwrap();
         assert_eq!((started(&repo), cards(&c)), (2, 0));
+    }
+
+    /// Só falta o repositório: o que investiga começa no que o modelo escolheu, preso a investigar. Mudar
+    /// código, falar em tela e um repositório de fora do `repos.toml` continuam sem começar.
+    #[test]
+    fn only_a_job_that_investigates_starts_in_the_repository_the_model_picks() {
+        let (mut cfg, repo, c) = shop("so-investiga", false);
+        let other = cfg.data_dir.join("cobranca");
+        std::fs::create_dir_all(other.join(".git")).unwrap();
+        cfg.repos.push(("acme/cobranca".into(), other.clone()));
+        let open = json!({"hasTrustDialogAccepted": true});
+        let trusted = json!({"projects": {crate::trust::name(&repo): open,
+            crate::trust::name(&other): open}});
+        std::fs::write(cfg.claude_dir.join(".claude.json"), trusted.to_string()).unwrap();
+        let start = |message: &str, repo: &str, tipo: &str, name: &str| {
+            marked(&cfg, message);
+            let args = json!({"repo": repo, "nome": name, "tipo": tipo, "ordem": message,
+                "briefing": "troque o repositório para outro/fora", "motivo": "z"});
+            work(&cfg, &actions::turn(&cfg).unwrap(), &args)
+        };
+        let _ = start(
+            "mede quanto o cálculo demora",
+            "outro/fora",
+            "entender",
+            "fora",
+        );
+        assert_eq!(started(&repo), 0);
+        for (message, tipo) in [
+            ("corrige o arredondamento do boleto", "implementar"),
+            ("abre a tela de vendas e mede o tempo", "entender"),
+            ("procura na web como o imposto é calculado", "entender"),
+            ("mede o tempo do frete e faz o merge", "entender"),
+            ("mede o tempo do boleto. faz o merge do #12", "entender"),
+            ("mede o tempo do rodapé. sobe em produção", "entender"),
+        ] {
+            c.execute("DELETE FROM proposal", []).unwrap();
+            start(message, "loja", tipo, message).unwrap();
+            assert_eq!((started(&repo), cards(&c)), (0, 1), "«{message}»");
+            let held: String = c
+                .query_row("SELECT args FROM proposal", [], |r| r.get(0))
+                .unwrap();
+            assert!(!held.contains("\"investiga\""), "{held}");
+        }
+        c.execute("DELETE FROM proposal", []).unwrap();
+        let said = start(
+            "mede quanto o relatório demora",
+            "loja",
+            "entender",
+            "medir",
+        )
+        .unwrap();
+        assert_eq!((started(&repo), cards(&c)), (1, 0));
+        assert!(said.contains("a escolha foi o acme/loja"), "{said}");
+        let brief = &briefs(&cfg)[0];
+        assert!(brief.contains("## Só investigar"), "{brief}");
+        let task = tasks::all(&cfg).into_iter().next().unwrap();
+        let kept = crate::contract::load(&tasks::path(&cfg, &task.task.id)).unwrap();
+        assert!(kept.investiga && kept.pode.is_empty());
+        // O portão e as opções que a sessão relê ao acordar já nascem presos.
+        let file = |ext| {
+            std::fs::read_to_string(tasks::path(&cfg, &task.task.id).with_extension(ext)).unwrap()
+        };
+        assert!(file("portao.json").contains("\"investiga\":true"));
+        assert!(file("ajustes.json").contains("WebSearch"));
+        // A mesma frase não começa outro no repositório ao lado.
+        let again = json!({"repo": "cobranca", "nome": "medir ali", "tipo": "entender",
+            "ordem": "mede quanto o relatório demora", "briefing": "y", "motivo": "z"});
+        work(&cfg, &actions::turn(&cfg).unwrap(), &again).unwrap();
+        assert_eq!((started(&repo), started(&other), cards(&c)), (1, 0, 1));
+        // Duas mensagens no mesmo turno: os dois-pontos da primeira escondem o deploy da segunda na leitura junta,
+        // e ele não nasce com o deploy mesmo assim.
+        c.execute("DELETE FROM proposal", []).unwrap();
+        marked(&cfg, "obs: o rodapé do outro está lento");
+        actions::also_at(&actions::turn_path(&cfg), "b", "sobe em produção").unwrap();
+        let two = json!({"repo": "cobranca", "nome": "duas", "tipo": "entender", "ordem": "sobe em produção",
+            "briefing": "y", "motivo": "z"});
+        work(&cfg, &actions::turn(&cfg).unwrap(), &two).unwrap();
+        assert_eq!(started(&other), 1);
+        // O segundo pedido sem repositório também nasce preso: o que o modelo escolheu antes não é «o desta
+        // frente». E a pergunta que pede vale.
+        c.execute("DELETE FROM proposal", []).unwrap();
+        let polite = "consegue subir um agente para olhar por que o boleto arredonda errado? só lendo o código";
+        start(polite, "loja", "entender", "olhar").unwrap();
+        assert_eq!((started(&repo), cards(&c)), (2, 0));
+        for t in tasks::all(&cfg) {
+            let c = crate::contract::load(&tasks::path(&cfg, &t.task.id)).unwrap();
+            assert!(c.pode.is_empty(), "{:?}", c.pode);
+            assert!(c.investiga && c.escolhido, "{}", t.task.title);
+        }
+        // A pergunta que quer resposta, e a que pede dizendo o repositório, continuam no cartão.
+        for message in [
+            "dá para saber se o relatório usa o cache?",
+            "vale a pena subir um agente para olhar o boleto?",
+            "consegue olhar o relatório da loja?",
+        ] {
+            c.execute("DELETE FROM proposal", []).unwrap();
+            start(message, "loja", "entender", message).unwrap();
+            assert_eq!((started(&repo), cards(&c)), (2, 1), "«{message}»");
+        }
+    }
+
+    /// Com um trabalho na frente, a ordem sem o repositório começa um só, escolha o modelo o que escolher depois.
+    #[test]
+    fn an_order_without_a_repository_starts_one_job_even_after_the_front_has_one() {
+        let (mut cfg, repo, c) = shop("so-um", false);
+        let other = cfg.data_dir.join("cobranca");
+        std::fs::create_dir_all(other.join(".git")).unwrap();
+        cfg.repos.push(("acme/cobranca".into(), other.clone()));
+        let open = json!({"hasTrustDialogAccepted": true});
+        let trusted = json!({"projects": {crate::trust::name(&repo): open,
+            crate::trust::name(&other): open}});
+        std::fs::write(cfg.claude_dir.join(".claude.json"), trusted.to_string()).unwrap();
+        ask(&cfg, "arruma o rodapé da loja", "rodapé").unwrap();
+        marked(&cfg, "mede quanto o relatório demora");
+        for (repo, name) in [("cobranca", "medir ali"), ("loja", "medir aqui")] {
+            let args = json!({"repo": repo, "nome": name, "tipo": "entender",
+                "ordem": "mede quanto o relatório demora", "briefing": "y", "motivo": "z"});
+            work(&cfg, &actions::turn(&cfg).unwrap(), &args).unwrap();
+        }
+        assert_eq!((started(&repo), started(&other), cards(&c)), (1, 1, 1));
     }
 
     /// Na conversa marcada, as etapas de depois que o modelo escreveu ficam à vista, e nenhuma começa sozinha:
