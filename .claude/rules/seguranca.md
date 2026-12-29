@@ -437,7 +437,9 @@ Enter.
   palavras do operador e também num turno que leu texto de terceiros: nada é executado, a linha diz o motivo, e
   «trazer de volta» devolve o cartão como estava (`actions::restore`, só do operador e só para o que o leme tirou).
   O novo de uma troca nasce pendente, com o Enter e o aviso de sempre, e a tecla apertada na hora da troca, ou o
-  nome de um T3 digitado ali, não vale para ele. O cartão de versão tirado não volta se já há outro esperando, nem o de um trabalho que já começou. Continuam fechados: aprovar, editar por ele e tirar o que já se decidiu ou está rodando. Um
+  nome de um T3 digitado ali, não vale para ele. Depois de um cartão sair (aprovado, rodando,
+  feito ou `incerta`, ou o pedido que seguiu pela mensagem), nenhum outro da mesma cadeia de trocas volta, se
+  confirma nem tenta de novo (`actions::sent_beside`): seriam duas mensagens ou dois cards iguais. O cartão de versão tirado não volta se já há outro esperando, nem o de um trabalho que já começou. Continuam fechados: aprovar, editar por ele e tirar o que já se decidiu ou está rodando. Um
   trabalho não tem turno, e não alcança nenhum dos dois.
 - **Uma tecla nunca aprova o que não foi lido:**
   - As teclas são de um cartão só, o que as mostra. O que chega ou muda ao lado não as toma: ele fica com

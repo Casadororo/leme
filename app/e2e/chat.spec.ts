@@ -341,9 +341,14 @@ test('uma correção troca o cartão: o antigo vira linha, o Enter espera a leit
     await expect(send).toHaveCount(0)
     await page.getByTestId('proposta-2').getByRole('button', { name: 'trazer de volta' }).click()
     await expect(send).toHaveCount(1)
+    const back = page.getByTestId('proposta-1').getByRole('button', { name: 'trazer de volta' })
+    await expect(back).toHaveCount(1)
     await reads(page)
     await box.press('Enter')
     await expect(page.getByTestId('proposta-2').getByTestId('decisao')).toContainText('Enviado em #loja-suporte')
+    // O de baixo saiu: o trocado não volta mais, e a linha diz por quê.
+    await expect(back).toHaveCount(0)
+    await expect(page.getByTestId('proposta-1').getByTestId('decisao')).toContainText('que já foi feito')
   } finally {
     await close()
   }
