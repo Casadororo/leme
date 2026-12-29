@@ -11469,8 +11469,8 @@ pub mod tests {
                 return contaminated;
             }
         };
-        // `DEMORA` segura o `claude` de mentira, para o turno ser lido no meio.
-        let step = "depois me propõe uma mensagem DEMORA";
+        // `GUARDA_O_TURNO`: o `claude` de mentira grava o turno como estava quando o pedido chegou.
+        let step = "depois me propõe uma mensagem GUARDA_O_TURNO";
         itx.send(line(&format!("sobe um agente para olhar o lote e {step}")))
             .unwrap();
         done();
@@ -11515,24 +11515,25 @@ pub mod tests {
         })
         .unwrap();
         job("trabalho:1", "pronto");
-        let turn = (0..500)
-            .find_map(|_| {
-                std::thread::sleep(Duration::from_millis(10));
-                actions::read_at(&actions::turn_file(&cfg, "geral")).filter(|t| t["volta"] == true)
-            })
+        assert!(done(), "o resultado do trabalho é texto não conferido");
+        let seen = brain::work_dir(&cfg).unwrap().join("turnos-vistos.txt");
+        let turn = std::fs::read_to_string(seen)
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find(|t| t["volta"] == true)
             .expect("o turno do passo");
         assert_eq!(
             turn["pedido"], step,
             "a mensagem antiga não vale de novo como ordem"
         );
-        assert!(done(), "o resultado do trabalho é texto não conferido");
         itx.send(line("obrigado")).unwrap();
         done();
         let all = std::fs::read_to_string(brain::work_dir(&cfg).unwrap().join("prompts.txt"));
         let prompts: Vec<String> = all.unwrap().lines().map(String::from).collect();
         assert_eq!(prompts.len(), 4, "{prompts:#?}");
         for want in [
-            "o que fazer depois: «depois me propõe uma mensagem DEMORA»",
+            "o que fazer depois: «depois me propõe uma mensagem GUARDA_O_TURNO»",
             "o lote parou na linha 7",
         ] {
             assert!(prompts[2].contains(want), "{want}: {}", prompts[2]);
